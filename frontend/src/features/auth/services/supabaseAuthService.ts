@@ -95,6 +95,9 @@ function setRecoveryActive(active: boolean): void {
   if (active) sessionStorage.setItem(RECOVERY_KEY, 'true')
   else sessionStorage.removeItem(RECOVERY_KEY)
 }
+const initialHash = new URLSearchParams(window.location.hash.slice(1))
+if (initialHash.get('type') === 'recovery') setRecoveryActive(true)
+export const initialUrlError: string | null = initialHash.get('error_code')
 
 function createId(): string {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
