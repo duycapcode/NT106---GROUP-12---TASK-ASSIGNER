@@ -11,7 +11,7 @@ namespace TaskFlow.Api.Models
 		public DateTime DueDate { get; set; }
 		public DateTime CreatedAt { get; set; }
 		public DateTime FinishedAt { get; set; }
-		public int AssignedToUser { get; set; }
-		public int CreatedByUser { get; set; }
+		public Guid AssignedToUser { get; set; }
+		public Guid CreatedByUser { get; set; }
 	}
 }
