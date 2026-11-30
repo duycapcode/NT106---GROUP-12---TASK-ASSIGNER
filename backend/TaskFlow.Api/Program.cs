@@ -2,21 +2,118 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Data;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
 
-
+// Database connection
+var ConnectionString = builder.Configuration.GetConnectionString("DefaultConnection");
 builder.Services.AddDbContext<AppDbContext>(options =>
 {
-    options.UseNpgsql(builder.Configuration.GetConnectionString("Supabase"));
+    options.UseNpgsql(ConnectionString);
 });
+
+// Authentication
+var issuer = builder.Configuration["Supabase:Issuer"]
+    ?? throw new InvalidOperationException("Thiếu Supabase:Issuer");
+var jwksUrl = $"{issuer}/.well-known/jwks.json";
+
+var jwksHttp = new HttpClient();
+JsonWebKeySet? jwks = null;
+var jwksFetchedAt = DateTime.MinValue;
+var jwksLock = new object();
+
+IEnumerable<SecurityKey> ResolveSigningKeys(
+    string token, SecurityToken securityToken, string kid, TokenValidationParameters parameters)
+{
+    lock (jwksLock)
+    {
+        var expired = DateTime.UtcNow - jwksFetchedAt > TimeSpan.FromHours(1);
+        var unknownKid = jwks is not null && !string.IsNullOrEmpty(kid)
+            && !jwks.Keys.Any(k => k.Kid == kid);
+
+        // Tải lại khi chưa có, hết hạn cache, hoặc gặp kid mới (key vừa rotate)
+        if (jwks is null || expired || unknownKid)
+        {
+            var json = jwksHttp.GetStringAsync(jwksUrl).GetAwaiter().GetResult();
+            jwks = new JsonWebKeySet(json);
+            jwksFetchedAt = DateTime.UtcNow;
+        }
+        return jwks.GetSigningKeys();
+    }
+}
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.MapInboundClaims = false;
+
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = issuer,
+
+            ValidateAudience = true,
+            ValidAudience = "authenticated",
+
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromMinutes(1),
+
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKeyResolver = ResolveSigningKeys,
+
+            NameClaimType = "sub"
+        };
+
+        options.Events = new JwtBearerEvents
+        {
+            OnAuthenticationFailed = ctx =>
+            {
+                Console.WriteLine($"[JWT] Failed: {ctx.Exception.Message}");
+                return Task.CompletedTask;
+            }
+        };
+    });
+
+// Authorization
+builder.Services.AddAuthorization();
 
 // controllers
 builder.Services.AddControllers();
 
+// cors
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("VuePolicy", policy =>
+    {
+        policy
+            .WithOrigins("http://localhost:5173")
+            .AllowAnyHeader()
+            .AllowAnyMethod();
+    });
+});
+
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+/*builder.Services.AddSwaggerGen(c =>
+{
+    c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header,
+    });
+
+    c.AddSecurityRequirement(document => new OpenApiSecurityRequirement
+    {
+        [new OpenApiSecuritySchemeReference("Bearer", document)] = new List<string>()
+    });
+});*/
 
 var app = builder.Build();
 
@@ -26,7 +123,15 @@ if(app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+// middleware
+
 app.UseHttpsRedirection();
+
+app.UseCors("VuePolicy");
+
+app.UseAuthentication();
+
+app.UseAuthorization();
 
 app.MapControllers();
 

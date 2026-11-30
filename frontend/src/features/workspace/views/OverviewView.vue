@@ -31,7 +31,17 @@ import { useTaskActions } from '../tasks/useTaskActions'
 import type { Task, TaskStatus } from '../types'
 import { formatToday, greeting } from '../utils/format'
 import '../tasks/tasks.css'
+    import { onMounted } from 'vue'
+import { apiFetch } from '@/features/auth/services/api'
 
+onMounted(async () => {
+  try {
+    const me = await apiFetch('/auth/me')
+    console.log('API me:', me)
+  } catch (e) {
+    console.error('Lỗi gọi API:', e)
+  }
+})
 const { firstName } = useProfile()
 const { unreadCount } = useWorkspace()
 const { tasks, projects, meId, projectOf, taskCode, approveTask } = useTasks()
