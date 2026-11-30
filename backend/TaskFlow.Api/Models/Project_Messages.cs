@@ -6,6 +6,6 @@ namespace TaskFlow.Api.Models
         public int Project_Id { get; set; }
         public string Content { get; set; }
         public DateTime SendAt { get; set; }
-        public int SendedByUser { get; set; }
+        public Guid SendedByUser { get; set; }
     }
 }

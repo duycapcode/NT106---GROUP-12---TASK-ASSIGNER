@@ -6,7 +6,7 @@ namespace TaskFlow.Api.Models
         public int TaskMessage_Id { get; set; }
         public int Task_Id { get; set; }
         public string Content { get; set; }
-        public int SendedByUser { get; set; }
+        public Guid SendedByUser { get; set; }
         public DateTime SendAt { get; set; }
     }
 }
