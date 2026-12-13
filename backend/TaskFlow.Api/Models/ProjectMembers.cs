@@ -1,9 +1,11 @@
-namespace TaskFlow.Api.Models
+namespace TaskFlow.Api.Models;
+
+public class ProjectMember
 {
-    public class ProjectMembers
-    {
-        public int Project_Id { get; set; }
-        public Guid User_Id { get; set; }
-        public string Role { get; set; }
-    }
+    public Guid UserId { get; set; }                 
+    public int ProjectId { get; set; }              
+    public string? Role { get; set; }            
+
+    public AppUser User { get; set; } = default!;
+    public Project Project { get; set; } = default!;
 }

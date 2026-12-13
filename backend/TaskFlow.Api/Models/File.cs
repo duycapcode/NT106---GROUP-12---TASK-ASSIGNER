@@ -1,9 +1,8 @@
-namespace TaskFlow.Api.Models
+namespace TaskFlow.Api.Models;
+
+public class FileItem
 {
-    public class File
-    {
-        public int File_Id { get; set; }
-        public string File_Name { get; set; }
-        public string File_Path { get; set; }
-    }
+    public int FileId { get; set; }             
+    public string FileName { get; set; } = default!;
+    public string? FilePath { get; set; }
 }
