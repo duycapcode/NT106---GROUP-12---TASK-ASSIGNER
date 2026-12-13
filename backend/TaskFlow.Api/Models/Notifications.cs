@@ -1,11 +1,13 @@
-namespace TaskFlow.Api.Models
+namespace TaskFlow.Api.Models;
+
+
+public class Notification
 {
-    public class Notifications
-    {
-        public int Noti_Id { get; set; }
-        public Guid UserReceive { get; set; }
-        public string Title { get; set; }
-        public string Content { get; set; }
-        public DateTime CreatedAt { get; set; }
-    }
+    public int NotiId { get; set; }                  
+    public Guid? UserReceiveId { get; set; }        
+    public string? Title { get; set; }
+    public string? Content { get; set; }
+    public DateTime? CreatedAt { get; set; }
+
+    public AppUser? UserReceive { get; set; }
 }

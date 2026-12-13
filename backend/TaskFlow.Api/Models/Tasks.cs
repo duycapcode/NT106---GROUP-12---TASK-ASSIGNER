@@ -1,17 +1,20 @@
-namespace TaskFlow.Api.Models
+namespace TaskFlow.Api.Models;
+
+public class TaskItem
 {
-	public class Tasks
-	{
-		public int Task_Id { get; set; }
-		public int Project_Id { get; set; }
-		public string Title { get; set; }
-		public string Description { get; set; }
-		public string Status { get; set; }
-		public DateTime StartDate { get; set; }
-		public DateTime DueDate { get; set; }
-		public DateTime CreatedAt { get; set; }
-		public DateTime FinishedAt { get; set; }
-		public Guid AssignedToUser { get; set; }
-		public Guid CreatedByUser { get; set; }
-	}
+    public int TaskId { get; set; }                 
+    public int ProjectId { get; set; }               
+    public string? Title { get; set; }
+    public string? Description { get; set; }
+    public string? Status { get; set; }
+    public DateTime? StartDate { get; set; }
+    public DateTime? DueDate { get; set; }
+    public Guid? CreatedByUserId { get; set; }      
+    public Guid? AssignedToUserId { get; set; }     
+    public DateTime? CreatedAt { get; set; }
+    public DateTime? FinishedAt { get; set; }
+    public Project Project { get; set; } = default!;
+    public AppUser? CreatedByUser { get; set; }
+    public AppUser? AssignedToUser { get; set; }
+    public ICollection<TaskMessage> Messages { get; set; } = new List<TaskMessage>();
 }
