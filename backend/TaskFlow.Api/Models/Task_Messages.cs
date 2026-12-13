@@ -1,12 +1,15 @@
-namespace TaskFlow.Api.Models
+namespace TaskFlow.Api.Models;
+
+
+public class TaskMessage
 {
-    public class Task_Messages
-    {
-        public int Project_Id { get; set; }
-        public int TaskMessage_Id { get; set; }
-        public int Task_Id { get; set; }
-        public string Content { get; set; }
-        public Guid SendedByUser { get; set; }
-        public DateTime SendAt { get; set; }
-    }
+    public int TaskMessageId { get; set; }           
+    public int ProjectId { get; set; }              
+    public int? TaskId { get; set; }         
+    public string? Content { get; set; }
+    public DateTime? SendAt { get; set; }
+    public Guid? SentByUserId { get; set; }      
+    public Project Project { get; set; } = default!;
+    public TaskItem? Task { get; set; }
+    public AppUser? SentByUser { get; set; }
 }
