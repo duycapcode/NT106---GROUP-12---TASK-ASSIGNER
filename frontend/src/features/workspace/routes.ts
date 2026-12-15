@@ -59,7 +59,13 @@ export const workspaceRoutes: RouteRecordRaw[] = [
       {
         path: 'team/:groupId/settings/:section?',
         name: 'team-settings',
-        redirect: (to) => ({ name: 'team-channel', params: { groupId: to.params.groupId } }),
+        component: () => import('./groups/views/GroupSettingsView.vue'),
+        meta: {
+          title: 'Cài đặt nhóm',
+          nav: 'team',
+          fill: true,
+          view: 'group-settings',
+        },
       },
       {
         path: 'reports',
