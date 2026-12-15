@@ -6,6 +6,18 @@ import { loadJSON, saveJSON } from '../composables/storage'
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
 import { ensureProject, releaseProject, syncProject } from '../tasks/taskStore'
+import { ApiError } from '@/features/auth/services/api'
+import {
+  createProject,
+  createProjectInvite,
+  getMyProjects,
+  getProject,
+  joinProjectInvite,
+  type ProjectDetail,
+  getChannelMessages,
+  postChannelMessage,
+  type ChannelMessageDto,
+} from '@/services/ProjectService'
 import {
   AI_BOT_ID,
   buildChannels,
@@ -60,21 +72,126 @@ let aiDelay = 900
 const meId = computed(() => useAuth().user.value?.id ?? 'guest')
 const storageKey = (id: string) => `taskflow:groups:${id}`
 
-function load(id: string): void {
+const groupNotice = ref('')
+const apiPeople = new Map<string, Person>()
+const pendingTexts = new Map<string, { content: string; clientRequestId: string }>()
+
+let version = 0
+let localOnly = false
+
+function toGroup(p: ProjectDetail): Group {
+  const id = String(p.projectId)
+  const roles = defaultRoles(id)
+  const ownerId = p.members.find(m => m.role === 'owner')?.userId ?? ''
+
+  for (const m of p.members) {
+    apiPeople.set(m.userId, {
+      id: m.userId,
+      name: m.username,
+      username: m.username,
+      color: '#7060fa',
+      status: 'offline'
+    })
+  }
+
+  return {
+    id,
+    name: p.name,
+    color: p.color ?? '#7060fa',
+    description: p.description ?? '',
+    createdAt: p.createdAt ?? '',
+    ownerId,
+    roles,
+    categories: [],
+
+    members: p.members.map(m => ({
+      userId: m.userId,
+      roleIds: [roles[m.role === 'owner' ? 0 : 1].id],
+      joinedAt: m.role === 'owner' ? (p.createdAt ?? '') : '',
+      joinedVia: m.role === 'owner' ? 'owner' : 'added'
+    })),
+
+    channels: p.channels.map(c => ({
+      id: String(c.channelId),
+      name: c.name,
+      type: c.type === 'announcement' || c.type === 'voice'
+        ? c.type : 'text',
+      categoryId: null,
+      topic: '',
+      private: false,
+      allowedRoleIds: [],
+      aiAccess: false
+    })),
+
+    invites: [],
+    bans: [],
+    auditLog: [],
+    automod: {
+      enabled: false,
+      blockedWords: [],
+      blockLinks: false,
+      maxMentions: 5
+    }
+  }
+}
+
+async function load(id: string, demo = false) {
   if (loadedFor === id) return
   loadedFor = id
-  const stored = loadJSON<GroupsState | null>(storageKey(id), null)
-  state.value = stored && Array.isArray(stored.groups) ? stored : createSeed(id)
+
+  const request = ++version
+
   voice.value = null
   typing.value = {}
-  if (!stored) commit()
+  apiPeople.clear()
+  pendingTexts.clear()
+  groupNotice.value = ''
+  state.value = { groups: [], messages: [], readState: {} }
+
+  localOnly = demo || id === 'guest' || useAuth().isGuest.value
+
+  if (localOnly) {
+    const saved = loadJSON<GroupsState | null>(storageKey(id), null)
+    state.value = saved && Array.isArray(saved.groups)
+      ? saved : createSeed(id)
+    return
+  }
+
+  groupNotice.value = 'Đang tải nhóm…'
+
+  try {
+    const list = await getMyProjects()
+    if (request !== version) return
+
+    const details = await Promise.all(
+      list.map(p => getProject(p.projectId))
+    )
+
+    if (request !== version) return
+
+    state.value.groups = details
+      .filter(p => p.members.some(m => m.userId === id))
+      .map(toGroup)
+
+    groupNotice.value = ''
+  } catch (error) {
+    if (request !== version) return
+
+    groupNotice.value = 'Không tải được nhóm. Nhấn F5 để thử lại.'
+    console.error(error)
+  }
 }
 
 function commit(): void {
-  if (loadedFor) saveJSON(storageKey(loadedFor), state.value)
+  if (localOnly && loadedFor) {
+    saveJSON(storageKey(loadedFor), state.value)
+  }
 }
 
-watch(meId, load, { immediate: true })
+watch(meId, id => load(id), {
+  immediate: true,
+  flush: 'sync'
+})
 
 /* ---------------- Tiện ích nội bộ ---------------- */
 
@@ -267,6 +384,7 @@ function personOf(userId: string): Person {
     }
   }
   return (
+    apiPeople.get(userId) ??
     PEOPLE.find((p) => p.id === userId) ?? {
       id: userId,
       name: 'Người dùng đã rời',
@@ -336,6 +454,61 @@ export function useGroups() {
   function channelMessages(channelId: string): Message[] {
     return state.value.messages.filter((m) => m.channelId === channelId && !m.threadParentId)
   }
+  function isApiChannel(groupId: string, channelId: string): boolean {
+    return /^[1-9]\d*$/.test(groupId) && /^[1-9]\d*$/.test(channelId)
+  }
+
+  function fromApi(row: ChannelMessageDto): Message {
+    if (!apiPeople.has(row.authorId)) {
+      apiPeople.set(row.authorId, {
+        id: row.authorId, name: row.authorUsername, username: row.authorUsername,
+        color: '#7060fa', status: 'offline',
+      })
+    }
+    return {
+      id: String(row.messageId),
+      channelId: String(row.channelId),
+      authorId: row.authorId,
+      at: row.sendAt,
+      text: row.content,
+      reactions: [],
+      attachments: [],
+      pinned: false,
+    }
+  }
+
+  async function loadChannelMessages(
+    groupId: string, channelId: string, signal: AbortSignal
+  ): Promise<ActionResult<null>> {
+    if (localOnly) return ok(null)
+    if (!canSeeChannel(groupId, channelId)) return fail('Bạn không có quyền xem kênh này.')
+    if (!isApiChannel(groupId, channelId)) {
+      return fail('Kênh này chưa được lưu trên máy chủ.')
+    }
+
+    const session = version
+    // Chỉ thay lịch sử cũ. Giữ tin vừa gửi trong lúc chờ GET và thẻ cục bộ.
+    const replaced = new Set(channelMessages(channelId).map(m => m.id).filter(id => /^\d+$/.test(id)))
+    try {
+      const rows = await getChannelMessages(Number(groupId), Number(channelId), signal)
+      if (signal.aborted || session !== version) return fail('Phiên tải đã kết thúc.')
+      if (!canSeeChannel(groupId, channelId)) return fail('Bạn không có quyền xem kênh này.')
+      const history = rows.map(fromApi)
+      for (const m of history) replaced.add(m.id)
+      state.value.messages = [
+        ...history,
+        ...state.value.messages.filter(m => m.channelId !== channelId || !replaced.has(m.id)),
+      ]
+      return ok(null)
+    } catch (error) {
+      if (error instanceof ApiError && [403, 404].includes(error.status)) {
+        return fail('Bạn không thể truy cập kênh này.')
+      }
+      return fail('Không tải được tin nhắn. Nhấn F5 để thử lại.')
+    }
+  }
+
+
 
   function threadReplies(parentId: string): Message[] {
     return state.value.messages.filter((m) => m.threadParentId === parentId)
@@ -390,7 +563,54 @@ export function useGroups() {
   }
 
   /* ----- Nhóm ----- */
+async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Group>> {
+  if (localOnly) return createGroup(input)
+  if (groupNotice.value) return fail(groupNotice.value)
 
+  const name = input.name.trim()
+  if (!name) return fail('Vui lòng nhập tên nhóm.')
+
+  const request = version
+  let saved = false
+
+  try {
+    const { projectId } = await createProject({
+      name,
+      description: input.description?.trim(),
+      color: input.color
+    })
+
+    saved = true
+
+    if (request !== version)
+      return fail('Tài khoản đã thay đổi.')
+
+    const detail = await getProject(projectId)
+
+    if (request !== version ||
+        !detail.members.some(m => m.userId === meId.value)) {
+      return fail('Phiên đã thay đổi. Hãy tải lại trang.')
+    }
+
+    const group = toGroup(detail)
+
+    state.value.groups.unshift(group)
+
+    return ok(group)
+  } catch (e) {
+    console.error(e)
+
+    if (request !== version)
+      return fail('Tài khoản đã thay đổi.')
+
+    if (saved) {
+      groupNotice.value = 'Đã tạo nhóm nhưng chưa tải được. Nhấn F5, đừng tạo lại.'
+      return fail(groupNotice.value)
+    }
+
+    return fail('Chưa xác nhận được kết quả. Nhấn F5 kiểm tra trước khi thử lại.')
+  }
+}
   function createGroup(input: CreateGroupInput): ActionResult<Group> {
     const name = input.name.trim()
     if (!name) return fail('Vui lòng nhập tên nhóm.')
@@ -541,6 +761,56 @@ export function useGroups() {
     return ok(g)
   }
 
+  async function joinFromForm(rawCode: string): Promise<ActionResult<Group>> {
+    if (localOnly) return joinByCode(rawCode)
+    if (groupNotice.value) return fail(groupNotice.value)
+
+    const code = rawCode.trim().replace(/[?#].*$/, '').replace(/\/+$/, '').replace(/^.*\//, '')
+    if (!code) return fail('Vui lòng nhập mã mời.')
+
+    const request = version
+    let joined = false
+
+    try {
+      const res = await joinProjectInvite(code)
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+
+      if (res.alreadyMember) {
+        const existing = findGroup(String(res.projectId))
+        return fail(existing ? `Bạn đã là thành viên của “${existing.name}”.` : 'Bạn đã là thành viên của nhóm này.')
+      }
+
+      joined = true
+      const detail = await getProject(res.projectId)
+
+      if (request !== version || !detail.members.some((m) => m.userId === meId.value)) {
+        return fail('Phiên đã thay đổi. Hãy tải lại trang.')
+      }
+
+      const group = toGroup(detail)
+      const index = state.value.groups.findIndex((x) => x.id === group.id)
+      if (index === -1) state.value.groups.unshift(group)
+      else state.value.groups[index] = group
+
+      return ok(group)
+    } catch (e) {
+      console.error(e)
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      if (joined) {
+        groupNotice.value = 'Đã tham gia nhóm nhưng chưa tải được. Nhấn F5, đừng gửi lại.'
+        return fail(groupNotice.value)
+      }
+      if (e instanceof ApiError) {
+        if (e.status === 401) return fail('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.')
+        if (e.status === 403) return fail('Bạn đang bị cấm khỏi nhóm này hoặc không có quyền tham gia.')
+        if (e.status === 400 || e.status === 404 || e.status === 409) return fail(e.message)
+      }
+      return fail('Không tham gia được nhóm. Hãy thử lại.')
+    }
+  }
+
+  /* ----- Kênh ----- */
+
   /* ----- Kênh ----- */
 
   function createChannel(groupId: string, input: CreateChannelInput): ActionResult<Channel> {
@@ -636,7 +906,7 @@ export function useGroups() {
     return ok(null)
   }
 
-  function sendMessage(groupId: string, channelId: string, rawText: string, opts: SendOptions = {}): ActionResult<Message> {
+  function validateMessage(groupId: string, channelId: string, rawText: string, opts: SendOptions) {
     const allowed = canPost(groupId, channelId)
     if (!allowed.ok) return allowed
     const g = findGroup(groupId)!
@@ -658,8 +928,49 @@ export function useGroups() {
       const mentionCount = (text.match(/@\S/g) ?? []).length
       if (mentionCount > mod.maxMentions) return fail(`Tối đa ${mod.maxMentions} lượt nhắc trong một tin.`)
     }
+     return ok({ g, c, text, attachments })
+  }
 
-    const message = newMessage(channelId, meId.value, text, {
+    async function sendFromComposer(
+      groupId: string, channelId: string, rawText: string, opts: SendOptions = {}
+    ): Promise<ActionResult<Message>> {
+      if (localOnly) return sendMessage(groupId, channelId, rawText, opts)
+      if (opts.replyToId || opts.threadParentId || opts.attachments?.length) {
+        return fail('Hiện chỉ gửi được văn bản trực tiếp trong kênh.')
+      }
+      const checked = validateMessage(groupId, channelId, rawText, opts)
+      if (!checked.ok) return checked
+      if (!isApiChannel(groupId, channelId)) {
+        return fail('Kênh này chưa được lưu trên máy chủ.')
+      }
+
+      const session = version
+      const content = checked.value.text
+      let request = pendingTexts.get(channelId)
+      if (!request || request.content !== content) {
+        request = { content, clientRequestId: crypto.randomUUID() }
+        pendingTexts.set(channelId, request)
+      }
+      try {
+        const row = await postChannelMessage(Number(groupId), Number(channelId), request)
+        if (session !== version || row.authorId !== meId.value) return fail('Tài khoản đã thay đổi.')
+        if (pendingTexts.get(channelId) === request) pendingTexts.delete(channelId)
+        const saved = fromApi(row)
+        if (!findMessage(saved.id)) state.value.messages.push(saved)
+        return ok(saved)
+      } catch (error) {
+        if (error instanceof ApiError && [403, 404].includes(error.status)) {
+          return fail('Bạn không thể gửi tin vào kênh này.')
+        }
+        return fail('Chưa xác nhận gửi thành công. Hãy thử gửi lại.')
+      }
+    }
+
+    function sendMessage(groupId: string, channelId: string, rawText: string, opts: SendOptions = {}): ActionResult<Message> {
+      const checked = validateMessage(groupId, channelId, rawText, opts)
+      if (!checked.ok) return checked
+      const { g, c, text, attachments } = checked.value
+      const message = newMessage(channelId, meId.value, text, {
       replyToId: opts.replyToId ?? null,
       threadParentId: opts.threadParentId ?? null,
       attachments,
@@ -969,10 +1280,56 @@ export function useGroups() {
       maxUses: opts.maxUses,
       uses: 0,
     })
-    audit(g, 'đã tạo lời mời', code, 'link')
+        audit(g, 'đã tạo lời mời', code, 'link')
     commit()
     return ok(code)
   }
+
+  async function createInviteFromForm(
+    groupId: string,
+    opts: { hours: number | null; maxUses: number | null },
+  ): Promise<ActionResult<string>> {
+    if (localOnly) return createInvite(groupId, opts)
+    if (groupNotice.value) return fail(groupNotice.value)
+
+    const g = findGroup(groupId)
+    if (!g) return fail('Không tìm thấy nhóm.')
+    if (g.ownerId !== meId.value) return fail('Chỉ chủ nhóm mới tạo được mã mời.')
+
+    const projectId = Number(groupId)
+    if (!Number.isInteger(projectId) || projectId <= 0) return fail('Mã nhóm không hợp lệ.')
+
+    const request = version
+
+    try {
+      const res = await createProjectInvite(projectId, opts)
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+
+      const target = findGroup(groupId)
+      if (target) {
+        target.invites.unshift({
+          code: res.code,
+          createdBy: meId.value,
+          createdAt: new Date().toISOString(),
+          expiresAt: res.expiresAt,
+          maxUses: res.maxUses,
+          uses: 0,
+        })
+      }
+      return ok(res.code)
+    } catch (e) {
+      console.error(e)
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      if (e instanceof ApiError) {
+        if (e.status === 401) return fail('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.')
+        if (e.status === 403) return fail('Chỉ chủ nhóm mới tạo được mã mời.')
+        if (e.status === 404) return fail('Không tìm thấy nhóm.')
+        if (e.status === 400) return fail(e.message)
+      }
+      return fail('Không tạo được mã mời. Hãy thử lại.')
+    }
+  }
+
 
   function revokeInvite(groupId: string, code: string): ActionResult<null> {
     const g = findGroup(groupId)
@@ -1048,6 +1405,7 @@ export function useGroups() {
 
   return {
     meId,
+    groupNotice,
     groups,
     messages,
     voice,
@@ -1064,6 +1422,7 @@ export function useGroups() {
     nameColor,
     isTimedOutIn,
     channelMessages,
+    loadChannelMessages,
     threadReplies,
     findMessage,
     pinnedMessages,
@@ -1073,15 +1432,18 @@ export function useGroups() {
     markRead,
     markGroupRead,
     createGroup,
+    createFromForm,
     updateGroup,
     deleteGroup,
     leaveGroup,
     joinByCode,
+    joinFromForm,
     createChannel,
     updateChannel,
     deleteChannel,
     createCategory,
     canPost,
+    sendFromComposer,
     sendMessage,
     sendTextMessage,
     editMessage,
@@ -1106,6 +1468,7 @@ export function useGroups() {
     timeoutMember,
     setNickname,
     createInvite,
+    createInviteFromForm,
     revokeInvite,
     updateAutomod,
     joinVoice,
@@ -1125,5 +1488,5 @@ export function __resetGroups(options: { aiDelay?: number } = {}): void {
   } catch {
     /* bỏ qua */
   }
-  load(meId.value)
+  load(meId.value,true)
 }

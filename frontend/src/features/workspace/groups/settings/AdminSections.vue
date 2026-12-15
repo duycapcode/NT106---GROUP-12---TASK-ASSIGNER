@@ -16,11 +16,18 @@ const toast = useToast()
 /* ----- Lời mời ----- */
 const hours = ref<number | null>(168)
 const maxUses = ref<number | null>(null)
+const creatingInvite = ref(false)
 
-function createInvite(): void {
-  const r = store.createInvite(props.group.id, { hours: hours.value, maxUses: maxUses.value })
-  if (r.ok) toast.show(`Đã tạo mã mời ${r.value}.`)
-  else toast.show(r.error, 'error')
+async function createInvite(): Promise<void> {
+  if (creatingInvite.value) return
+  creatingInvite.value = true
+  try {
+    const r = await store.createInviteFromForm(props.group.id, { hours: hours.value, maxUses: maxUses.value })
+    if (r.ok) toast.show(`Đã tạo mã mời ${r.value}.`)
+    else toast.show(r.error, 'error')
+  } finally {
+    creatingInvite.value = false
+  }
 }
 
 function revoke(code: string): void {
@@ -93,8 +100,7 @@ const audit = computed(() => {
           <option :value="50">50 lượt</option>
         </select>
       </div>
-      <button type="submit" class="gs-btn gs-btn--primary" data-test="invite-create"><AppIcon name="link" :size="16" /> Tạo mã mời</button>
-    </form>
+      <button type="submit" class="gs-btn gs-btn--primary" :disabled="creatingInvite" data-test="invite-create"><AppIcon name="link" :size="16" /> {{ creatingInvite ? 'Đang tạo…' : 'Tạo mã mời' }}</button>    </form>
     <section class="gs-card">
       <ul class="rows" data-test="invite-list">
         <li v-for="inv in group.invites" :key="inv.code" class="gs-row">
