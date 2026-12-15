@@ -1,25 +1,13 @@
 import {getClient} from '@/features/auth/services/supabaseAuthService'
+import { apiFetch } from '@/features/auth/services/api'
 
 export async function getMyProfile() {
-    const supabase = getClient()
-    const {
-        data: {user},
-        error: AuthError,
-    } = await supabase.auth.getUser()
+  const me = await apiFetch('/users/me')
 
-    if (AuthError) throw AuthError
-    if (!user) throw new Error('Bạn chưa đăng nhập')
-    
-    const { data, error } = await supabase
-        .from('Users')
-        .select('UserId, Username, AvataPath')
-        .eq('UserId', user.id)
-        .single()
-    
-    if (error) throw error
-
-    return data
-
+  return {
+    UserId: me.userId,
+    Username: me.username
+  }
 }
 
 export async function updateMyName(name: string) {

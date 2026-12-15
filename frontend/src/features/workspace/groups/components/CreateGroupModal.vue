@@ -8,6 +8,7 @@ import { useGroups } from '../useGroups'
 import type { Group, GroupTemplate } from '../types'
 import GroupIcon from './GroupIcon.vue'
 import MemberSelect from './MemberSelect.vue'
+import { useAuth } from '@/features/auth/composables/useAuth'
 
 const open = defineModel<boolean>('open', { required: true })
 
@@ -52,31 +53,58 @@ watch(tab, () => (error.value = ''))
 
 const joined = computed(() => new Set(store.groups.value.map((g) => g.id)))
 
-function submit(): void {
+const { isGuest } = useAuth()
+const submitting = ref(false)
+
+async function submit() {
+  if (submitting.value) return
+
   error.value = ''
-  if (tab.value === 'create') {
-    const r = store.createGroup({ name: name.value, description: description.value, color: color.value, template: template.value, memberIds: members.value })
+
+  if (tab.value === 'join')
+    return joinWith(code.value)
+
+  submitting.value = true
+
+  try {
+    const r = await store.createFromForm({
+      name: name.value,
+      description: description.value,
+      color: color.value,
+      template: isGuest.value ? template.value : 'blank',
+      memberIds: isGuest.value ? members.value : []
+    })
+
+    if (!r.ok) {
+      error.value = r.error
+      return
+    }
+
+    emit('created', r.value)
+    open.value = false
+
+  } finally {
+    submitting.value = false
+  }
+}
+async function joinWith(value: string): Promise<void> {
+  if (submitting.value) return
+  error.value = ''
+  submitting.value = true
+
+  try {
+    const r = await store.joinFromForm(value)
     if (!r.ok) {
       error.value = r.error
       return
     }
     emit('created', r.value)
-  } else {
-    joinWith(code.value)
-    return
+    open.value = false
+  } finally {
+    submitting.value = false
   }
-  open.value = false
 }
 
-function joinWith(value: string): void {
-  const r = store.joinByCode(value)
-  if (!r.ok) {
-    error.value = r.error
-    return
-  }
-  emit('created', r.value)
-  open.value = false
-}
 </script>
 
 <template>
@@ -84,8 +112,7 @@ function joinWith(value: string): void {
     v-model:open="open"
     wide
     :title="tab === 'create' ? 'Tạo nhóm mới' : 'Tham gia nhóm'"
-    :description="tab === 'create' ? 'Nhóm là nơi bạn và mọi người trò chuyện, chia việc và họp.' : 'Nhập mã mời hoặc chọn một nhóm công khai.'"
-  >
+    :description="tab === 'create' ? 'Nhóm là nơi bạn và mọi người trò chuyện, chia việc và họp.' : (isGuest ? 'Nhập mã mời hoặc chọn một nhóm công khai.' : 'Nhập mã mời hoặc liên kết để tham gia nhóm.')"  >
     <div class="tabs" role="tablist" aria-label="Tạo hoặc tham gia">
       <button type="button" role="tab" :aria-selected="tab === 'create'" class="tabs__btn" :class="{ 'is-active': tab === 'create' }" @click="tab = 'create'">
         <AppIcon name="plus" :size="16" /> Tạo nhóm
@@ -105,7 +132,7 @@ function joinWith(value: string): void {
 
     <form id="group-form" class="form" novalidate @submit.prevent="submit">
       <template v-if="tab === 'create'">
-        <fieldset class="templates">
+        <fieldset v-if="isGuest" class="templates">
           <legend class="ws-label">Chọn mẫu</legend>
 
           <label
@@ -165,7 +192,7 @@ function joinWith(value: string): void {
           <label class="ws-label" for="g-desc">Mô tả (không bắt buộc)</label>
           <input id="g-desc" v-model="description" class="ws-input" maxlength="160" placeholder="Nhóm này dùng để làm gì?" />
         </div>
-        <MemberSelect v-model="members" label="Thêm thành viên" />  
+        <MemberSelect v-if="isGuest" v-model="members" label="Thêm thành viên" />  
       </template>
 
       <template v-else>
@@ -176,13 +203,13 @@ function joinWith(value: string): void {
               id="g-code"
               v-model="code"
               class="ws-input"
-              placeholder="VD: UIT-CODE hoặc taskflow.app/invite/UIT-CODE"
+              :placeholder="isGuest ? 'VD: UIT-CODE hoặc taskflow.app/invite/UIT-CODE' : 'Dán mã mời hoặc taskflow.app/invite/...'"
               autofocus
               data-test="join-code"
             />
           </div>
         </div>
-        <div>
+        <div v-if="isGuest">
           <span class="ws-label">Khám phá nhóm công khai</span>
           <ul class="discover">
             <li v-for="d in DISCOVER_GROUPS" :key="d.code" class="discover__item">
@@ -203,7 +230,13 @@ function joinWith(value: string): void {
 
     <template #footer>
       <BaseButton variant="secondary" class="ws-btn-auto" @click="open = false">Huỷ</BaseButton>
-      <BaseButton type="submit" form="group-form" class="ws-btn-auto" data-test="group-submit">
+      <BaseButton
+        :loading="submitting"
+        type="submit"
+        form="group-form"
+        class="ws-btn-auto"
+        data-test="group-submit"
+      >
         {{ tab === 'create' ? 'Tạo nhóm' : 'Tham gia' }}
       </BaseButton>
     </template>

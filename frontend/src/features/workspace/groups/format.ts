@@ -24,7 +24,7 @@ export function formatClock(iso: string): string {
 }
 
 export function formatDate(iso: string): string {
-  return date.format(new Date(iso))
+  return iso ? date.format(new Date(iso)) : '—'
 }
 
 /** Nhãn ngăn cách ngày trong luồng tin nhắn. */

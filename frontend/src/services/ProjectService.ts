@@ -1,37 +1,118 @@
-import {getClient} from '@/features/auth/services/supabaseAuthService'
+import { apiFetch } from '@/features/auth/services/api'
 
-export async function getMyProject() {
-    const supabase = getClient ()
-
-    const {data , error} = await supabase
-        .from('Projects')
-        .select('*')
-        .order('CreatedAt',{ascending : false})
-
-    if (error) throw error
-    
-    return data
+export interface ProjectSummary {
+  projectId: number
+  name: string
+  description: string | null
+  color: string
+  role: string | null
 }
 
-export async function createProject(
-    name: string,
-    description: string,
-    startdate: string,
-    duedate: string
+export interface ProjectDetail {
+  projectId: number
+  name: string
+  description: string | null
+  color: string
+  createdAt: string | null
+  members: {
+    userId: string
+    username: string
+    role: string | null
+  }[]
+  channels: {
+    channelId: number
+    name: string
+    type: string
+  }[]
+}
 
-) {
-    const supabase = getClient()
+export interface CreateProjectRequest {
+  name: string
+  description?: string
+  color?: string
+}
 
-    const {data, error} = await supabase.rpc('create_project',{
-        p_name : name,
-        p_description : description,
-        p_start_date : startdate,
-        p_due_date : duedate
+export function getMyProjects(): Promise<ProjectSummary[]> {
+  return apiFetch('/projects')
+}
+
+export function getProject(id: number): Promise<ProjectDetail> {
+  return apiFetch(`/projects/${id}`)
+}
+
+export function createProject(data: CreateProjectRequest): Promise<{
+  projectId: number
+  name: string
+  channelId: number
+}> {
+  return apiFetch('/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...data,
+      template: 'blank',
+      memberIds: []
     })
+  })
+}
 
-    if (error) throw error
+export interface CreateProjectInviteRequest {
+  hours: number | null
+  maxUses: number | null
+}
 
-    return data
+export interface CreateProjectInviteResult {
+  inviteId: number
+  projectId: number
+  code: string
+  expiresAt: string | null
+  maxUses: number | null
+}
 
+export interface JoinProjectInviteResult {
+  projectId: number
+  alreadyMember: boolean
+}
 
+export function createProjectInvite(
+  projectId: number,
+  data: CreateProjectInviteRequest
+): Promise<CreateProjectInviteResult> {
+  return apiFetch(`/projects/${projectId}/invites`, {
+    method: 'POST',
+    body: JSON.stringify(data)
+  })
+}
+
+export function joinProjectInvite(code: string): Promise<JoinProjectInviteResult> {
+  return apiFetch('/invites/join', {
+    method: 'POST',
+    body: JSON.stringify({ code })
+  })
+}
+
+export interface ChannelMessageDto {
+  messageId: number
+  projectId: number
+  channelId: number
+  authorId: string
+  authorUsername: string
+  content: string
+  sendAt: string
+  clientRequestId: string | null
+}
+
+export function getChannelMessages(
+  projectId: number, channelId: number, signal: AbortSignal
+): Promise<ChannelMessageDto[]> {
+  return apiFetch(`/projects/${projectId}/channels/${channelId}/messages`, { signal })
+}
+
+export function postChannelMessage(
+  projectId: number, channelId: number,
+  data: { content: string; clientRequestId: string }
+): Promise<ChannelMessageDto> {
+  return apiFetch(`/projects/${projectId}/channels/${channelId}/messages`, {
+    method: 'POST',
+    body: JSON.stringify(data)
+  })
 }

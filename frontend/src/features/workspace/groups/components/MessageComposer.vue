@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { useToast } from '../../composables/useToast'
 import { formatBytes } from '../format'
@@ -8,7 +9,14 @@ import type { Attachment, Channel, Message } from '../types'
 import PersonAvatar from './PersonAvatar.vue'
 
 const props = withDefaults(
-  defineProps<{ groupId: string; channel: Channel; replyTo?: Message | null; threadParentId?: string | null; compact?: boolean }>(),
+  defineProps<{
+    groupId: string
+    channel: Channel
+    replyTo?: Message | null
+    threadParentId?: string | null
+    compact?: boolean
+    historyNotice?: string
+  }>(),
   { replyTo: null, threadParentId: null, compact: false },
 )
 const emit = defineEmits<{ cancelReply: []; sent: [message: Message] }>()
@@ -18,7 +26,7 @@ const toast = useToast()
 
 /** Bản nháp theo từng kênh/luồng: chuyển kênh không làm mất hay lẫn nội dung đang gõ. */
 const drafts = new Map<string, string>()
-const draftKey = () => `${props.channel.id}:${props.threadParentId ?? ''}`
+const draftKey = () => `${store.meId.value}:${props.channel.id}:${props.threadParentId ?? ''}`
 
 const text = ref('')
 const files = ref<Attachment[]>([])
@@ -27,7 +35,9 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const emojiOpen = ref(false)
 
 /* ----- Quyền gửi ----- */
-const permission = computed(() => store.canPost(props.groupId, props.channel.id))
+const permission = computed(() => props.historyNotice
+  ? { ok: false as const, error: props.historyNotice }
+  : store.canPost(props.groupId, props.channel.id))
 const placeholder = computed(() => {
   if (!permission.value.ok) return permission.value.error
   if (props.threadParentId) return 'Trả lời trong luồng…'
@@ -88,24 +98,38 @@ function pickMention(s: Suggestion): void {
 }
 
 /* ----- Gửi ----- */
-function send(): void {
-  if (!permission.value.ok) return
-  const result = store.sendMessage(props.groupId, props.channel.id, text.value, {
-    replyToId: props.replyTo?.id ?? null,
-    threadParentId: props.threadParentId,
-    attachments: files.value,
-  })
-  if (!result.ok) {
-    toast.show(result.error, 'error')
-    return
-  }
-  text.value = ''
-  files.value = []
-  emit('sent', result.value)
-  emit('cancelReply')
-  nextTick(autoGrow)
-}
+const sending = shallowRef(false)
 
+async function send(): Promise<void> {
+  if (sending.value || !permission.value.ok) return
+  const key = draftKey()
+  const sentText = text.value
+  const replyId = props.replyTo?.id
+  const fileCount = files.value.length
+  sending.value = true
+  try {
+    const result = await store.sendFromComposer(props.groupId, props.channel.id, sentText, {
+      replyToId: replyId,
+      threadParentId: props.threadParentId,
+      attachments: files.value,
+    })
+    if (key !== draftKey()) {
+      if (result.ok && drafts.get(key) === sentText) drafts.delete(key)
+      return
+    }
+    if (!result.ok) {
+      toast.show(result.error, 'error')
+      return
+    }
+    if (text.value === sentText) text.value = ''
+    if (fileCount) files.value = files.value.slice(fileCount)
+    emit('sent', result.value)
+    if (replyId === props.replyTo?.id) emit('cancelReply')
+    nextTick(autoGrow)
+  } finally {
+    sending.value = false
+  }
+}
 function onKeydown(event: KeyboardEvent): void {
   if (suggestions.value.length) {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -264,11 +288,10 @@ defineExpose({ focus: () => input.value?.focus(), insertMention })
           </button>
         </div>
       </div>
-      <button
+      <button 
         type="button"
         class="composer__send"
-        :disabled="!permission.ok || (!text.trim() && !files.length)"
-        title="Gửi (Enter)"
+        :disabled="sending || !permission.ok || (!text.trim() && !files.length)"        title="Gửi (Enter)"
         data-test="composer-send"
         @click="send"
       >

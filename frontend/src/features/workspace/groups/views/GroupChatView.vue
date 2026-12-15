@@ -159,7 +159,11 @@ function mention(name: string): void {
 
 <template>
   <div ref="wrap" class="gc-wrap">
-    <div v-if="!store.groups.value.length" class="gc-empty">
+    <div v-if="store.groupNotice.value" class="gc-empty">
+        <p>{{ store.groupNotice.value }}</p>
+      </div>
+
+      <div v-else-if="!store.groups.value.length" class="gc-empty">
       <span class="gc-empty__icon"><AppIcon name="users" :size="36" /></span>
       <h1>Bạn chưa có nhóm nào</h1>
       <p>Tạo nhóm để trò chuyện, chia việc và họp cùng mọi người — hoặc tham gia bằng mã mời.</p>
