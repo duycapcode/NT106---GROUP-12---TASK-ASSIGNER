@@ -15,6 +15,9 @@ public class AppDbContext : DbContext
     public DbSet<ProjectMessage> ProjectMessages => Set<ProjectMessage>();
     public DbSet<TaskMessage> TaskMessages => Set<TaskMessage>();
     public DbSet<FileItem> Files => Set<FileItem>();
+    public DbSet<ProjectChannel> Channels => Set<ProjectChannel>();
+    public DbSet<ProjectInvite> ProjectInvites => Set<ProjectInvite>();
+    public DbSet<ProjectBan> ProjectBans => Set<ProjectBan>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -34,6 +37,7 @@ public class AppDbContext : DbContext
             e.HasKey(x => x.ProjectId);
             e.Property(x => x.ProjectId).HasColumnName("Project_Id").ValueGeneratedOnAdd();
             e.Property(x => x.ProjectName).HasColumnName("ProjectName");
+            e.Property(x => x.Color).HasMaxLength(7);
             e.Property(x => x.Description).HasColumnName("Description");
             e.Property(x => x.Status).HasColumnName("Status");
             e.Property(x => x.StartDate).HasColumnName("StartDate");
@@ -41,7 +45,47 @@ public class AppDbContext : DbContext
             e.Property(x => x.CreatedAt).HasColumnName("CreatedAt").HasDefaultValueSql("now()");
             e.Property(x => x.FinishedAt).HasColumnName("FinishedAt");
         });
+        b.Entity<ProjectChannel>(e =>
+        {
+            e.ToTable("Channels", "public");
+            e.HasKey(c => c.ChannelId);
+            e.Property(c => c.ChannelId).HasColumnName("Channel_Id").ValueGeneratedOnAdd();
+            e.Property(c => c.ProjectId).HasColumnName("Project_Id");
+            e.Property(c => c.Name).HasMaxLength(40);
+            e.Property(c => c.Type).HasMaxLength(20);
+            e.HasIndex(c => new { c.ProjectId, c.Name }).IsUnique();
+            e.HasOne(c => c.Project).WithMany(p => p.Channels)
+                .HasForeignKey(c => c.ProjectId).OnDelete(DeleteBehavior.NoAction);
+        });
+                b.Entity<ProjectInvite>(e =>
+        {
+            e.ToTable("ProjectInvites", "public");
+            e.HasKey(i => i.InviteId);
+            e.Property(i => i.InviteId).HasColumnName("Invite_Id").UseIdentityAlwaysColumn();
+            e.Property(i => i.ProjectId).HasColumnName("Project_Id");
+            e.Property(i => i.Code).HasDefaultValueSql("gen_random_uuid()");
+            e.Property(i => i.CreatedAt).HasDefaultValueSql("now()");
+            e.Property(i => i.Uses).HasDefaultValue(0);
+            e.HasIndex(i => i.Code).IsUnique().HasDatabaseName("ProjectInvites_Code_key");
+            e.HasIndex(i => i.ProjectId).HasDatabaseName("ProjectInvites_Project_Id_idx");
+            e.HasOne<Project>().WithMany().HasForeignKey(i => i.ProjectId);
+            e.HasOne<AppUser>().WithMany().HasForeignKey(i => i.CreatedBy)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
 
+        b.Entity<ProjectBan>(e =>
+        {
+            e.ToTable("ProjectBans", "public");
+            e.HasKey(x => new { x.ProjectId, x.UserId });
+            e.Property(x => x.ProjectId).HasColumnName("Project_Id");
+            e.Property(x => x.UserId).HasColumnName("User_Id");
+            e.Property(x => x.BannedAt).HasDefaultValueSql("now()");
+            e.Property(x => x.Reason).HasDefaultValue("");
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId);
+            e.HasOne<AppUser>().WithMany().HasForeignKey(x => x.UserId);
+            e.HasOne<AppUser>().WithMany().HasForeignKey(x => x.BannedBy)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
         b.Entity<ProjectMember>(e =>
         {
             e.ToTable("ProjectMembers", "public");
@@ -91,11 +135,22 @@ public class AppDbContext : DbContext
             e.ToTable("Project_Messages", "public");
             e.HasKey(x => x.MessageId);
             e.Property(x => x.MessageId).HasColumnName("Message_Id").ValueGeneratedOnAdd();
-            e.Property(x => x.Content).HasColumnName("Content");
-            e.Property(x => x.SendAt).HasColumnName("SendAt");
+            e.Property(x => x.Content).HasColumnName("Content").HasMaxLength(2000);
+            e.Property(x => x.SendAt).HasColumnName("SendAt").HasDefaultValueSql("now()").ValueGeneratedOnAdd();
             e.Property(x => x.ProjectId).HasColumnName("Project_Id");
+            e.Property(x => x.ChannelId).HasColumnName("Channel_Id");
             e.Property(x => x.SentByUserId).HasColumnName("SendedByUser");
+            e.Property(x => x.ClientRequestId).HasColumnName("ClientRequestId");
+
+            e.HasIndex(x => new { x.ChannelId, x.SendAt, x.MessageId })
+                .HasDatabaseName("Project_Messages_Channel_Id_SendAt_Message_Id_idx");
+            e.HasIndex(x => new { x.ChannelId, x.SentByUserId, x.ClientRequestId })
+                .IsUnique()
+                .HasDatabaseName("Project_Messages_Dedup_idx")
+                .HasFilter("\"ClientRequestId\" IS NOT NULL");
+
             e.HasOne(x => x.Project).WithMany(p => p.Messages).HasForeignKey(x => x.ProjectId);
+            e.HasOne(x => x.Channel).WithMany(c => c.Messages).HasForeignKey(x => x.ChannelId);
             e.HasOne(x => x.SentByUser).WithMany(u => u.ProjectMessages).HasForeignKey(x => x.SentByUserId);
         });
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { useClickOutside } from '../../composables/useClickOutside'
 import { formatDayDivider, formatMessageTime } from '../format'
@@ -29,12 +29,14 @@ useClickOutside(pinsRoot, () => (pinsOpen.value = false))
 /** Mốc "tin mới" lấy tại thời điểm mở kênh (trước khi đánh dấu đã đọc). */
 const firstUnreadId = ref<string | null>(null)
 
-const all = computed(() => store.channelMessages(props.channel.id))
+const historyNotice = shallowRef('')
+const all = computed(() => historyNotice.value ? [] : store.channelMessages(props.channel.id))
 const list = computed(() => {
   const q = query.value.trim().toLocaleLowerCase('vi')
   return q ? all.value.filter((m) => m.text.toLocaleLowerCase('vi').includes(q)) : all.value
 })
-const pins = computed(() => store.pinnedMessages(props.channel.id))
+const pins = computed(() => historyNotice.value ? [] : store.pinnedMessages(props.channel.id))
+
 
 interface Row {
   message: Message
@@ -66,18 +68,27 @@ function scrollToBottom(smooth = false): void {
   })
 }
 
-function openChannel(): void {
-  const unread = store.unreadCount(props.channel.id)
-  firstUnreadId.value = unread ? (all.value[all.value.length - unread]?.id ?? null) : null
-  replyTo.value = null
-  query.value = ''
-  searchOpen.value = false
-  store.markRead(props.channel.id)
-  scrollToBottom()
-}
-
-onMounted(openChannel)
-watch(() => props.channel.id, openChannel)
+watch(
+  [() => props.groupId, () => props.channel.id, store.meId],
+  async ([groupId, channelId], _, onCleanup) => {
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    replyTo.value = null
+    query.value = ''
+    searchOpen.value = false
+    pinsOpen.value = false
+    const unread = store.unreadCount(channelId)
+    historyNotice.value = 'Đang tải tin nhắn…'
+    const result = await store.loadChannelMessages(groupId, channelId, controller.signal)
+    if (controller.signal.aborted) return
+    historyNotice.value = result.ok ? '' : result.error
+    if (!result.ok) return
+    firstUnreadId.value = unread ? (all.value[all.value.length - unread]?.id ?? null) : null
+    store.markRead(channelId)
+    scrollToBottom()
+  },
+  { immediate: true },
+)
 
 // Tin mới đến khi đang xem kênh: đánh dấu đã đọc, cuộn xuống nếu đang ở gần cuối
 watch(
@@ -186,7 +197,8 @@ const isAnnouncement = computed(() => props.channel.type === 'announcement')
         <p>Đây là khởi đầu của kênh #{{ channel.name }}. {{ channel.topic }}</p>
       </div>
 
-      <p v-if="query && !list.length" class="chat__empty">Không có tin nhắn nào khớp “{{ query }}”.</p>
+      <p v-if="historyNotice" class="chat__empty" role="status">{{ historyNotice }}</p>
+      <p v-else-if="query && !list.length" class="chat__empty">Không có tin nhắn nào khớp “{{ query }}”.</p>
 
       <template v-for="row in rows" :key="row.message.id">
         <div v-if="row.divider" class="chat__divider" role="separator">
@@ -207,7 +219,14 @@ const isAnnouncement = computed(() => props.channel.type === 'announcement')
       <div class="chat__end" />
     </div>
 
-    <MessageComposer ref="composer" :group-id="groupId" :channel="channel" :reply-to="replyTo" @cancel-reply="replyTo = null" />
+    <MessageComposer
+      ref="composer"
+      :group-id="groupId"
+      :channel="channel"
+      :history-notice="historyNotice"
+      :reply-to="replyTo"
+      @cancel-reply="replyTo = null"
+    />
   </section>
 </template>
 

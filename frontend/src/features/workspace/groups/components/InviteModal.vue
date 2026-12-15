@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import BaseModal from '../../components/BaseModal.vue'
+import { useAuth } from '@/features/auth/composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { useGroups } from '../useGroups'
 import MemberSelect from './MemberSelect.vue'
@@ -10,12 +11,14 @@ import MemberSelect from './MemberSelect.vue'
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{ groupId: string }>()
 
+const { isGuest } = useAuth()
 const store = useGroups()
 const toast = useToast()
 const group = computed(() => store.group(props.groupId))
 const picked = ref<string[]>([])
 const code = ref('')
 const hours = ref<number | null>(168)
+const generating = ref(false)
 
 const existing = computed(() => group.value?.members.map((m) => m.userId) ?? [])
 const link = computed(() => (code.value ? `taskflow.app/invite/${code.value}` : ''))
@@ -26,10 +29,16 @@ watch(open, (isOpen) => {
   code.value = group.value?.invites[0]?.code ?? ''
 })
 
-function generate(): void {
-  const r = store.createInvite(props.groupId, { hours: hours.value, maxUses: null })
-  if (r.ok) code.value = r.value
-  else toast.show(r.error, 'error')
+async function generate(): Promise<void> {
+  if (generating.value) return
+  generating.value = true
+  try {
+    const r = await store.createInviteFromForm(props.groupId, { hours: hours.value, maxUses: null })
+    if (r.ok) code.value = r.value
+    else toast.show(r.error, 'error')
+  } finally {
+    generating.value = false
+  }
 }
 
 async function copy(): Promise<void> {
@@ -53,10 +62,14 @@ function add(): void {
 </script>
 
 <template>
-  <BaseModal v-model:open="open" :title="`Mời vào ${group?.name ?? 'nhóm'}`" description="Thêm trực tiếp người quen hoặc gửi liên kết mời.">
-    <MemberSelect v-model="picked" :exclude="existing" label="Thêm người trong danh bạ" />
+    <BaseModal
+    v-model:open="open"
+    :title="`Mời vào ${group?.name ?? 'nhóm'}`"
+    :description="isGuest ? 'Thêm trực tiếp người quen hoặc gửi liên kết mời.' : 'Tạo và gửi liên kết hoặc mã mời cho thành viên mới.'"
+  >
+    <MemberSelect v-if="isGuest" v-model="picked" :exclude="existing" label="Thêm người trong danh bạ" />
 
-    <div class="link">
+    <div class="link" :class="{ 'link--top': !isGuest }">
       <span class="ws-label">Liên kết mời</span>
       <div class="link__row">
         <input class="ws-input" :value="link || 'Chưa có liên kết'" readonly aria-label="Liên kết mời" data-test="invite-link" />
@@ -69,15 +82,15 @@ function add(): void {
           <option :value="168">7 ngày</option>
           <option :value="null">Không bao giờ</option>
         </select>
-        <button type="button" class="link__new" data-test="invite-generate" @click="generate">
-          <AppIcon name="link" :size="15" /> Tạo liên kết mới
+        <button type="button" class="link__new" :disabled="generating" data-test="invite-generate" @click="generate">
+          <AppIcon name="link" :size="15" /> {{ generating ? 'Đang tạo…' : 'Tạo liên kết mới' }}
         </button>
       </div>
     </div>
 
     <template #footer>
       <BaseButton variant="secondary" class="ws-btn-auto" @click="open = false">Đóng</BaseButton>
-      <BaseButton class="ws-btn-auto" :disabled="!picked.length" data-test="invite-add" @click="add">
+      <BaseButton v-if="isGuest" class="ws-btn-auto" :disabled="!picked.length" data-test="invite-add" @click="add">
         Thêm {{ picked.length || '' }} người
       </BaseButton>
     </template>
@@ -89,6 +102,17 @@ function add(): void {
   margin-top: 1.25rem;
   padding-top: 1.25rem;
   border-top: 1px solid var(--ws-border);
+}
+
+.link--top {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.link__new:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .link__row {
