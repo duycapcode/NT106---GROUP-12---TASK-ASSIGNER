@@ -4,8 +4,14 @@ import { useGroups } from '../useGroups'
 import GroupIcon from './GroupIcon.vue'
 
 defineProps<{ activeId: string | null }>()
-const emit = defineEmits<{ select: [groupId: string]; create: [] }>()
-const { groups } = useGroups()
+
+const emit = defineEmits<{
+  select: [groupId: string]
+  create: []
+  join: []
+}>()
+
+const { groups, groupUnread } = useGroups()
 </script>
 
 <template>
@@ -22,11 +28,24 @@ const { groups } = useGroups()
           :data-test="`rail-${group.id}`"
           @click="emit('select', group.id)"
         >
+        <span
+          v-if="groupUnread(group.id).mentions && !group.muted"
+          class="rail__badge"
+        >
+          {{ groupUnread(group.id).mentions }}
+        </span>
+
+        <span
+          v-else-if="groupUnread(group.id).count && !group.muted"
+          class="rail__badge rail__badge--soft"
+        >
+          {{ groupUnread(group.id).count }}
+        </span>
           <GroupIcon :group="group" :size="40" />
         </button>
       </li>
     </ul>
-    <button
+        <button
       type="button"
       class="rail__create"
       aria-label="Tạo nhóm"
@@ -35,6 +54,17 @@ const { groups } = useGroups()
       @click="emit('create')"
     >
       <AppIcon name="plus" :size="22" />
+    </button>
+
+    <button
+      type="button"
+      class="rail__create"
+      aria-label="Tham gia nhóm"
+      title="Tham gia / khám phá nhóm"
+      data-test="rail-join"
+      @click="emit('join')"
+    >
+      <AppIcon name="compass" :size="22" />
     </button>
   </nav>
 </template>
@@ -60,6 +90,7 @@ const { groups } = useGroups()
 }
 
 .rail__button {
+  position: relative;
   display: block;
   padding: 0;
   border: 0;
@@ -96,5 +127,26 @@ const { groups } = useGroups()
 .rail__create:hover {
   background: var(--ws-accent-soft);
   border-color: var(--ws-accent);
+}
+.rail__badge {
+  position: absolute;
+  right: -6px;
+  bottom: -4px;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.3rem;
+  border: 3px solid var(--ws-sidebar);
+  border-radius: 999px;
+  background: var(--ws-dnd);
+  color: #fff;
+  font-size: 0.6875rem;
+  font-weight: 800;
+  line-height: 0.875rem;
+  text-align: center;
+  box-sizing: content-box;
+}
+
+.rail__badge--soft {
+  background: var(--ws-accent);
 }
 </style>

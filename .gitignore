@@ -1,0 +1,24 @@
+# .NET
+**/bin/
+**/obj/
+**/.vs/
+*.user
+*.suo
+
+# Vue
+**/node_modules/
+**/dist/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Local configuration
+**/appsettings.Local.json
+
+# Logs
+*.log
+
+/AGENTS.md
+/HANDOFF.md
