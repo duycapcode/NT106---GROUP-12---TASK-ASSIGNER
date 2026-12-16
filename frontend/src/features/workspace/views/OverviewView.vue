@@ -292,7 +292,7 @@ const groupLink = (projectId: string) => ({ name: 'tasks', query: { scope: proje
               </span>
             </div>
 
-            <PriorityBadge :priority="task.priority" class="todo__prio" />
+            <PriorityBadge v-if="task.version == null" :priority="task.priority" class="todo__prio" />
 
             <span v-if="awaitsMyReview(task, meId) && !isOverdue(task)" class="todo__due todo__due--review">
               <AppIcon name="user" :size="14" /> Chờ bạn duyệt

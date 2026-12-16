@@ -5,7 +5,7 @@ import { normalizeText } from '@/shared/utils/text'
 import { loadJSON, saveJSON } from '../composables/storage'
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
-import { ensureProject, releaseProject, syncProject } from '../tasks/taskStore'
+import { ensureProject, releaseProject, syncProject, syncTaskProjects } from '../tasks/taskStore'
 import { ApiError } from '@/features/auth/services/api'
 import {
   createProject,
@@ -73,6 +73,7 @@ const meId = computed(() => useAuth().user.value?.id ?? 'guest')
 const storageKey = (id: string) => `taskflow:groups:${id}`
 
 const groupNotice = ref('')
+const loadingGroups = 'Đang tải nhóm…'
 const apiPeople = new Map<string, Person>()
 const pendingTexts = new Map<string, { content: string; clientRequestId: string }>()
 
@@ -157,7 +158,7 @@ async function load(id: string, demo = false) {
     return
   }
 
-  groupNotice.value = 'Đang tải nhóm…'
+  groupNotice.value = loadingGroups
 
   try {
     const list = await getMyProjects()
@@ -192,6 +193,14 @@ watch(meId, id => load(id), {
   immediate: true,
   flush: 'sync'
 })
+
+watch(
+  [() => state.value.groups.map(({ id, name, color }) => ({ id, name, color })), groupNotice],
+  ([groups, notice]) => {
+    if (!localOnly && notice !== loadingGroups) void syncTaskProjects(groups, notice)
+  },
+  { immediate: true },
+)
 
 /* ---------------- Tiện ích nội bộ ---------------- */
 

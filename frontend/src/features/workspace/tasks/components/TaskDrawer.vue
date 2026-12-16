@@ -417,7 +417,7 @@ watch(task, (t) => !t && emit('close'))
           <button type="button" class="tk-icon-btn" aria-label="Sao chép liên kết" title="Sao chép liên kết" data-test="drawer-copy" @click="copyLink">
             <AppIcon name="link" :size="17" />
           </button>
-          <TaskMenu align="end" label="Thao tác khác">
+          <TaskMenu v-if="!store.remoteTasks.value" align="end" label="Thao tác khác">
             <template #trigger="{ toggle, open }">
               <button type="button" class="tk-icon-btn" :aria-expanded="open" aria-label="Thao tác khác" data-test="drawer-more" @click="toggle">
                 <AppIcon name="more" :size="18" />
@@ -457,7 +457,7 @@ watch(task, (t) => !t && emit('close'))
 
       <div class="drawer__body ws-scroll">
         <textarea
-          ref="titleEl"
+          :readonly="store.remoteTasks.value" ref="titleEl"
           v-model="title"
           class="drawer__title"
           rows="1"
@@ -492,7 +492,8 @@ watch(task, (t) => !t && emit('close'))
             </button>
           </template>
           <template v-else-if="task.status === 'review'">
-            <template v-if="isReviewer">
+            <span v-if="store.remoteTasks.value">Chờ duyệt</span>
+            <template v-else-if="isReviewer">
               <button type="button" class="tk-btn tk-btn--primary" data-test="action-approve" @click="approve">
                 <AppIcon name="check" :size="16" /> Duyệt và hoàn tất
               </button>
@@ -514,7 +515,17 @@ watch(task, (t) => !t && emit('close'))
           </button>
         </div>
 
-        <dl class="props">
+        <dl v-if="store.remoteTasks.value" class="props">
+          <dt>Người phụ trách</dt>
+          <dd data-test="prop-assignee">{{ view.nameOf(task.assigneeId) }}</dd>
+          <dt>Nhóm</dt>
+          <dd>{{ project?.name }}</dd>
+          <dt>Hạn chót</dt>
+          <dd>{{ fullDate(task.due) }} {{ task.time }}</dd>
+          <dt>Phiên bản</dt>
+          <dd data-test="task-version">{{ task.version }}</dd>
+        </dl>
+        <dl v-else class="props">
           <dt>Người phụ trách</dt>
           <dd>
             <TaskMenu label="Người phụ trách">
@@ -637,7 +648,7 @@ watch(task, (t) => !t && emit('close'))
         <section class="sec">
           <h3 class="sec__title">Mô tả</h3>
           <textarea
-            ref="descEl"
+            :readonly="store.remoteTasks.value" ref="descEl"
             v-model="desc"
             class="drawer__desc"
             rows="2"
@@ -651,7 +662,7 @@ watch(task, (t) => !t && emit('close'))
           />
         </section>
 
-        <section class="sec" data-test="subtasks">
+        <section v-if="!store.remoteTasks.value" class="sec" data-test="subtasks">
           <h3 class="sec__title">
             Việc con
             <span v-if="task.subtasks.length" class="sec__count" data-test="subtask-count">{{ subDone }}/{{ task.subtasks.length }}</span>
@@ -701,7 +712,7 @@ watch(task, (t) => !t && emit('close'))
           </button>
         </section>
 
-        <section class="sec sec--discuss">
+        <section v-if="!store.remoteTasks.value" class="sec sec--discuss">
           <div class="tabs" role="tablist">
             <button
               type="button"
@@ -759,7 +770,7 @@ watch(task, (t) => !t && emit('close'))
         </section>
       </div>
 
-      <form class="composer" @submit.prevent="sendComment">
+      <form v-if="!store.remoteTasks.value" class="composer" @submit.prevent="sendComment">
         <TaskAvatar :id="me" :size="32" />
         <div class="composer__box">
           <ul v-if="mention && mentionList.length" class="mentions" role="listbox" aria-label="Nhắc tên">
