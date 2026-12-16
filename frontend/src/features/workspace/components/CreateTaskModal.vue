@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import { PRIORITY_ORDER, PRIORITY_SHORT, STATUS_LABELS, STATUS_ORDER } from '../data/constants'
+import { useGroups } from '../groups/useGroups'
 import { dayFromToday } from '../tasks/taskFormat'
 import { useTasks } from '../tasks/taskStore'
 import { type CreateDefaults, useTaskView } from '../tasks/useTaskView'
@@ -12,7 +13,8 @@ const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{ defaults?: CreateDefaults }>()
 const emit = defineEmits<{ created: [task: Task] }>()
 
-const { projects, meId, createTask, labelsInUse } = useTasks()
+const { projects, meId, submitTask, remoteTasks, tasksLoading, taskNotice, creatingTask, labelsInUse } = useTasks()
+const groups = useGroups()
 const view = useTaskView()
 
 const blank = () => ({
@@ -29,11 +31,20 @@ const blank = () => ({
 const form = reactive(blank())
 const error = ref('')
 
-const people = computed(() => view.peopleFor(form.projectId))
+const people = computed(() => {
+  const ids = view.peopleFor(form.projectId)
+  if (!remoteTasks.value || groups.group(form.projectId)?.ownerId === meId.value) return ids
+  return ids.filter(id => id === meId.value)
+})
+
+watch(() => projects[0]?.id, id => {
+  if (open.value && remoteTasks.value && !projects.some(p => p.id === form.projectId)) form.projectId = id ?? ''
+})
 
 watch(open, (isOpen) => {
   if (isOpen) {
     Object.assign(form, blank())
+    if (remoteTasks.value && form.assigneeId && !people.value.includes(form.assigneeId)) form.assigneeId = null
     error.value = ''
   }
 })
@@ -46,8 +57,10 @@ watch(
   },
 )
 
-function submit(): void {
-  const r = createTask({
+async function submit(): Promise<void> {
+  if (creatingTask.value) return
+  error.value = ''
+  const r = await submitTask({
     title: form.title,
     description: form.description,
     projectId: form.projectId,
@@ -111,7 +124,7 @@ function submit(): void {
           <option v-for="id in people" :key="id" :value="id">{{ view.nameOf(id) }}{{ id === meId ? ' (bạn)' : '' }}</option>
         </select>
       </div>
-      <fieldset class="prio">
+      <fieldset v-if="!remoteTasks" class="prio">
         <legend class="ws-label">Mức ưu tiên</legend>
         <div class="prio__group">
           <label v-for="p in PRIORITY_ORDER" :key="p" class="prio__opt" :class="[`is-${p}`, { 'is-on': form.priority === p }]">
@@ -130,7 +143,11 @@ function submit(): void {
         <input id="task-time" v-model="form.time" type="time" class="ws-input" />
       </div>
 
-      <div class="form__full">
+      <p v-if="remoteTasks" class="form__full" role="status">
+        {{ tasksLoading ? 'Đang tải công việc…' : !projects.length ? (taskNotice || 'Hãy tạo hoặc tham gia nhóm trước.') :
+          'Chỉ chủ nhóm có thể giao việc cho người khác. Nếu chỉ chọn ngày, hạn chót là 23:59.' }}
+      </p>
+      <div v-else class="form__full">
         <label class="ws-label" for="task-labels">Nhãn (phân cách bằng dấu phẩy)</label>
         <input id="task-labels" v-model="form.labels" class="ws-input" list="task-label-list" placeholder="VD: Backend, Báo cáo" data-test="create-labels" />
         <datalist id="task-label-list">
@@ -140,7 +157,7 @@ function submit(): void {
     </form>
     <template #footer>
       <BaseButton variant="secondary" class="ws-btn-auto" @click="open = false">Huỷ</BaseButton>
-      <BaseButton type="submit" form="create-task" class="ws-btn-auto" data-test="create-submit">Tạo công việc</BaseButton>
+      <BaseButton type="submit" :loading="creatingTask" :disabled="tasksLoading || !form.projectId" form="create-task" class="ws-btn-auto" data-test="create-submit">Tạo công việc</BaseButton>
     </template>
   </BaseModal>
 </template>

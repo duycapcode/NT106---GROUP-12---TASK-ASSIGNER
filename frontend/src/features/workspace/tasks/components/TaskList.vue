@@ -99,7 +99,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
     <table class="tbl">
       <thead>
         <tr>
-          <th class="col-check">
+          <th v-if="!store.remoteTasks.value" class="col-check">
             <label class="chk" :title="allChecked ? 'Bỏ chọn tất cả' : 'Chọn tất cả'">
               <input
                 type="checkbox"
@@ -112,7 +112,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
               <span class="chk__box"><AppIcon :name="someChecked ? 'x' : 'check'" :size="13" :stroke-width="3.2" /></span>
             </label>
           </th>
-          <th v-for="c in COLUMNS" :key="c.label" :class="c.cls" :aria-sort="ariaSort(c.key)" scope="col">
+          <th v-for="c in COLUMNS" :key="c.label" v-show="!store.remoteTasks.value || (c.key && c.key !== 'priority')" :class="c.cls" :aria-sort="ariaSort(c.key)" scope="col">
             <button v-if="c.key" type="button" class="th-sort" :class="{ 'is-on': view.sort.key === c.key }" :data-test="`sort-${c.key}`" @click="view.toggleSort(c.key)">
               {{ c.label }}
               <AppIcon
@@ -130,7 +130,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
 
       <tbody v-for="lane in view.lanes.value" :key="lane.key" :data-test="`group-${lane.key}`">
         <tr v-if="lane.kind !== 'none'" class="grp">
-          <td colspan="8">
+          <td :colspan="store.remoteTasks.value ? 5 : 8">
             <div class="grp__inner">
               <button
                 type="button"
@@ -170,7 +170,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
             :data-test="`row-${taskCode(task)}`"
             @click="onRowClick($event, task)"
           >
-            <td class="col-check">
+            <td v-if="!store.remoteTasks.value" class="col-check">
               <label class="chk">
                 <input
                   type="checkbox"
@@ -196,14 +196,15 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
                 </span>
               </span>
             </td>
-            <td class="col-labels">
+            <td v-if="!store.remoteTasks.value" class="col-labels">
               <span class="row__labels">
                 <span v-for="l in task.labels.slice(0, 2)" :key="l" class="tk-label">{{ l }}</span>
                 <span v-if="task.labels.length > 2" class="row__more">+{{ task.labels.length - 2 }}</span>
               </span>
             </td>
             <td class="col-person">
-              <TaskMenu label="Giao cho">
+              <span v-if="store.remoteTasks.value">{{ view.nameOf(task.assigneeId) }}</span>
+              <TaskMenu v-else label="Giao cho">
                 <template #trigger="{ toggle, open }">
                   <button type="button" class="cellbtn" :aria-expanded="open" :aria-label="`Người phụ trách: ${view.nameOf(task.assigneeId)}`" @click="toggle">
                     <TaskAvatar :id="task.assigneeId" :size="26" />
@@ -219,11 +220,12 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
                 </template>
               </TaskMenu>
             </td>
-            <td class="col-prio">
+            <td v-if="!store.remoteTasks.value" class="col-prio">
               <PriorityMenu :priority="task.priority" :test-id="`prio-${taskCode(task)}`" @change="setPriority(task, $event)" />
             </td>
             <td class="col-due">
-              <TaskMenu label="Hạn chót">
+              <DueChip v-if="store.remoteTasks.value" :task="task" long />
+              <TaskMenu v-else label="Hạn chót">
                 <template #trigger="{ toggle, open }">
                   <button type="button" class="cellbtn" :aria-expanded="open" aria-label="Đổi hạn chót" :data-test="`due-${taskCode(task)}`" @click="toggle">
                     <DueChip :task="task" long />
@@ -248,14 +250,14 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
                   <button type="button" class="tk-menu__item" role="menuitem" @click="close(); emit('open', task)">
                     <AppIcon name="eye" :size="16" /> Mở chi tiết
                   </button>
-                  <button type="button" class="tk-menu__item" role="menuitem" @click="close(); duplicate(task)">
+                  <button v-if="!store.remoteTasks.value" type="button" class="tk-menu__item" role="menuitem" @click="close(); duplicate(task)">
                     <AppIcon name="copy" :size="16" /> Nhân bản
                   </button>
                   <button type="button" class="tk-menu__item" role="menuitem" @click="close(); copyLink(task)">
                     <AppIcon name="link" :size="16" /> Sao chép liên kết
                   </button>
                   <div class="tk-menu__sep" />
-                  <button type="button" class="tk-menu__item tk-menu__item--danger" role="menuitem" @click="close(); emit('remove', [task.id])">
+                  <button v-if="!store.remoteTasks.value" type="button" class="tk-menu__item tk-menu__item--danger" role="menuitem" @click="close(); emit('remove', [task.id])">
                     <AppIcon name="trash" :size="16" /> Xoá
                   </button>
                 </template>
@@ -264,7 +266,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
           </tr>
 
           <tr v-if="view.rows(lane).hiddenDone" class="done-row">
-            <td colspan="8">
+            <td :colspan="store.remoteTasks.value ? 5 : 8">
               <button type="button" class="done-row__btn" :data-test="`show-done-${lane.key}`" @click="view.toggleShowDone(lane.key)">
                 <AppIcon name="chevron-right" :size="16" :stroke-width="2.4" />
                 Hiện {{ view.rows(lane).hiddenDone }} việc đã hoàn tất
@@ -272,7 +274,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
             </td>
           </tr>
           <tr v-else-if="view.prefs.showDone.includes(lane.key) && lane.counts.done && !view.filters.mine && !view.filters.query.trim()" class="done-row">
-            <td colspan="8">
+            <td :colspan="store.remoteTasks.value ? 5 : 8">
               <button type="button" class="done-row__btn" @click="view.toggleShowDone(lane.key)">
                 <AppIcon name="chevron-down" :size="16" :stroke-width="2.4" />
                 Ẩn việc đã hoàn tất
@@ -280,7 +282,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
             </td>
           </tr>
           <tr v-if="!lane.tasks.length" class="empty-row">
-            <td colspan="8">Chưa có công việc nào trong nhóm này.</td>
+            <td :colspan="store.remoteTasks.value ? 5 : 8">Chưa có công việc nào trong nhóm này.</td>
           </tr>
         </template>
       </tbody>

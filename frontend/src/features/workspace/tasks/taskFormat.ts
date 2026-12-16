@@ -14,15 +14,18 @@ function parseDay(iso: string): Date {
 
 /** Số ngày từ hôm nay tới ngày hạn (âm = đã quá). */
 export function daysUntil(due: string, today = todayISO()): number {
+  if (!due) return Number.POSITIVE_INFINITY
   return Math.round((parseDay(due).getTime() - parseDay(today).getTime()) / 86_400_000)
 }
 
 export const shortDate = (iso: string) => {
+  if (!iso) return 'Chưa đặt hạn'
   const d = parseDay(iso)
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`
 }
 
 export const fullDate = (iso: string) => {
+  if (!iso) return 'Chưa đặt hạn'
   const d = parseDay(iso)
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`
 }
@@ -55,8 +58,10 @@ export interface DueInfo {
 export function dueInfo(task: Pick<Task, 'due' | 'status' | 'completedAt'>): DueInfo {
   if (task.status === 'done') {
     const doneDay = task.completedAt ? todayISO(new Date(task.completedAt)) : task.due
+    if (!doneDay) return { tone: 'done', label: 'Đã xong', relative: 'đã hoàn tất' }
     return { tone: 'done', label: `Xong ${shortDate(doneDay)}`, relative: 'đã hoàn tất' }
   }
+  if (!task.due) return { tone: 'normal', label: 'Chưa đặt hạn', relative: '' }
   const days = daysUntil(task.due)
   if (days < 0) return { tone: 'overdue', label: `Quá hạn ${-days} ngày`, relative: `quá hạn ${-days} ngày` }
   if (days === 0) return { tone: 'today', label: 'Hôm nay', relative: 'hôm nay' }
