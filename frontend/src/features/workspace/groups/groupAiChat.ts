@@ -100,13 +100,24 @@ export function createGroupAi(host: GroupAiHost) {
     return (match?.[2] ?? group.name).replace(/[.?!]+$/, '').trim() || group.name
   }
 
-  /** Dữ liệu gửi cho AI: tin gần nhất trong kênh (bỏ tin hệ thống, tin của bot và các câu gọi bot). */
-  function buildRequest(group: Group, channel: Channel, text: string, threadParentId: string | null): GroupAiRequest {
+  /** Tin của Trợ lý AI mà tin này đang trả lời (Reply), nếu có. */
+  function repliedBotMessage(sent: Message | undefined): Message | undefined {
+    if (!sent?.replyToId) return undefined
+    return messages().find((m) => m.id === sent.replyToId && m.authorId === AI_BOT_ID && !m.system)
+  }
+
+  /**
+   * Dữ liệu gửi cho AI: tin gần nhất trong kênh (bỏ tin hệ thống, tin của bot và các câu gọi bot).
+   * Khi người dùng trả lời một tin của AI, câu trả lời trước đó của AI được thêm vào cuối để AI nói tiếp.
+   */
+  function buildRequest(group: Group, channel: Channel, text: string, threadParentId: string | null, sent?: Message): GroupAiRequest {
     const mode = detectMode(normalizeText(text))
+    const previous = repliedBotMessage(sent)
     const lines = messages()
-      .filter((m) => m.channelId === channel.id && !m.system && m.authorId !== AI_BOT_ID && m.text.trim() && !AI_MENTION.test(m.text))
+      .filter((m) => m.channelId === channel.id && !m.system && m.authorId !== AI_BOT_ID && m.id !== sent?.id && m.text.trim() && !AI_MENTION.test(m.text))
       .slice(-CONTEXT_MESSAGES)
       .map((m) => ({ author: host.personOf(m.authorId).name, text: m.text, at: m.at }))
+    if (previous) lines.push({ author: AI_TAG, text: previous.text, at: previous.at })
 
     let tasks: string | undefined
     if (mode === 'ask') {
@@ -130,6 +141,8 @@ export function createGroupAi(host: GroupAiHost) {
       tasks,
       ...ids,
       ...(ids.channelId && numericId(threadParentId) ? { threadParentId: numericId(threadParentId) } : {}),
+      // Trả lời lại vào tin người dùng vừa gửi khi họ đang trả lời AI
+      ...(ids.channelId && previous && numericId(sent?.id) ? { replyToId: numericId(sent?.id) } : {}),
     }
   }
 
@@ -140,13 +153,17 @@ export function createGroupAi(host: GroupAiHost) {
     return !host.isLocal() || !!host.findMember(group, AI_BOT_ID)
   }
 
-  /** Trả lời một câu gọi bot: gọi AI thật, lỗi thì báo lý do (tóm tắt/kế hoạch kèm bản mẫu tại chỗ). */
-  function reply(group: Group, channel: Channel, text: string, threadParentId: string | null): void {
+  /**
+   * Trả lời một câu gọi bot: gọi AI thật, lỗi thì báo lý do (tóm tắt/kế hoạch kèm bản mẫu tại chỗ).
+   * `sent` là tin vừa gửi: nếu nó trả lời một tin của AI thì AI trả lời lại vào đúng tin đó.
+   */
+  function reply(group: Group, channel: Channel, text: string, threadParentId: string | null, sent?: Message): void {
     if (!responder) return host.localSchedule(group, channel, text, threadParentId)
 
     const channelId = channel.id
     const ownerKey = host.owner()
-    const req = buildRequest(group, channel, text, threadParentId)
+    const req = buildRequest(group, channel, text, threadParentId, sent)
+    const replyToId = repliedBotMessage(sent) ? sent!.id : null
     setTyping(channelId, true)
     responder(req)
       .then((r) => ({
@@ -165,14 +182,19 @@ export function createGroupAi(host: GroupAiHost) {
         setTyping(channelId, false)
         // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá thì bỏ câu trả lời
         if (ownerKey !== host.owner() || !host.findGroup(group.id)) return
-        postReply(channelId, r, r.text, { embed: r.embed, threadParentId })
+        postReply(channelId, r, r.text, { embed: r.embed, threadParentId, replyToId })
       })
   }
 
-  /** Sau khi gửi tin lên máy chủ: tin gọi bot (@AI TaskFlow) hoặc tin trong kênh AI thì bot trả lời. */
+  /** Tin này có gọi bot không: @AI TaskFlow, nhắn trong kênh AI, hoặc trả lời (Reply) một tin của AI. */
+  function wantsReply(channel: Channel, text: string, sent: Message): boolean {
+    return AI_MENTION.test(text) || host.isAIChannel(channel) || !!repliedBotMessage(sent)
+  }
+
+  /** Sau khi gửi tin lên máy chủ: tin gọi bot thì bot trả lời. */
   function onSent(group: Group, channel: Channel, text: string, sent: Message): void {
-    if (allowed(group, channel) && (AI_MENTION.test(text) || host.isAIChannel(channel))) {
-      reply(group, channel, text, sent.threadParentId ?? null)
+    if (allowed(group, channel) && wantsReply(channel, text, sent)) {
+      reply(group, channel, text, sent.threadParentId ?? null, sent)
     }
   }
 
@@ -228,6 +250,8 @@ export function createGroupAi(host: GroupAiHost) {
   return {
     reply,
     onSent,
+    /** Tin vừa gửi có trả lời một tin của Trợ lý AI không (để AI tự trả lời lại) */
+    repliesToBot: (sent: Message): boolean => !!repliedBotMessage(sent),
     /** Tin của tài khoản bot trên máy chủ hiển thị như tin của Trợ lý AI */
     authorOf: (userId: string): string => (botUserId && userId === botUserId ? AI_BOT_ID : userId),
     /** Hỏi máy chủ id của bot rồi đổi các tin đã tải của bot sang Trợ lý AI */
