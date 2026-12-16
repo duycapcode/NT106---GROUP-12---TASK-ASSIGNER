@@ -1,9 +1,12 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using TaskFlow.Api.Data;
 using TaskFlow.Api.Models;
+using TaskFlow.Api.Services;
 
 namespace TaskFlow.Api.Controllers;
 
@@ -25,21 +28,34 @@ public record ChannelMessageDto(
 [Route("api/projects/{projectId:int}/channels/{channelId:int}/messages")]
 public class ChannelMessagesController(AppDbContext db) : ControllerBase
 {
+    private static readonly Regex LinkPattern = new(@"(https?://|www\.)\S+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex MentionPattern = new(@"@\S", RegexOptions.Compiled);
+
     [HttpGet]
     public async Task<IActionResult> List(int projectId, int channelId, [FromQuery] int? limit, CancellationToken ct)
     {
         if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
             return Unauthorized();
 
-        var isMember = await db.ProjectMembers
-            .AnyAsync(m => m.ProjectId == projectId && m.UserId == userId, ct);
-        if (!isMember)
+        var access = await ProjectAccess.LoadContextAsync(db, projectId, userId, lockMemberForShare: false, ct);
+        if (access is null)
             return NotFound();
 
-        var channelExists = await db.Channels
-            .AnyAsync(c => c.ChannelId == channelId && c.ProjectId == projectId, ct);
-        if (!channelExists)
+        var channel = await db.Channels
+            .AsNoTracking()
+            .Where(c => c.ChannelId == channelId && c.ProjectId == projectId)
+            .Select(c => new
+            {
+                c.ChannelId,
+                c.IsPrivate,
+                AllowedRoleIds = c.AllowedRoles.Select(ar => ar.RoleId).ToList()
+            })
+            .SingleOrDefaultAsync(ct);
+
+        if (channel is null)
             return NotFound("Không tìm thấy kênh.");
+        if (!access.CanSeeChannel(channel.IsPrivate, channel.AllowedRoleIds))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền xem kênh này.");
 
         var take = Math.Clamp(limit ?? 100, 1, 200);
 
@@ -74,33 +90,37 @@ public class ChannelMessagesController(AppDbContext db) : ControllerBase
         if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
             return Unauthorized();
 
-        // Giữ tư cách thành viên ổn định cho đến khi lưu xong tin nhắn.
+        // Giữ tư cách thành viên và vai trò ổn định cho đến khi lưu xong tin nhắn.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var member = await db.ProjectMembers
-            .FromSql($"""
-                SELECT "Project_Id", "User_Id", "Role"
-                FROM public."ProjectMembers"
-                WHERE "Project_Id" = {projectId} AND "User_Id" = {userId}
-                FOR SHARE
-                """)
-            .AsNoTracking()
-            .Select(m => new { m.Role })
-            .SingleOrDefaultAsync(ct);
 
-        if (member is null)
+        var access = await ProjectAccess.LoadContextAsync(db, projectId, userId, lockMemberForShare: true, ct);
+        if (access is null)
             return NotFound();
+        if (access.IsTimedOut)
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn đang bị tạm khoá chat trong nhóm này.");
 
         var channel = await db.Channels
+            .AsNoTracking()
             .Where(c => c.ChannelId == channelId && c.ProjectId == projectId)
-            .Select(c => new { c.ChannelId, c.Type })
+            .Select(c => new
+            {
+                c.ChannelId,
+                c.Type,
+                c.IsPrivate,
+                AllowedRoleIds = c.AllowedRoles.Select(ar => ar.RoleId).ToList()
+            })
             .SingleOrDefaultAsync(ct);
 
         if (channel is null)
             return NotFound("Không tìm thấy kênh.");
+        if (!access.CanSeeChannel(channel.IsPrivate, channel.AllowedRoleIds))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền xem kênh này.");
         if (channel.Type == "voice")
             return BadRequest("Không thể gửi tin nhắn vào kênh thoại.");
-        if (channel.Type == "announcement" && member.Role != "owner")
-            return Forbid();
+        if (!access.Has("SEND_MESSAGES"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền gửi tin nhắn.");
+        if (channel.Type == "announcement" && !access.Has("MANAGE_CHANNELS"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Chỉ người quản lý kênh mới đăng được thông báo.");
 
         var content = request.Content?.Trim();
         if (string.IsNullOrEmpty(content))
@@ -109,6 +129,34 @@ public class ChannelMessagesController(AppDbContext db) : ControllerBase
             return BadRequest("Tin nhắn tối đa 2000 ký tự.");
         if (request.ClientRequestId == Guid.Empty)
             return BadRequest("ClientRequestId không hợp lệ.");
+        if (content.Contains("@everyone", StringComparison.Ordinal) && !access.Has("MENTION_EVERYONE"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền nhắc @everyone.");
+
+        var automod = await db.Projects
+            .AsNoTracking()
+            .Where(p => p.ProjectId == projectId)
+            .Select(p => new
+            {
+                p.AutomodEnabled,
+                p.AutomodBlockedWords,
+                p.AutomodBlockLinks,
+                p.AutomodMaxMentions
+            })
+            .SingleOrDefaultAsync(ct);
+
+        if (automod is { AutomodEnabled: true })
+        {
+            var vi = new CultureInfo("vi-VN");
+            var lower = content.ToLower(vi);
+            var blockedWord = automod.AutomodBlockedWords
+                .FirstOrDefault(w => !string.IsNullOrWhiteSpace(w) && lower.Contains(w.ToLower(vi), StringComparison.Ordinal));
+            if (blockedWord is not null)
+                return BadRequest($"Tin nhắn bị chặn bởi bộ lọc: chứa từ “{blockedWord}”.");
+            if (automod.AutomodBlockLinks && LinkPattern.IsMatch(content))
+                return BadRequest("Nhóm này không cho phép gửi liên kết.");
+            if (MentionPattern.Matches(content).Count > automod.AutomodMaxMentions)
+                return BadRequest($"Tối đa {automod.AutomodMaxMentions} lượt nhắc trong một tin.");
+        }
 
         if (request.ClientRequestId is Guid reqId)
         {

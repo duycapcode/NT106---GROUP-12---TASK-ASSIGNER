@@ -135,6 +135,7 @@ export async function syncTaskProjects(
   const failed: string[] = []
   results.forEach((result, i) => {
     if (result.status === 'rejected') {
+      if (result.reason instanceof ApiError && result.reason.status === 403) return
       failed.push(list[i].name)
       return
     }

@@ -51,17 +51,29 @@ const rows = computed(() => {
 
 const assignableRoles = computed(() => props.group.roles.filter((r) => !r.isDefault && !r.managed && store.canManageRole(props.group.id, r.id)))
 
-function addRole(userId: string, event: Event): void {
+async function addRole(userId: string, event: Event): Promise<void> {
   const select = event.target as HTMLSelectElement
-  if (!select.value) return
-  const r = store.toggleMemberRole(props.group.id, userId, select.value)
-  if (!r.ok) toast.show(r.error, 'error')
+  if (!select.value || acting.value) return
+  const roleId = select.value
   select.value = ''
+  acting.value = true
+  try {
+    const r = await store.toggleMemberRoleFromForm(props.group.id, userId, roleId)
+    if (!r.ok) toast.show(r.error, 'error')
+  } finally {
+    acting.value = false
+  }
 }
 
-function removeRole(userId: string, roleId: string): void {
-  const r = store.toggleMemberRole(props.group.id, userId, roleId)
-  if (!r.ok) toast.show(r.error, 'error')
+async function removeRole(userId: string, roleId: string): Promise<void> {
+  if (acting.value) return
+  acting.value = true
+  try {
+    const r = await store.toggleMemberRoleFromForm(props.group.id, userId, roleId)
+    if (!r.ok) toast.show(r.error, 'error')
+  } finally {
+    acting.value = false
+  }
 }
 
 /* ----- Hộp thoại hành động ----- */
@@ -75,6 +87,7 @@ const actionOpen = computed({
 })
 const nickname = ref('')
 const reason = ref('')
+const acting = ref(false)
 
 function openAction(kind: Action['kind'], userId: string): void {
   menuFor.value = null
@@ -83,29 +96,40 @@ function openAction(kind: Action['kind'], userId: string): void {
   action.value = { kind, userId }
 }
 
-function timeout(userId: string, minutes: number): void {
+async function timeout(userId: string, minutes: number): Promise<void> {
   menuFor.value = null
-  const r = store.timeoutMember(props.group.id, userId, minutes)
-  if (r.ok) toast.show(minutes ? `Đã tạm khoá ${store.person(userId).name} ${minutes >= 60 ? `${minutes / 60} giờ` : `${minutes} phút`}.` : 'Đã gỡ tạm khoá.')
-  else toast.show(r.error, 'error')
+  if (acting.value) return
+  acting.value = true
+  try {
+    const r = await store.timeoutMemberFromForm(props.group.id, userId, minutes)
+    if (r.ok) toast.show(minutes ? `Đã tạm khoá ${store.person(userId).name} ${minutes >= 60 ? `${minutes / 60} giờ` : `${minutes} phút`}.` : 'Đã gỡ tạm khoá.')
+    else toast.show(r.error, 'error')
+  } finally {
+    acting.value = false
+  }
 }
 
-function confirmAction(): void {
+async function confirmAction(): Promise<void> {
   const a = action.value
-  if (!a) return
+  if (!a || acting.value) return
   const name = store.person(a.userId).name
-  const r =
-    a.kind === 'nickname'
-      ? store.setNickname(props.group.id, a.userId, nickname.value)
-      : a.kind === 'kick'
-        ? store.kickMember(props.group.id, a.userId)
-        : store.banMember(props.group.id, a.userId, reason.value)
-  if (!r.ok) {
-    toast.show(r.error, 'error')
-    return
+  acting.value = true
+  try {
+    const r =
+      a.kind === 'nickname'
+        ? await store.setNicknameFromForm(props.group.id, a.userId, nickname.value)
+        : a.kind === 'kick'
+          ? await store.kickMemberFromForm(props.group.id, a.userId)
+          : await store.banMemberFromForm(props.group.id, a.userId, reason.value)
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return
+    }
+    toast.show(a.kind === 'nickname' ? 'Đã cập nhật biệt danh.' : a.kind === 'kick' ? `Đã mời ${name} ra khỏi nhóm.` : `Đã cấm ${name}.`)
+    action.value = null
+  } finally {
+    acting.value = false
   }
-  toast.show(a.kind === 'nickname' ? 'Đã cập nhật biệt danh.' : a.kind === 'kick' ? `Đã mời ${name} ra khỏi nhóm.` : `Đã cấm ${name}.`)
-  action.value = null
 }
 
 const ACTION_TITLE = { nickname: 'Đổi biệt danh', kick: 'Mời ra khỏi nhóm', ban: 'Cấm khỏi nhóm' }
@@ -245,8 +269,10 @@ const ACTION_TITLE = { nickname: 'Đổi biệt danh', kick: 'Mời ra khỏi nh
         </template>
       </form>
       <template #footer>
-        <BaseButton variant="secondary" class="ws-btn-auto" @click="action = null">Huỷ</BaseButton>
+        <BaseButton variant="secondary" class="ws-btn-auto" :disabled="acting" @click="action = null">Huỷ</BaseButton>
         <BaseButton
+          :loading="acting"
+          :disabled="acting"
           type="submit"
           form="member-action"
           :variant="action?.kind === 'nickname' ? 'primary' : 'danger'"

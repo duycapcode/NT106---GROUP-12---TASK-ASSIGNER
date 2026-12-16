@@ -1,10 +1,11 @@
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using System.Text.RegularExpressions;
-using System.Text.Json.Serialization;
 using TaskFlow.Api.Data;
 using TaskFlow.Api.Models;
+using TaskFlow.Api.Services;
 
 namespace TaskFlow.Api.Controllers;
 
@@ -42,6 +43,25 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         return result;
     }
 
+    private static Task<List<object>> LoadMemberDtosAsync(AppDbContext db, int projectId, CancellationToken ct) =>
+        db.ProjectMembers
+            .AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .OrderBy(m => m.JoinedAt)
+            .ThenBy(m => m.UserId)
+            .Select(m => (object)new
+            {
+                m.UserId,
+                m.User.Username,
+                m.Role,
+                RoleIds = m.MemberRoles.Select(mr => mr.RoleId).ToList(),
+                m.JoinedAt,
+                m.JoinedVia,
+                m.Nickname,
+                m.TimeoutUntil
+            })
+            .ToListAsync(ct);
+
     [HttpGet]
     public async Task<IActionResult> GetMine(CancellationToken ct)
     {
@@ -49,7 +69,9 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             return Unauthorized();
 
         var projects = await db.ProjectMembers
-            .Where(m => m.UserId == userId)
+            .AsNoTracking()
+            .Where(m => m.UserId == userId &&
+                !db.ProjectBans.Any(b => b.ProjectId == m.ProjectId && b.UserId == userId))
             .OrderByDescending(m => m.ProjectId)
             .Select(m => new
             {
@@ -117,22 +139,37 @@ public class ProjectsController(AppDbContext db) : ControllerBase
                 FOR SHARE
                 """)
             .AsNoTracking()
-            .Select(p => new { p.ProjectId, p.IsPublic })
+            .Select(p => new { p.ProjectId, p.ProjectName, p.IsPublic })
             .SingleOrDefaultAsync(ct);
 
         if (project is null || !project.IsPublic)
             return NotFound("Nhóm công khai không tồn tại hoặc đã chuyển sang riêng tư.");
 
+        await ProjectAccess.AcquireMembershipLockAsync(db, id, userId, ct);
+
         if (await db.ProjectBans.AnyAsync(b => b.ProjectId == id && b.UserId == userId, ct))
             return Forbid();
-        if (!await db.Users.AnyAsync(u => u.UserId == userId, ct))
+
+        var username = await db.Users
+            .AsNoTracking()
+            .Where(u => u.UserId == userId)
+            .Select(u => u.Username)
+            .SingleOrDefaultAsync(ct);
+        if (username is null)
             return Conflict("Tài khoản chưa có hồ sơ trong Users.");
 
         var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO public."ProjectMembers" ("User_Id", "Project_Id", "Role")
-            VALUES ({userId}, {id}, 'member')
+            INSERT INTO public."ProjectMembers" ("User_Id", "Project_Id", "Role", "JoinedAt", "JoinedVia")
+            VALUES ({userId}, {id}, 'member', clock_timestamp(), 'invite')
             ON CONFLICT ("User_Id", "Project_Id") DO NOTHING
             """, ct);
+
+        if (inserted > 0)
+        {
+            await ProjectAccess.AssignDefaultMemberRoleAsync(db, id, userId, ct);
+            ProjectAccess.AddAudit(db, id, userId, "đã tham gia nhóm công khai", username, "user-plus");
+            await db.SaveChangesAsync(ct);
+        }
 
         await tx.CommitAsync(ct);
         return Ok(new { projectId = id, alreadyMember = inserted == 0 });
@@ -147,6 +184,7 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         var name = request.Name?.Trim();
         var description = request.Description?.Trim();
         var color = request.Color ?? "#7060fa";
+        var templateKey = string.IsNullOrWhiteSpace(request.Template) ? "blank" : request.Template.Trim().ToLowerInvariant();
 
         if (string.IsNullOrWhiteSpace(name) || name.Length > 60)
             return BadRequest("Tên nhóm cần từ 1 đến 60 ký tự.");
@@ -154,8 +192,9 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             return BadRequest("Mô tả tối đa 160 ký tự.");
         if (!Regex.IsMatch(color, @"\A#[0-9a-fA-F]{6}\z"))
             return BadRequest("Màu cần có dạng #7060fa.");
-        if (request.Template != "blank")
-            return BadRequest("Bước này chỉ hỗ trợ mẫu Tự tạo.");
+        if (!ProjectAccess.TemplateLayouts.TryGetValue(templateKey, out var layout))
+            return BadRequest("Mẫu nhóm không hợp lệ.");
+
         var memberIds = ParseUserIds(request.MemberIds, userId);
         if (memberIds is null)
             return BadRequest("Danh sách thành viên có ID không hợp lệ.");
@@ -163,9 +202,19 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             return BadRequest($"Chỉ thêm tối đa {MaxMembersPerRequest} người mỗi lần.");
         if (!await db.Users.AnyAsync(u => u.UserId == userId, ct))
             return Conflict("Tài khoản chưa có hồ sơ trong Users.");
-        if (memberIds.Count > 0 &&
-            await db.Users.CountAsync(u => memberIds.Contains(u.UserId), ct) != memberIds.Count)
+
+        var invitedUsers = memberIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await db.Users
+                .AsNoTracking()
+                .Where(u => memberIds.Contains(u.UserId))
+                .ToDictionaryAsync(u => u.UserId, u => u.Username, ct);
+
+        if (invitedUsers.Count != memberIds.Count)
             return BadRequest("Có người dùng không tồn tại trong danh bạ.");
+
+        var now = DateTime.UtcNow;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
 
         var project = new Project
         {
@@ -173,25 +222,111 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             Description = description,
             Color = color,
             IsPublic = request.IsPublic,
-            StartDate = DateTime.UtcNow,
+            AutomodEnabled = true,
+            AutomodBlockLinks = false,
+            AutomodMaxMentions = 5,
+            AutomodBlockedWords = [],
+            StartDate = now,
             DueDate = null
         };
 
         project.Members.Add(new ProjectMember
         {
             UserId = userId,
-            Role = "owner"
+            Role = "owner",
+            JoinedAt = now,
+            JoinedVia = "owner"
         });
         foreach (var memberId in memberIds)
-            project.Members.Add(new ProjectMember { UserId = memberId, Role = "member" });
+        {
+            project.Members.Add(new ProjectMember
+            {
+                UserId = memberId,
+                Role = "member",
+                JoinedAt = now,
+                JoinedVia = "added"
+            });
+        }
 
-        var channel = new ProjectChannel { Name = "chung", Type = "text" };
-        project.Channels.Add(channel);
+        var defaultRoles = ProjectAccess.CreateDefaultRoles();
+        foreach (var role in defaultRoles)
+            project.Roles.Add(role);
+
+        var channelPos = 0;
+        for (var ci = 0; ci < layout.Length; ci++)
+        {
+            var catSpec = layout[ci];
+            var category = new ChannelCategory
+            {
+                Name = catSpec.Name,
+                Position = ci,
+                Project = project
+            };
+            project.Categories.Add(category);
+
+            foreach (var chSpec in catSpec.Channels)
+            {
+                var channel = new ProjectChannel
+                {
+                    Name = chSpec.Name,
+                    Type = chSpec.Type,
+                    Topic = chSpec.Topic,
+                    IsPrivate = false,
+                    AiAccess = chSpec.Type != "voice",
+                    Position = channelPos++,
+                    Project = project,
+                    Category = category
+                };
+                category.Channels.Add(channel);
+                project.Channels.Add(channel);
+            }
+        }
+
         db.Projects.Add(project);
         await db.SaveChangesAsync(ct);
 
+        var adminRole = defaultRoles[0];
+        var memberRole = defaultRoles[1];
+
+        db.ProjectMemberRoles.Add(new ProjectMemberRole
+        {
+            ProjectId = project.ProjectId,
+            UserId = userId,
+            RoleId = adminRole.RoleId
+        });
+        foreach (var memberId in memberIds)
+        {
+            db.ProjectMemberRoles.Add(new ProjectMemberRole
+            {
+                ProjectId = project.ProjectId,
+                UserId = memberId,
+                RoleId = memberRole.RoleId
+            });
+        }
+
+        ProjectAccess.AddAudit(db, project.ProjectId, userId, "đã tạo nhóm", name, "sparkles");
+        foreach (var memberId in memberIds)
+        {
+            ProjectAccess.AddAudit(
+                db,
+                project.ProjectId,
+                userId,
+                "đã thêm thành viên",
+                ProjectAccess.SafeTargetName(invitedUsers.GetValueOrDefault(memberId), memberId),
+                "user-plus");
+        }
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        var defaultChannelId = project.Channels
+            .FirstOrDefault(c => c.Type == "text" && c.Name == "chung")?.ChannelId
+            ?? project.Channels.FirstOrDefault(c => c.Type != "voice")?.ChannelId
+            ?? project.Channels.FirstOrDefault()?.ChannelId
+            ?? 0;
+
         return CreatedAtAction(nameof(GetById), new { id = project.ProjectId },
-            new { project.ProjectId, Name = project.ProjectName, channel.ChannelId, project.IsPublic });
+            new { project.ProjectId, Name = project.ProjectName, ChannelId = defaultChannelId, project.IsPublic });
     }
 
     [HttpPost("{id:int}/members")]
@@ -210,45 +345,55 @@ public class ProjectsController(AppDbContext db) : ControllerBase
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        // Giữ dòng thành viên của chủ nhóm để không bị xoá nhóm/rời nhóm chen ngang.
-        var actor = await db.ProjectMembers
-            .FromSql($"""
-                SELECT "Project_Id", "User_Id", "Role"
-                FROM public."ProjectMembers"
-                WHERE "Project_Id" = {id} AND "User_Id" = {userId}
-                FOR SHARE
-                """)
-            .AsNoTracking()
-            .SingleOrDefaultAsync(ct);
-
-        if (actor is null || await db.ProjectBans.AnyAsync(b => b.ProjectId == id && b.UserId == userId, ct))
+        var access = await ProjectAccess.LoadContextAsync(db, id, userId, lockMemberForShare: true, ct);
+        if (access is null)
             return NotFound();
-        if (actor.Role != "owner")
-            return Forbid();
+        if (!access.Has("MANAGE_MEMBERS"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền thêm thành viên.");
 
-        if (await db.Users.CountAsync(u => targetIds.Contains(u.UserId), ct) != targetIds.Count)
+        var targetUsers = await db.Users
+            .AsNoTracking()
+            .Where(u => targetIds.Contains(u.UserId))
+            .ToDictionaryAsync(u => u.UserId, u => u.Username, ct);
+
+        if (targetUsers.Count != targetIds.Count)
             return BadRequest("Có người dùng không tồn tại trong danh bạ.");
         if (await db.ProjectBans.AnyAsync(b => b.ProjectId == id && targetIds.Contains(b.UserId), ct))
             return Conflict("Có người dùng đang bị cấm khỏi nhóm. Hãy gỡ cấm trước khi thêm.");
 
         var added = 0;
-        foreach (var targetId in targetIds)
+        foreach (var targetId in targetIds.OrderBy(x => x))
         {
-            added += await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO public."ProjectMembers" ("User_Id", "Project_Id", "Role")
-                VALUES ({targetId}, {id}, 'member')
+            await ProjectAccess.AcquireMembershipLockAsync(db, id, targetId, ct);
+            if (await db.ProjectBans.AnyAsync(b => b.ProjectId == id && b.UserId == targetId, ct))
+                return Conflict("Có người dùng đang bị cấm khỏi nhóm. Hãy gỡ cấm trước khi thêm.");
+
+            var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO public."ProjectMembers" ("User_Id", "Project_Id", "Role", "JoinedAt", "JoinedVia")
+                VALUES ({targetId}, {id}, 'member', clock_timestamp(), 'added')
                 ON CONFLICT ("User_Id", "Project_Id") DO NOTHING
                 """, ct);
+
+            if (inserted > 0)
+            {
+                added++;
+                await ProjectAccess.AssignDefaultMemberRoleAsync(db, id, targetId, ct);
+                ProjectAccess.AddAudit(
+                    db,
+                    id,
+                    userId,
+                    "đã thêm thành viên",
+                    ProjectAccess.SafeTargetName(targetUsers.GetValueOrDefault(targetId), targetId),
+                    "user-plus");
+            }
         }
+
+        if (added > 0)
+            await db.SaveChangesAsync(ct);
 
         await tx.CommitAsync(ct);
 
-        var members = await db.ProjectMembers
-            .AsNoTracking()
-            .Where(m => m.ProjectId == id)
-            .Select(m => new { m.UserId, m.User.Username, m.Role })
-            .ToListAsync(ct);
-
+        var members = await LoadMemberDtosAsync(db, id, ct);
         return Ok(new { ProjectId = id, Added = added, Members = members });
     }
 
@@ -258,18 +403,50 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
             return Unauthorized();
 
-        var membership = db.ProjectMembers
-            .Where(m => m.ProjectId == id && m.UserId == userId);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        // Chỉ gỡ tư cách thành viên của chính người gọi. Không xoá dữ liệu nhóm.
-        var removed = await membership
-            .Where(m => m.Role != "owner")
-            .ExecuteDeleteAsync(ct);
+        var member = await db.ProjectMembers
+            .FromSql($"""
+                SELECT *
+                FROM public."ProjectMembers"
+                WHERE "Project_Id" = {id} AND "User_Id" = {userId}
+                FOR UPDATE
+                """)
+            .AsNoTracking()
+            .SingleOrDefaultAsync(ct);
 
-        if (removed == 0 && await membership.AnyAsync(m => m.Role == "owner", ct))
+        if (member is null)
+            return NoContent();
+        if (member.Role == "owner")
             return Conflict("Chủ nhóm không thể rời nhóm.");
 
-        // Gửi lại sau khi mất phản hồi vẫn thành công nếu đã rời trước đó.
+        var username = await db.Users
+            .AsNoTracking()
+            .Where(u => u.UserId == userId)
+            .Select(u => u.Username)
+            .SingleOrDefaultAsync(ct);
+
+        await db.ProjectMemberRoles
+            .Where(mr => mr.ProjectId == id && mr.UserId == userId)
+            .ExecuteDeleteAsync(ct);
+
+        await db.ProjectMembers
+            .Where(m => m.ProjectId == id && m.UserId == userId)
+            .ExecuteDeleteAsync(ct);
+
+        if (!await db.ProjectBans.AnyAsync(b => b.ProjectId == id && b.UserId == userId, ct))
+        {
+            ProjectAccess.AddAudit(
+                db,
+                id,
+                userId,
+                "đã rời nhóm",
+                ProjectAccess.SafeTargetName(username, userId),
+                "log-out");
+            await db.SaveChangesAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
         return NoContent();
     }
 
@@ -284,7 +461,7 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         // Khoá các dòng thành viên theo thứ tự ổn định trước khi khoá nhóm để tránh deadlock với chat/công việc.
         var members = await db.ProjectMembers
             .FromSql($"""
-                SELECT "Project_Id", "User_Id", "Role"
+                SELECT *
                 FROM public."ProjectMembers"
                 WHERE "Project_Id" = {id}
                 ORDER BY "User_Id"
@@ -313,6 +490,10 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             return NotFound();
 
         // Xoá theo thứ tự khoá ngoại trong cùng giao dịch; thông báo cũ chỉ tách khỏi việc đã xoá.
+        await db.ChannelAllowedRoles
+            .Where(ar => db.Channels.Any(c => c.ProjectId == id && c.ChannelId == ar.ChannelId))
+            .ExecuteDeleteAsync(ct);
+        await db.ProjectMemberRoles.Where(mr => mr.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.ProjectInvites.Where(i => i.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.ProjectBans.Where(b => b.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.ProjectMembers.Where(m => m.ProjectId == id).ExecuteDeleteAsync(ct);
@@ -328,6 +509,9 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         await db.Tasks.Where(t => t.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.ProjectMessages.Where(m => m.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.Channels.Where(c => c.ProjectId == id).ExecuteDeleteAsync(ct);
+        await db.ChannelCategories.Where(cat => cat.ProjectId == id).ExecuteDeleteAsync(ct);
+        await db.ProjectRoles.Where(r => r.ProjectId == id).ExecuteDeleteAsync(ct);
+        await db.ProjectAuditLogs.Where(a => a.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.Projects.Where(p => p.ProjectId == id).ExecuteDeleteAsync(ct);
 
         await tx.CommitAsync(ct);
@@ -352,24 +536,34 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         if (color is null || !Regex.IsMatch(color, @"\A#[0-9a-fA-F]{6}\z"))
             return BadRequest("Màu cần có dạng #7060fa.");
 
-        // Kiểm tra thành viên, lệnh cấm và vai trò ngay trong câu UPDATE.
-        var accessible = db.Projects.Where(p => p.ProjectId == id &&
-            p.Members.Any(m => m.UserId == userId) &&
-            !db.ProjectBans.Any(b => b.ProjectId == p.ProjectId && b.UserId == userId));
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        var count = await accessible
-            .Where(p => p.Members.Any(m => m.UserId == userId && m.Role == "owner"))
-            .ExecuteUpdateAsync(set => set
-                .SetProperty(p => p.ProjectName, name)
-                .SetProperty(p => p.Description, description)
-                .SetProperty(p => p.Color, color)
-                .SetProperty(p => p.IsPublic, request.IsPublic), ct);
+        var access = await ProjectAccess.LoadContextAsync(db, id, userId, lockMemberForShare: true, ct);
+        if (access is null)
+            return NotFound();
+        if (!access.Has("ADMINISTRATOR"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền sửa nhóm.");
 
-        if (count == 0)
-        {
-            if (!await accessible.AnyAsync(ct)) return NotFound();
-            return Forbid();
-        }
+        var project = await db.Projects.SingleOrDefaultAsync(p => p.ProjectId == id, ct);
+        if (project is null)
+            return NotFound();
+
+        var renamed = !string.Equals(project.ProjectName, name, StringComparison.Ordinal);
+        project.ProjectName = name;
+        project.Description = description;
+        project.Color = color;
+        project.IsPublic = request.IsPublic;
+
+        ProjectAccess.AddAudit(
+            db,
+            id,
+            userId,
+            renamed ? "đã đổi tên nhóm thành" : "đã cập nhật thông tin nhóm",
+            name,
+            renamed ? "pencil" : "settings");
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         return Ok(new { ProjectId = id, Name = name, Description = description, Color = color, request.IsPublic });
     }
@@ -380,9 +574,13 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
             return Unauthorized();
 
+        var access = await ProjectAccess.LoadContextAsync(db, id, userId, lockMemberForShare: false, ct);
+        if (access is null)
+            return NotFound();
+
         var project = await db.Projects
-            .Where(p => p.ProjectId == id && p.Members.Any(m => m.UserId == userId))
-            .AsSingleQuery()
+            .AsNoTracking()
+            .Where(p => p.ProjectId == id)
             .Select(p => new
             {
                 p.ProjectId,
@@ -391,20 +589,151 @@ public class ProjectsController(AppDbContext db) : ControllerBase
                 p.Color,
                 p.IsPublic,
                 p.CreatedAt,
-                Members = p.Members.Select(m => new
+                Automod = new
                 {
-                    m.UserId, m.User.Username, m.Role
-                }).ToList(),
-                Channels = p.Channels.OrderBy(c => c.ChannelId).Select(c => new
-                {
-                    c.ChannelId, c.Name, c.Type
-                }).ToList()
+                    Enabled = p.AutomodEnabled,
+                    BlockLinks = p.AutomodBlockLinks,
+                    MaxMentions = p.AutomodMaxMentions,
+                    BlockedWords = p.AutomodBlockedWords
+                }
             })
             .SingleOrDefaultAsync(ct);
 
         if (project is null)
             return NotFound();
 
-        return Ok(project);
+        var members = await db.ProjectMembers
+            .AsNoTracking()
+            .Where(m => m.ProjectId == id)
+            .OrderBy(m => m.JoinedAt)
+            .ThenBy(m => m.UserId)
+            .Select(m => new
+            {
+                m.UserId,
+                m.User.Username,
+                m.Role,
+                RoleIds = m.MemberRoles.Select(mr => mr.RoleId).ToList(),
+                m.JoinedAt,
+                m.JoinedVia,
+                m.Nickname,
+                m.TimeoutUntil
+            })
+            .ToListAsync(ct);
+
+        var ownerId = members.FirstOrDefault(m => m.Role == "owner")?.UserId ?? Guid.Empty;
+
+        var roles = access.Roles.Select(r => new
+        {
+            r.RoleId,
+            r.Name,
+            r.Color,
+            r.Permissions,
+            r.Hoist,
+            r.Mentionable,
+            r.IsDefault,
+            r.IsManaged,
+            r.Position
+        }).ToList();
+
+        var categories = await db.ChannelCategories
+            .AsNoTracking()
+            .Where(c => c.ProjectId == id)
+            .OrderBy(c => c.Position)
+            .ThenBy(c => c.CategoryId)
+            .Select(c => new
+            {
+                c.CategoryId,
+                c.Name,
+                c.Position
+            })
+            .ToListAsync(ct);
+
+        var rawChannels = await db.Channels
+            .AsNoTracking()
+            .Where(c => c.ProjectId == id)
+            .OrderBy(c => c.Position)
+            .ThenBy(c => c.ChannelId)
+            .Select(c => new
+            {
+                c.ChannelId,
+                c.Name,
+                c.Type,
+                c.CategoryId,
+                c.Topic,
+                c.IsPrivate,
+                AllowedRoleIds = c.AllowedRoles.Select(ar => ar.RoleId).ToList(),
+                c.AiAccess,
+                c.Position
+            })
+            .ToListAsync(ct);
+
+        var visibleChannels = rawChannels
+            .Where(c => access.CanSeeChannel(c.IsPrivate, c.AllowedRoleIds))
+            .ToList();
+
+        object[] bans = [];
+        if (access.Has("MANAGE_MEMBERS"))
+        {
+            var banRows = await (
+                from b in db.ProjectBans.AsNoTracking()
+                where b.ProjectId == id
+                join targetUser in db.Users.AsNoTracking() on b.UserId equals targetUser.UserId into targets
+                from targetUser in targets.DefaultIfEmpty()
+                join actorUser in db.Users.AsNoTracking() on b.BannedBy equals (Guid?)actorUser.UserId into actors
+                from actorUser in actors.DefaultIfEmpty()
+                orderby b.BannedAt descending
+                select (object)new
+                {
+                    b.UserId,
+                    Username = targetUser != null ? targetUser.Username : "",
+                    b.Reason,
+                    b.BannedAt,
+                    b.BannedBy,
+                    BannedByUsername = actorUser != null ? actorUser.Username : ""
+                }
+            ).ToListAsync(ct);
+            bans = [.. banRows];
+        }
+
+        object[] auditLog = [];
+        if (access.Has("ADMINISTRATOR"))
+        {
+            var auditRows = await (
+                from a in db.ProjectAuditLogs.AsNoTracking()
+                where a.ProjectId == id
+                join actorUser in db.Users.AsNoTracking() on a.ActorUserId equals (Guid?)actorUser.UserId into actors
+                from actorUser in actors.DefaultIfEmpty()
+                orderby a.AuditId descending
+                select (object)new
+                {
+                    a.AuditId,
+                    ActorId = a.ActorUserId,
+                    ActorUsername = actorUser != null ? actorUser.Username : "",
+                    a.Action,
+                    a.Target,
+                    a.Icon,
+                    a.CreatedAt
+                }
+            ).Take(100).ToListAsync(ct);
+            auditLog = [.. auditRows];
+        }
+
+        return Ok(new
+        {
+            project.ProjectId,
+            project.Name,
+            project.Description,
+            project.Color,
+            project.IsPublic,
+            project.CreatedAt,
+            OwnerId = ownerId == Guid.Empty ? (Guid?)null : ownerId,
+            project.Automod,
+            Roles = roles,
+            Categories = categories,
+            Members = members,
+            Channels = visibleChannels,
+            Bans = bans,
+            AuditLog = auditLog
+        });
     }
 }
