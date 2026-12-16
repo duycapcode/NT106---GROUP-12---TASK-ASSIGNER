@@ -50,6 +50,21 @@ export interface TaskActivity {
   value?: string | null
 }
 
+export type AiFeasibility = 'high' | 'medium' | 'low'
+
+/** Kết quả AI phân tích một công việc (gợi ý, chỉ mang tính tham khảo). */
+export interface TaskAi {
+  /** Số giờ làm việc ước lượng */
+  estimatedHours: number
+  feasibility: AiFeasibility
+  reason: string
+  steps: string[]
+  /** Tên model đã dùng, vd. qwen3.5:4b */
+  model: string
+  /** ISO timestamp lúc phân tích */
+  at: string
+}
+
 export interface Task {
   /** Phiên bản do API cấp cho công việc nhóm. */
   version?: number
@@ -76,6 +91,8 @@ export interface Task {
   completedAt: string | null
   /** Thứ tự trong cột trạng thái (kéo thả) */
   order: number
+  /** Kết quả AI phân tích gần nhất, nếu đã từng bấm "AI phân tích" */
+  ai?: TaskAi | null
 }
 
 export type NotificationKind = 'task' | 'comment' | 'mention' | 'due_reminder' | 'calendar'
