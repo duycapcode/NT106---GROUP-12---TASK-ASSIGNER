@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import BaseModal from '../../components/BaseModal.vue'
 import { useAuth } from '@/features/auth/composables/useAuth'
 import { useToast } from '../../composables/useToast'
-import { useGroups } from '../useGroups'
+import { buildInviteUrl, useGroups } from '../useGroups'
 import MemberSelect from './MemberSelect.vue'
 
 const open = defineModel<boolean>('open', { required: true })
@@ -19,14 +19,44 @@ const picked = ref<string[]>([])
 const code = ref('')
 const hours = ref<number | null>(168)
 const generating = ref(false)
+const adding = ref(false)
+let inviteAbort: AbortController | null = null
 
 const existing = computed(() => group.value?.members.map((m) => m.userId) ?? [])
-const link = computed(() => (code.value ? `taskflow.app/invite/${code.value}` : ''))
+const link = computed(() => buildInviteUrl(code.value))
+const canAdd = computed(() => (isGuest.value ? store.can(props.groupId, 'MANAGE_MEMBERS') : group.value?.ownerId === store.meId.value))
 
-watch(open, (isOpen) => {
+function firstUsableCode(): string {
+  const now = Date.now()
+  const invite = group.value?.invites.find(
+    (i) => (!i.expiresAt || new Date(i.expiresAt).getTime() > now) && (i.maxUses === null || i.uses < i.maxUses),
+  )
+  return invite?.code ?? ''
+}
+
+watch(open, async (isOpen) => {
+  inviteAbort?.abort()
+  inviteAbort = null
   if (!isOpen) return
+
   picked.value = []
-  code.value = group.value?.invites[0]?.code ?? ''
+  code.value = firstUsableCode()
+  if (isGuest.value || !canAdd.value) return
+
+  const controller = new AbortController()
+  inviteAbort = controller
+  try {
+    const r = await store.loadGroupInvites(props.groupId, controller.signal)
+    if (controller.signal.aborted || inviteAbort !== controller || !open.value) return
+    if (r.ok && !code.value) code.value = firstUsableCode()
+  } finally {
+    if (inviteAbort === controller) inviteAbort = null
+  }
+})
+
+onBeforeUnmount(() => {
+  inviteAbort?.abort()
+  inviteAbort = null
 })
 
 async function generate(): Promise<void> {
@@ -50,14 +80,20 @@ async function copy(): Promise<void> {
   }
 }
 
-function add(): void {
-  const r = store.addMembers(props.groupId, picked.value, 'invite')
-  if (!r.ok) {
-    toast.show(r.error, 'error')
-    return
+async function add(): Promise<void> {
+  if (adding.value || !picked.value.length) return
+  adding.value = true
+  try {
+    const r = await store.addMembersFromForm(props.groupId, picked.value)
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return
+    }
+    toast.show(r.value ? `Đã thêm ${r.value} thành viên vào ${group.value?.name}.` : 'Những người này đã ở trong nhóm.')
+    open.value = false
+  } finally {
+    adding.value = false
   }
-  toast.show(`Đã thêm ${r.value} thành viên vào ${group.value?.name}.`)
-  open.value = false
 }
 </script>
 
@@ -65,11 +101,11 @@ function add(): void {
     <BaseModal
     v-model:open="open"
     :title="`Mời vào ${group?.name ?? 'nhóm'}`"
-    :description="isGuest ? 'Thêm trực tiếp người quen hoặc gửi liên kết mời.' : 'Tạo và gửi liên kết hoặc mã mời cho thành viên mới.'"
+    :description="canAdd ? 'Thêm trực tiếp người trong danh bạ hoặc gửi liên kết mời.' : 'Tạo và gửi liên kết hoặc mã mời cho thành viên mới.'"
   >
-    <MemberSelect v-if="isGuest" v-model="picked" :exclude="existing" label="Thêm người trong danh bạ" />
+    <MemberSelect v-if="canAdd" v-model="picked" :exclude="existing" label="Thêm người trong danh bạ" />
 
-    <div class="link" :class="{ 'link--top': !isGuest }">
+    <div class="link" :class="{ 'link--top': !canAdd }">
       <span class="ws-label">Liên kết mời</span>
       <div class="link__row">
         <input class="ws-input" :value="link || 'Chưa có liên kết'" readonly aria-label="Liên kết mời" data-test="invite-link" />
@@ -90,7 +126,7 @@ function add(): void {
 
     <template #footer>
       <BaseButton variant="secondary" class="ws-btn-auto" @click="open = false">Đóng</BaseButton>
-      <BaseButton v-if="isGuest" class="ws-btn-auto" :disabled="!picked.length" data-test="invite-add" @click="add">
+      <BaseButton v-if="canAdd" class="ws-btn-auto" :loading="adding" :disabled="!picked.length || adding" data-test="invite-add" @click="add">
         Thêm {{ picked.length || '' }} người
       </BaseButton>
     </template>

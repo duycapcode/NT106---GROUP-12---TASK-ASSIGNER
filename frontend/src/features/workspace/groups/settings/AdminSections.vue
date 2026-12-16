@@ -1,15 +1,17 @@
 <script setup lang="ts">
 /* Các mục quản trị gọn: Lời mời, Kiểm duyệt tự động, Danh sách cấm, Nhật ký. */
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useAuth } from '@/features/auth/composables/useAuth'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import ToggleSwitch from '../../components/ToggleSwitch.vue'
 import { useToast } from '../../composables/useToast'
 import { formatDate, formatMessageTime } from '../format'
-import { useGroups } from '../useGroups'
+import { buildInviteUrl, useGroups } from '../useGroups'
 import type { Group } from '../types'
 import PersonAvatar from '../components/PersonAvatar.vue'
 
 const props = defineProps<{ group: Group; section: 'invites' | 'automod' | 'bans' | 'audit' }>()
+const { isGuest } = useAuth()
 const store = useGroups()
 const toast = useToast()
 
@@ -17,21 +19,77 @@ const toast = useToast()
 const hours = ref<number | null>(168)
 const maxUses = ref<number | null>(null)
 const creatingInvite = ref(false)
+const loadingInvites = ref(false)
+const invitesError = ref('')
+let inviteAbort: AbortController | null = null
+
+const canManageInvites = computed(() =>
+  isGuest.value ? store.can(props.group.id, 'MANAGE_MEMBERS') : props.group.ownerId === store.meId.value,
+)
+
+async function refreshInvites(): Promise<void> {
+  inviteAbort?.abort()
+  inviteAbort = null
+  invitesError.value = ''
+
+  if (props.section !== 'invites' || isGuest.value || !canManageInvites.value) {
+    loadingInvites.value = false
+    return
+  }
+
+  const controller = new AbortController()
+  inviteAbort = controller
+  loadingInvites.value = true
+  try {
+    const r = await store.loadGroupInvites(props.group.id, controller.signal)
+    if (controller.signal.aborted || inviteAbort !== controller) return
+    if (!r.ok) invitesError.value = r.error
+  } finally {
+    if (inviteAbort === controller) {
+      loadingInvites.value = false
+      inviteAbort = null
+    }
+  }
+}
+
+watch(
+  () => [props.section, props.group.id, isGuest.value, canManageInvites.value] as const,
+  () => void refreshInvites(),
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  inviteAbort?.abort()
+  inviteAbort = null
+})
 
 async function createInvite(): Promise<void> {
   if (creatingInvite.value) return
   creatingInvite.value = true
   try {
     const r = await store.createInviteFromForm(props.group.id, { hours: hours.value, maxUses: maxUses.value })
-    if (r.ok) toast.show(`Đã tạo mã mời ${r.value}.`)
-    else toast.show(r.error, 'error')
+    if (r.ok) {
+      invitesError.value = ''
+      toast.show(`Đã tạo mã mời ${r.value}.`)
+    } else {
+      toast.show(r.error, 'error')
+    }
   } finally {
     creatingInvite.value = false
   }
 }
 
-function revoke(code: string): void {
-  const r = store.revokeInvite(props.group.id, code)
+async function copyInvite(code: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(buildInviteUrl(code))
+    toast.show('Đã sao chép liên kết mời.')
+  } catch {
+    toast.show('Không sao chép được, hãy chọn và sao chép thủ công.', 'error')
+  }
+}
+
+async function revoke(code: string): Promise<void> {
+  const r = await store.revokeInviteFromForm(props.group.id, code)
   if (r.ok) toast.show('Đã thu hồi lời mời.')
   else toast.show(r.error, 'error')
 }
@@ -103,15 +161,33 @@ const audit = computed(() => {
       <button type="submit" class="gs-btn gs-btn--primary" :disabled="creatingInvite" data-test="invite-create"><AppIcon name="link" :size="16" /> {{ creatingInvite ? 'Đang tạo…' : 'Tạo mã mời' }}</button>    </form>
     <section class="gs-card">
       <ul class="rows" data-test="invite-list">
+        <li v-if="invitesError" class="gs-row">
+          <div class="gs-row__text">
+            <strong>{{ invitesError }}</strong>
+          </div>
+          <button type="button" class="gs-btn gs-btn--sm" @click="refreshInvites">Thử lại</button>
+        </li>
         <li v-for="inv in group.invites" :key="inv.code" class="gs-row">
           <code class="code">{{ inv.code }}</code>
           <div class="gs-row__text">
             <strong>Tạo bởi {{ store.person(inv.createdBy).name }}</strong>
             <small>{{ inv.uses }}{{ inv.maxUses ? `/${inv.maxUses}` : '' }} lượt dùng · {{ expiry(inv.expiresAt) }}</small>
           </div>
-          <button type="button" class="gs-btn gs-btn--danger gs-btn--sm" @click="revoke(inv.code)">Thu hồi</button>
+          <button type="button" class="gs-btn gs-btn--sm" :data-test="`invite-copy-${inv.code}`" @click="copyInvite(inv.code)">
+            <AppIcon name="copy" :size="14" /> Sao chép link
+          </button>
+          <button
+            type="button"
+            class="gs-btn gs-btn--danger gs-btn--sm"
+            :disabled="store.isRevokingInvite(group.id, inv.code)"
+            :data-test="`invite-revoke-${inv.code}`"
+            @click="revoke(inv.code)"
+          >
+            {{ store.isRevokingInvite(group.id, inv.code) ? 'Đang thu hồi…' : 'Thu hồi' }}
+          </button>
         </li>
-        <li v-if="!group.invites.length" class="gs-empty">Chưa có mã mời nào.</li>
+        <li v-if="loadingInvites && !group.invites.length" class="gs-empty">Đang tải danh sách mã mời…</li>
+        <li v-else-if="!invitesError && !group.invites.length" class="gs-empty">Chưa có mã mời nào.</li>
       </ul>
     </section>
   </div>

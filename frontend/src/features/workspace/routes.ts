@@ -68,6 +68,12 @@ export const workspaceRoutes: RouteRecordRaw[] = [
         },
       },
       {
+        path: 'invite/:code',
+        name: 'invite-join',
+        component: () => import('./groups/views/InviteJoinView.vue'),
+        meta: { title: 'Lời mời tham gia nhóm', nav: 'team', fill: true },
+      },
+      {
         path: 'reports',
         name: 'reports',
         component: () => import('./views/ReportsView.vue'),

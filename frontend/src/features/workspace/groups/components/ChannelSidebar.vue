@@ -119,8 +119,11 @@ const voiceChannel = computed(() => {
           </button>
           <template v-if="!isAdmin || group.ownerId !== store.meId.value">
             <span class="cs__menu-sep" />
-            <button type="button" role="menuitem" class="cs__menu-item is-danger" data-test="menu-leave" @click="menu(() => emit('leave'))">
-              Rời nhóm <AppIcon name="log-out" :size="17" />
+            <button
+              type="button" role="menuitem" class="cs__menu-item is-danger" data-test="menu-leave"
+              :disabled="store.isLeaving(group.id)" @click="menu(() => emit('leave'))"
+            >
+              {{ store.isLeaving(group.id) ? 'Đang rời nhóm…' : 'Rời nhóm' }} <AppIcon name="log-out" :size="17" />
             </button>
           </template>
         </div>

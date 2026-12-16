@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import ConfirmModal from '../../components/ConfirmModal.vue'
 import ToggleSwitch from '../../components/ToggleSwitch.vue'
@@ -13,7 +12,6 @@ import type { Group } from '../types'
 import GroupIcon from '../components/GroupIcon.vue'
 
 const props = defineProps<{ group: Group }>()
-const router = useRouter()
 const store = useGroups()
 const toast = useToast()
 const { events } = useCalendar()
@@ -21,6 +19,8 @@ const { events } = useCalendar()
 const name = ref('')
 const description = ref('')
 const color = ref('')
+const isPublic = ref(false)
+const saving = ref(false)
 const deleteOpen = ref(false)
 const leaveOpen = ref(false)
 
@@ -28,42 +28,75 @@ function reset(): void {
   name.value = props.group.name
   description.value = props.group.description
   color.value = props.group.color
+  isPublic.value = !!props.group.isPublic
 }
 watch(() => props.group.id, reset, { immediate: true })
 
-const isAdmin = computed(() => store.can(props.group.id, 'ADMINISTRATOR'))
+const canEdit = computed(() => store.canEditGroupInfo(props.group.id))
 const isOwner = computed(() => props.group.ownerId === store.meId.value)
-const dirty = computed(() => name.value !== props.group.name || description.value !== props.group.description || color.value !== props.group.color)
+const dirty = computed(() =>
+  name.value !== props.group.name ||
+  description.value !== props.group.description ||
+  color.value !== props.group.color ||
+  isPublic.value !== !!props.group.isPublic,
+)
 const linkedEvent = computed(() => events.value.find((e) => e.id === props.group.eventId))
 const muted = computed({
   get: () => !!props.group.muted,
   set: (v) => store.updateGroup(props.group.id, { muted: v }),
 })
 
-function save(): void {
-  const r = store.updateGroup(props.group.id, { name: name.value, description: description.value, color: color.value })
-  if (r.ok) toast.show('Đã lưu thông tin nhóm.')
-  else toast.show(r.error, 'error')
+async function save(): Promise<void> {
+  if (!canEdit.value || saving.value || !dirty.value) return
+  const target = props.group
+  saving.value = true
+  try {
+    const r = await store.saveGroupInfo(target.id, {
+      name: name.value,
+      description: description.value,
+      color: color.value,
+      isPublic: isPublic.value,
+    })
+    if (props.group !== target || store.group(target.id) !== target) return
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return
+    }
+    reset()
+    toast.show('Đã lưu thông tin nhóm.')
+  } finally {
+    saving.value = false
+  }
 }
 
-function destroy(): void {
-  const groupName = props.group.name
-  const r = store.deleteGroup(props.group.id)
+async function destroy(): Promise<void> {
+  const { id, name } = props.group
+  const actor = store.meId.value
+  if (store.isDeleting(id)) return
+  const r = await store.deleteFromForm(id)
+  if (actor !== store.meId.value) return
   if (!r.ok) {
     toast.show(r.error, 'error')
     return
   }
-  toast.show(`Đã xoá nhóm “${groupName}”.`)
-  router.push({ name: 'team' })
+  toast.show(`Đã xoá nhóm “${name}”.`)
+  // GroupSettingsView tự chuyển trang khi nhóm không còn trong danh sách.
 }
 
-function leave(): void {
-  const r = store.leaveGroup(props.group.id)
-  if (!r.ok) {
-    toast.show(r.error, 'error')
-    return
-  }
-  router.push({ name: 'team' })
+watch(() => props.group.id, () => {
+  leaveOpen.value = false
+  deleteOpen.value = false
+})
+
+async function leave(): Promise<void> {
+  const { id, name } = props.group
+  const actor = store.meId.value
+  if (store.isLeaving(id)) return
+  const r = await store.leaveFromForm(id)
+  if (actor !== store.meId.value) return
+  if (!r.ok) toast.show(r.error, 'error')
+  else toast.show(`Bạn đã rời “${name}”.`)
+  // GroupSettingsView tự chuyển trang khi nhóm không còn trong danh sách.
 }
 </script>
 
@@ -79,7 +112,7 @@ function leave(): void {
     <section class="gs-card">
       <div class="ov">
         <GroupIcon :group="{ name: name || group.name, color, icon: group.icon }" :size="88" />
-        <fieldset class="ov__fields" :disabled="!isAdmin">
+        <fieldset class="ov__fields" :disabled="!canEdit || saving">
           <div>
             <label class="ws-label" for="ov-name">Tên nhóm</label>
             <input id="ov-name" v-model="name" class="ws-input" maxlength="60" data-test="ov-name" />
@@ -106,13 +139,20 @@ function leave(): void {
               </button>
             </div>
           </div>
+          <div class="gs-row ov__public">
+            <div class="gs-row__text">
+              <strong>Nhóm công khai</strong>
+              <small>Hiển thị nhóm trong mục Khám phá để mọi người tham gia không cần mã mời.</small>
+            </div>
+            <ToggleSwitch v-model="isPublic" label="Nhóm công khai" data-test="ov-public" />
+          </div>
         </fieldset>
       </div>
-      <p v-if="!isAdmin" class="gs-notice" style="margin-top: 1rem"><AppIcon name="lock" :size="16" /> Chỉ quản trị viên mới sửa được thông tin nhóm.</p>
-      <div v-if="dirty" class="gs-savebar" data-test="ov-savebar">
-        <p>Bạn có thay đổi chưa lưu.</p>
-        <button type="button" class="gs-btn gs-btn--sm" @click="reset">Đặt lại</button>
-        <button type="button" class="gs-btn gs-btn--primary gs-btn--sm" data-test="ov-save" @click="save">Lưu thay đổi</button>
+      <p v-if="!canEdit" class="gs-notice" style="margin-top: 1rem"><AppIcon name="lock" :size="16" /> Bạn chỉ có quyền xem thông tin nhóm.</p>
+      <div v-if="canEdit && dirty" class="gs-savebar" data-test="ov-savebar" :aria-busy="saving">
+        <p role="status">{{ saving ? 'Đang lưu…' : 'Bạn có thay đổi chưa lưu.' }}</p>
+        <button type="button" class="gs-btn gs-btn--sm" :disabled="saving" @click="reset">Đặt lại</button>
+        <button type="button" class="gs-btn gs-btn--primary gs-btn--sm" data-test="ov-save" :disabled="saving" @click="save">Lưu thay đổi</button>
       </div>
     </section>
 
@@ -137,28 +177,43 @@ function leave(): void {
     </section>
 
     <section class="gs-card danger">
-      <h2 class="gs-card__title">Vùng nguy hiểm</h2>
       <div class="gs-row">
         <div class="gs-row__text">
           <strong>{{ isOwner ? 'Xoá nhóm' : 'Rời nhóm' }}</strong>
           <small>{{ isOwner ? 'Xoá vĩnh viễn nhóm, mọi kênh và tin nhắn. Không thể hoàn tác.' : 'Bạn sẽ không còn thấy kênh và tin nhắn của nhóm.' }}</small>
         </div>
-        <button v-if="isOwner" type="button" class="gs-btn gs-btn--danger" data-test="group-delete" @click="deleteOpen = true">
-          <AppIcon name="trash" :size="15" /> Xoá nhóm
+        <button
+          v-if="isOwner"
+          type="button"
+          class="gs-btn gs-btn--danger"
+          data-test="group-delete"
+          :disabled="store.isDeleting(group.id)"
+          @click="deleteOpen = true"
+        >
+          <AppIcon name="trash" :size="15" /> {{ store.isDeleting(group.id) ? 'Đang xoá nhóm…' : 'Xoá nhóm' }}
         </button>
-        <button v-else type="button" class="gs-btn gs-btn--danger" @click="leaveOpen = true"><AppIcon name="log-out" :size="15" /> Rời nhóm</button>
+        <button
+          v-else type="button" class="gs-btn gs-btn--danger" data-test="group-leave"
+          :disabled="store.isLeaving(group.id)" @click="leaveOpen = true"
+        >
+          <AppIcon name="log-out" :size="15" /> {{ store.isLeaving(group.id) ? 'Đang rời nhóm…' : 'Rời nhóm' }}
+        </button>
       </div>
     </section>
 
     <ConfirmModal
       v-model:open="deleteOpen"
       :title="`Xoá “${group.name}”?`"
-      description="Toàn bộ kênh, tin nhắn, vai trò và lời mời sẽ bị xoá vĩnh viễn."
+      description="Toàn bộ kênh, tin nhắn, công việc, vai trò và lời mời sẽ bị xoá vĩnh viễn."
       confirm-label="Xoá nhóm"
       danger
       @confirm="destroy"
     />
-    <ConfirmModal v-model:open="leaveOpen" :title="`Rời “${group.name}”?`" confirm-label="Rời nhóm" danger @confirm="leave" />
+    <ConfirmModal
+      v-model:open="leaveOpen" :title="`Rời “${group.name}”?`"
+      description="Bạn sẽ mất quyền xem kênh và công việc của nhóm. Bạn có thể tham gia lại bằng mã mời còn hiệu lực."
+      confirm-label="Rời nhóm" danger @confirm="leave"
+    />
   </div>
 </template>
 
@@ -203,6 +258,11 @@ function leave(): void {
 .event span {
   color: var(--ws-text-3);
   font-size: 0.875rem;
+}
+
+.ov__public {
+  padding: 0.75rem 0 0;
+  border-top: 1px solid var(--ws-border);
 }
 
 .danger {

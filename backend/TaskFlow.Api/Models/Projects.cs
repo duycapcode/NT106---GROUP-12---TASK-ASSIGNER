@@ -9,6 +9,7 @@ public class Project
     public DateTime StartDate { get; set; }      
     public DateTime? DueDate { get; set; }
     public string Color { get; set; } = "#7060fa";
+    public bool IsPublic { get; set; }
     public ICollection<ProjectChannel> Channels { get; set; } = new List<ProjectChannel>();
     public DateTime? CreatedAt { get; set; }
     public DateTime? FinishedAt { get; set; }

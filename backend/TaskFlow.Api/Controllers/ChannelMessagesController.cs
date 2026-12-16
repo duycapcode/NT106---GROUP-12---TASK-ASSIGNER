@@ -74,8 +74,16 @@ public class ChannelMessagesController(AppDbContext db) : ControllerBase
         if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
             return Unauthorized();
 
+        // Giữ tư cách thành viên ổn định cho đến khi lưu xong tin nhắn.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var member = await db.ProjectMembers
-            .Where(m => m.ProjectId == projectId && m.UserId == userId)
+            .FromSql($"""
+                SELECT "Project_Id", "User_Id", "Role"
+                FROM public."ProjectMembers"
+                WHERE "Project_Id" = {projectId} AND "User_Id" = {userId}
+                FOR SHARE
+                """)
+            .AsNoTracking()
             .Select(m => new { m.Role })
             .SingleOrDefaultAsync(ct);
 
@@ -135,6 +143,8 @@ public class ChannelMessagesController(AppDbContext db) : ControllerBase
                 return Ok(existing);
             throw;
         }
+
+        await tx.CommitAsync(ct);
 
         var username = await db.Users
             .Where(u => u.UserId == userId)
