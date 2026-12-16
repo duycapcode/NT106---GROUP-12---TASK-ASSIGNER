@@ -140,3 +140,45 @@ describe('Trợ lý AI gọi AI thật', () => {
     expect(lastIn('c-general').text).toMatch(/^Cần đăng nhập tài khoản thật/)
   })
 })
+
+describe('Hỏi AI về một tin nhắn (kiểu Meta AI)', () => {
+  beforeEach(() => vi.useRealTimers())
+
+  it('gửi tin cần phân tích cùng các tin trước nó, AI trả lời ngay dưới tin', async () => {
+    setup(fakeResponder(async () => ({ text: '- Hà nhờ cả nhóm chốt kịch bản trước thứ 4.\nGợi ý trả lời: Ok, mình nhận phần mở đầu.', plan: null })))
+    g.sendMessage('g-launch', 'c-general', 'Mai demo lúc 9h nhé')
+    const asked = g.sendMessage('g-launch', 'c-general', 'Mọi người chốt kịch bản trước thứ 4 nha')
+    g.sendMessage('g-launch', 'c-general', 'Tin gửi sau, không được gửi kèm')
+    if (!asked.ok) throw new Error(asked.error)
+
+    expect(g.canAskAI(asked.value)).toBe(true)
+    expect(g.askAIAboutMessage(asked.value.id)).toEqual({ ok: true, value: true })
+    expect(g.typing.value['c-general']).toContain(AI_BOT_ID)
+
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    const req = calls[0]
+    expect(req.mode).toBe('message')
+    expect(req.target?.text).toBe('Mọi người chốt kịch bản trước thứ 4 nha')
+    expect(req.messages.at(-1)!.text).toBe('Mai demo lúc 9h nhé')
+    expect(req.messages.some((m) => m.text.includes('không được gửi kèm'))).toBe(false)
+
+    const reply = lastIn('c-general')
+    expect(reply.replyToId).toBe(asked.value.id)
+    expect(reply.text).toContain('Gợi ý trả lời')
+    expect(g.typing.value['c-general']).not.toContain(AI_BOT_ID)
+  })
+
+  it('AI lỗi thì trả lời bằng lý do; không hỏi được về tin hệ thống, tin của bot, kênh tắt AI', async () => {
+    setup(fakeResponder(async () => Promise.reject(new Error('API Error: 503 Service Unavailable'))))
+    const asked = g.sendMessage('g-launch', 'c-general', 'Ai làm slide?')
+    if (!asked.ok) throw new Error(asked.error)
+    g.askAIAboutMessage(asked.value.id)
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    expect(lastIn('c-general').text).toMatch(/Ollama/)
+
+    expect(g.canAskAI(lastIn('c-general'))).toBe(false)
+    expect(g.askAIAboutMessage(lastIn('c-general').id).ok).toBe(false)
+    const rule = g.channelMessages('c-rules').find((m) => !m.system)
+    if (rule) expect(g.canAskAI(rule)).toBe(false)
+  })
+})

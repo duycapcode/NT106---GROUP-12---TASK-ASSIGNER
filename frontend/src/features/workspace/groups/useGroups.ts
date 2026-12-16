@@ -740,7 +740,9 @@ function scheduleAIReply(group: Group, channel: Channel, text: string, threadPar
   // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá thì bỏ câu trả lời
   const stillHere = () => ownerKey === loadedFor && !!findGroup(group.id)
   const post = (reply: { text: string; embed: MessageEmbed | null }) => {
-    state.value.messages.push(newMessage(channelId, AI_BOT_ID, reply.text, { embed: reply.embed, threadParentId }))
+    state.value.messages.push(
+      newMessage(channelId, AI_BOT_ID, reply.text, { embed: reply.embed, threadParentId, onlyMe: !localOnly }),
+    )
     commit()
   }
 
@@ -771,6 +773,60 @@ function scheduleAIReply(group: Group, channel: Channel, text: string, threadPar
       setAITyping(channelId, false)
       if (stillHere()) post(reply)
     })
+}
+
+/** Được gọi Trợ lý AI trong kênh này không (kênh bật AI và có quyền dùng AI). */
+function aiAllowed(group: Group, channel: Channel): boolean {
+  if (channel.type !== 'text' || !channel.aiAccess || !hasPerm(group, meId.value, 'USE_AI')) return false
+  // Nhóm cục bộ (Khách/demo) cần bot là thành viên; nhóm trên máy chủ chưa có tài khoản bot
+  return !localOnly || !!findMember(group, AI_BOT_ID)
+}
+
+/**
+ * Hỏi AI về một tin nhắn, giống "Hỏi Meta AI": AI đọc tin đó cùng các tin trước nó rồi trả lời
+ * ngay dưới tin, kèm câu hỏi riêng nếu có. Câu trả lời chỉ người hỏi thấy (không lưu lên máy chủ).
+ */
+function askAIAboutMessage(messageId: string, question = ''): ActionResult<true> {
+  const target = state.value.messages.find((m) => m.id === messageId)
+  if (!target || target.system || target.authorId === AI_BOT_ID) return fail('Không phân tích được tin nhắn này.')
+  const group = state.value.groups.find((g) => g.channels.some((c) => c.id === target.channelId))
+  const channel = group?.channels.find((c) => c.id === target.channelId)
+  if (!group || !channel) return fail('Không tìm thấy kênh của tin nhắn.')
+  if (!aiAllowed(group, channel)) return fail('Kênh này chưa bật Trợ lý AI hoặc bạn chưa có quyền dùng AI.')
+  if ((typing.value[channel.id] ?? []).includes(AI_BOT_ID)) return fail('Trợ lý AI đang trả lời, chờ chút nhé.')
+
+  const channelId = channel.id
+  const ownerKey = loadedFor
+  const inChannel = state.value.messages.filter((m) => m.channelId === channelId && !m.system && m.authorId !== AI_BOT_ID && m.text.trim())
+  const before = inChannel.slice(0, Math.max(0, inChannel.indexOf(target))).slice(-15)
+  const line = (m: Message) => ({ author: personOf(m.authorId).name, text: m.text, at: m.at })
+  const req = {
+    mode: 'message' as const,
+    question: question.trim(),
+    target: line(target),
+    channelName: channel.name,
+    messages: before.map(line),
+  }
+
+  setAITyping(channelId, true)
+  const answer: Promise<string> = aiResponder
+    ? aiResponder(req).then((r) => r.text)
+    : Promise.reject(new Error('User chưa đăng nhập'))
+  answer
+    .catch((e: unknown) => describeGroupAiError(e))
+    .then((text) => {
+      setAITyping(channelId, false)
+      if (ownerKey !== loadedFor || !state.value.messages.some((m) => m.id === messageId)) return
+      state.value.messages.push(
+        newMessage(channelId, AI_BOT_ID, text, {
+          replyToId: messageId,
+          threadParentId: target.threadParentId ?? null,
+          onlyMe: !localOnly,
+        }),
+      )
+      commit()
+    })
+  return ok(true)
 }
 
 /* ---------------- Danh bạ ---------------- */
@@ -2226,6 +2282,9 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
         if (!saved.threadParentId && saved.at > (state.value.readState[channelId] ?? '')) {
           state.value.readState[channelId] = saved.at
         }
+        // Trợ lý AI: gọi bằng @AI TaskFlow hoặc nhắn trong kênh AI
+        const { g, c } = checked.value
+        if (aiAllowed(g, c) && (AI_MENTION.test(content) || isAIChannel(c))) scheduleAIReply(g, c, content, saved.threadParentId ?? null)
         return ok(saved)
       } catch (error) {
         if (error instanceof ApiError) {
@@ -3309,6 +3368,13 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     fetchAttachmentBlob,
     downloadAttachment,
     createPlanTasks,
+    askAIAboutMessage,
+    canAskAI: (message: Message): boolean => {
+      if (message.system || message.authorId === AI_BOT_ID) return false
+      const g = state.value.groups.find((x) => x.channels.some((c) => c.id === message.channelId))
+      const c = g?.channels.find((x) => x.id === message.channelId)
+      return !!g && !!c && aiAllowed(g, c)
+    },
     postEventCard,
     postTaskCard,
     canManageRole,
