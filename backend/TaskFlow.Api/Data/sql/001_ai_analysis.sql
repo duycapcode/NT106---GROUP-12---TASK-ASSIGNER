@@ -3,6 +3,10 @@
 
 -- 1. Hai cột mới trong Tasks
 alter table public."Tasks" add column if not exists "Priority" text;
+-- Code của nhóm coi Priority luôn có giá trị (mặc định "medium"): điền chỗ trống và đặt mặc định
+update public."Tasks" set "Priority" = 'medium' where "Priority" is null;
+alter table public."Tasks" alter column "Priority" set default 'medium';
+alter table public."Tasks" alter column "Priority" set not null;
 alter table public."Tasks" add column if not exists "EstimatedHours" numeric(6,1);
 
 -- 2. Bảng lưu kết quả AI
