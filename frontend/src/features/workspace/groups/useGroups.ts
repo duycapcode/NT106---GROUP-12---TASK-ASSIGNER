@@ -5,7 +5,7 @@ import { normalizeText } from '@/shared/utils/text'
 import { loadJSON, saveJSON } from '../composables/storage'
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
-import { ensureProject, releaseProject, syncProject, syncTaskProjects } from '../tasks/taskStore'
+import { ensureProject, projects, releaseProject, syncProject, syncTaskProjects } from '../tasks/taskStore'
 import { ApiError } from '@/features/auth/services/api'
 import { chatRealtime } from '@/services/ChatRealtimeService'
 import { resolveAvatarUrl } from '@/services/UserService'
@@ -62,6 +62,14 @@ import {
   type ProjectSettings,
   type PublicProjectSummary,
 } from '@/services/ProjectService'
+import {
+  askGroupAi,
+  CONTEXT_MESSAGES,
+  describeGroupAiError,
+  detectMode,
+  tasksContext,
+  type GroupAiResponder,
+} from './groupAiService'
 import {
   AI_BOT_ID,
   buildChannels,
@@ -125,6 +133,8 @@ const typing = ref<Record<string, string[]>>({})
 
 let loadedFor: string | null = null
 let aiDelay = 900
+/** Gọi AI thật (backend). null = chỉ dùng câu trả lời mẫu tại chỗ (dùng trong test). */
+let aiResponder: GroupAiResponder | null = askGroupAi
 
 const meId = computed(() => useAuth().user.value?.id ?? 'guest')
 const storageKey = (id: string) => `taskflow:groups:${id}`
@@ -627,7 +637,9 @@ function escapeRegExp(text: string): string {
 
 const stripDiacritics = normalizeText
 
-/* ---------------- Trợ lý AI (mô phỏng) ---------------- */
+/* ---------------- Trợ lý AI ----------------
+ * Gọi AI thật qua backend (tóm tắt kênh, lập kế hoạch, hỏi tự do). Không gọi được
+ * (chế độ Khách, Ollama tắt...) thì trả lời bằng mẫu có sẵn bên dưới, kèm lý do. */
 
 const AI_MENTION = /@(trợ lý ai|ai)(?![\p{L}\p{N}])/iu
 
@@ -643,15 +655,21 @@ function planFor(topic: string): PlanItem[] {
   ]
 }
 
+/** Chủ đề kế hoạch: phần sau "kế hoạch (cho|về)", không có thì lấy tên nhóm. */
+function planTopic(group: Group, text: string): string {
+  const raw = text.replace(AI_MENTION, '').trim()
+  const match = raw.match(/kế\s*hoạch\s*(cho|về)?\s*(.+)/iu)
+  return (match?.[2] ?? group.name).replace(/[.?!]+$/, '').trim() || group.name
+}
+
+/** Câu trả lời mẫu tại chỗ, không cần AI. */
 function buildAIReply(group: Group, channel: Channel, text: string): { text: string; embed: MessageEmbed | null } {
   const plain = stripDiacritics(text)
   const { tasks } = useWorkspace()
   const open = tasks.value.filter((t) => t.status !== 'done').sort((a, b) => a.due.localeCompare(b.due))
 
-  if (/ke hoach|lap plan|plan|chia viec|phan cong/.test(plain)) {
-    const raw = text.replace(AI_MENTION, '').trim()
-    const match = raw.match(/kế\s*hoạch\s*(cho|về)?\s*(.+)/iu)
-    const topic = (match?.[2] ?? group.name).replace(/[.?!]+$/, '').trim() || group.name
+  if (detectMode(plain) === 'plan') {
+    const topic = planTopic(group, text)
     const nearest = open[0]
     return {
       text:
@@ -661,7 +679,7 @@ function buildAIReply(group: Group, channel: Channel, text: string): { text: str
     }
   }
 
-  if (/tom tat|summary|tong ket/.test(plain)) {
+  if (detectMode(plain) === 'summary') {
     const today = new Date().toDateString()
     const list = state.value.messages.filter(
       (m) => m.channelId === channel.id && !m.system && m.authorId !== AI_BOT_ID && new Date(m.at).toDateString() === today,
@@ -681,18 +699,78 @@ function buildAIReply(group: Group, channel: Channel, text: string): { text: str
   }
 }
 
+function setAITyping(channelId: string, on: boolean): void {
+  const others = (typing.value[channelId] ?? []).filter((id) => id !== AI_BOT_ID)
+  typing.value = { ...typing.value, [channelId]: on ? [...others, AI_BOT_ID] : others }
+}
+
+/** Dữ liệu gửi cho AI: tin gần nhất trong kênh (bỏ tin hệ thống, tin của bot và các câu gọi bot). */
+function buildAIRequest(group: Group, channel: Channel, text: string) {
+  const mode = detectMode(stripDiacritics(text))
+  const messages = state.value.messages
+    .filter((m) => m.channelId === channel.id && !m.system && m.authorId !== AI_BOT_ID && m.text.trim() && !AI_MENTION.test(m.text))
+    .slice(-CONTEXT_MESSAGES)
+    .map((m) => ({ author: personOf(m.authorId).name, text: m.text, at: m.at }))
+
+  let tasks: string | undefined
+  if (mode === 'ask') {
+    const project = projects.find((p) => p.groupId === group.id)
+    if (project) {
+      const { tasks: all } = useWorkspace()
+      tasks = tasksContext(
+        all.value.filter((t) => t.projectId === project.id),
+        (id) => personOf(id).name,
+      )
+    }
+  }
+
+  return {
+    mode,
+    question: text.replace(AI_MENTION, '').trim() || text.trim(),
+    topic: mode === 'plan' ? planTopic(group, text) : undefined,
+    channelName: channel.name,
+    messages,
+    tasks,
+  }
+}
+
 function scheduleAIReply(group: Group, channel: Channel, text: string, threadParentId: string | null): void {
   const channelId = channel.id
-  typing.value = { ...typing.value, [channelId]: [...(typing.value[channelId] ?? []), AI_BOT_ID] }
   const ownerKey = loadedFor
-  setTimeout(() => {
-    typing.value = { ...typing.value, [channelId]: (typing.value[channelId] ?? []).filter((id) => id !== AI_BOT_ID) }
-    // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá
-    if (ownerKey !== loadedFor || !findGroup(group.id)) return
-    const reply = buildAIReply(group, channel, text)
+  // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá thì bỏ câu trả lời
+  const stillHere = () => ownerKey === loadedFor && !!findGroup(group.id)
+  const post = (reply: { text: string; embed: MessageEmbed | null }) => {
     state.value.messages.push(newMessage(channelId, AI_BOT_ID, reply.text, { embed: reply.embed, threadParentId }))
     commit()
-  }, aiDelay)
+  }
+
+  setAITyping(channelId, true)
+
+  if (!aiResponder) {
+    setTimeout(() => {
+      setAITyping(channelId, false)
+      if (stillHere()) post(buildAIReply(group, channel, text))
+    }, aiDelay)
+    return
+  }
+
+  const req = buildAIRequest(group, channel, text)
+  aiResponder(req)
+    .then((r) => ({
+      text: r.text,
+      embed: r.plan ? ({ type: 'plan', title: `Kế hoạch: ${req.topic}`, items: r.plan } as MessageEmbed) : null,
+    }))
+    .catch((e: unknown) => {
+      const why = describeGroupAiError(e)
+      if (req.mode === 'ask') return { text: why, embed: null }
+      // Tóm tắt / kế hoạch vẫn có bản đơn giản dùng được
+      const local = buildAIReply(group, channel, text)
+      return { text: `${why} Tạm trả lời bằng mẫu có sẵn:\n${local.text}`, embed: local.embed }
+    })
+    .then((reply) => {
+      setAITyping(channelId, false)
+      if (stillHere()) post(reply)
+    })
 }
 
 /* ---------------- Danh bạ ---------------- */
@@ -3277,9 +3355,11 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
 }
 
 /** Chỉ dùng cho kiểm thử: nạp lại dữ liệu mẫu và chỉnh độ trễ của AI. */
-export function __resetGroups(options: { aiDelay?: number } = {}): void {
+export function __resetGroups(options: { aiDelay?: number; aiResponder?: GroupAiResponder | null } = {}): void {
   loadedFor = null
   if (options.aiDelay !== undefined) aiDelay = options.aiDelay
+  // Test mặc định dùng câu trả lời mẫu (không gọi mạng); muốn thử luồng AI thì truyền responder giả
+  aiResponder = options.aiResponder ?? null
   try {
     localStorage.removeItem(storageKey(meId.value))
   } catch {
