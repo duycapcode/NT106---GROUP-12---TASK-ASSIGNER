@@ -196,3 +196,32 @@ describe('Tag @AI TaskFlow', () => {
     expect(g.splitMentions('g-launch', '@AI TaskFlow ơi').filter((p) => p.mention).map((p) => p.text)).toEqual(['@AI TaskFlow'])
   })
 })
+
+describe('Bot AI TaskFlow lưu câu trả lời vào kênh', () => {
+  beforeEach(() => vi.useRealTimers())
+
+  it('máy chủ đã lưu thì dùng đúng tin đã lưu (cả nhóm thấy), không gắn nhãn chỉ bạn thấy', async () => {
+    const saved = {
+      messageId: 987, projectId: 1, channelId: 2, authorId: 'bot-guid', authorUsername: 'AI TaskFlow',
+      content: '↪ Về tin của Bạn: “Ai làm slide?”\n- Lan Anh làm slide.', sendAt: '2026-12-17T08:00:00Z', clientRequestId: null,
+    }
+    setup(fakeResponder(async () => ({ text: '- Lan Anh làm slide.', plan: null, saved })))
+    const asked = g.sendMessage('g-launch', 'c-general', 'Ai làm slide?')
+    if (!asked.ok) throw new Error(asked.error)
+    g.askAIAboutMessage(asked.value.id)
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    const reply = lastIn('c-general')
+    expect(reply.id).toBe('987')
+    expect(reply.text).toBe(saved.content)
+    expect(reply.onlyMe).toBe(false)
+    expect(reply.at).toBe(saved.sendAt)
+  })
+
+  it('chưa lưu được (nhóm cục bộ / chưa cấu hình bot) thì vẫn là tin tạm', async () => {
+    setup(fakeResponder(async () => ({ text: 'Ok', plan: null, saved: null })))
+    g.sendMessage('g-launch', 'c-general', '@AI TaskFlow chào')
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    expect(lastIn('c-general').id).not.toMatch(/^\d+$/)
+    expect(calls[0].projectId).toBeUndefined()
+  })
+})
