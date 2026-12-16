@@ -1,0 +1,142 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AI_BOT_ID } from '@/features/workspace/groups/data'
+import {
+  describeGroupAiError,
+  detectMode,
+  tasksContext,
+  type GroupAiRequest,
+  type GroupAiResponder,
+} from '@/features/workspace/groups/groupAiService'
+import { __resetGroups, useGroups } from '@/features/workspace/groups/useGroups'
+import type { Task } from '@/features/workspace/types'
+
+let g: ReturnType<typeof useGroups>
+let calls: GroupAiRequest[]
+
+/** Responder giả: ghi lại yêu cầu, trả lời theo hàm truyền vào. */
+function fakeResponder(answer: (req: GroupAiRequest) => ReturnType<GroupAiResponder>): GroupAiResponder {
+  return (req) => {
+    calls.push(req)
+    return answer(req)
+  }
+}
+
+function setup(responder: GroupAiResponder) {
+  calls = []
+  __resetGroups({ aiDelay: 900, aiResponder: responder })
+  g = useGroups()
+}
+
+const lastIn = (channelId: string) => g.channelMessages(channelId).at(-1)!
+
+afterEach(() => {
+  __resetGroups({ aiDelay: 900 })
+})
+
+describe('Nhận biết yêu cầu', () => {
+  it('kế hoạch ưu tiên hơn tóm tắt; còn lại là hỏi tự do', () => {
+    expect(detectMode('lap ke hoach cho buoi demo')).toBe('plan')
+    expect(detectMode('chia viec giup minh')).toBe('plan')
+    expect(detectMode('tom tat kenh hom nay')).toBe('summary')
+    expect(detectMode('tom tat roi lap ke hoach')).toBe('plan')
+    expect(detectMode('ai dang lam slide?')).toBe('ask')
+  })
+})
+
+describe('Dữ liệu công việc gửi cho AI', () => {
+  const task = (over: Partial<Task>): Task =>
+    ({ key: 1, title: 'Việc', status: 'todo', due: '2026-12-16', assigneeId: null, ...over }) as Task
+
+  it('bỏ việc đã xong, xếp theo hạn, ghi tình trạng hạn bằng chữ và người phụ trách', () => {
+    const text = tasksContext(
+      [
+        task({ key: 3, title: 'Làm slide', due: '2026-12-18', assigneeId: 'thu-ha', status: 'doing' }),
+        task({ key: 1, title: 'Viết báo cáo', due: '2026-12-14' }),
+        task({ key: 2, title: 'Đã xong', status: 'done' }),
+        task({ key: 4, title: 'Họp nhóm', due: '2026-12-16' }),
+      ],
+      (id) => (id === 'thu-ha' ? 'Thu Hà' : id),
+      '2026-12-16',
+    )
+    const lines = text.split('\n')
+    expect(lines).toHaveLength(3)
+    expect(lines[0]).toMatch(/^- TF-1 \| Viết báo cáo \| .+ \| ĐÃ TRỄ 2 ngày .+ \| chưa giao$/)
+    expect(lines[1]).toContain('HẠN HÔM NAY')
+    expect(lines[2]).toMatch(/TF-3 \| Làm slide .+ còn 2 ngày .+ \| Thu Hà$/)
+  })
+})
+
+describe('Thông báo lỗi', () => {
+  it('đổi lỗi kỹ thuật thành câu dễ hiểu', () => {
+    expect(describeGroupAiError(new Error('User chưa đăng nhập'))).toMatch(/đăng nhập tài khoản thật/)
+    expect(describeGroupAiError(new Error('API Error: 503 Service Unavailable'))).toMatch(/Ollama/)
+    expect(describeGroupAiError(new Error('API Error: 409 Conflict'))).toMatch(/chờ chút/)
+    expect(describeGroupAiError(new TypeError('Failed to fetch'))).toMatch(/backend/)
+  })
+})
+
+describe('Trợ lý AI gọi AI thật', () => {
+  beforeEach(() => vi.useRealTimers())
+
+  it('lập kế hoạch: gửi chủ đề và tin gần đây, hiện kế hoạch AI, tạo được công việc', async () => {
+    setup(
+      fakeResponder(async () => ({
+        text: 'Mình đã lập kế hoạch 3 bước cho “buổi demo”.',
+        plan: [
+          { title: 'Chuẩn bị kịch bản', due: '2026-12-17', priority: 'high' },
+          { title: 'Tập dượt', due: '2026-12-18', priority: 'medium' },
+          { title: 'Chụp ảnh dự phòng', due: '2026-12-18', priority: 'low' },
+        ],
+      })),
+    )
+    g.sendMessage('g-launch', 'c-general', 'Mai demo lúc 9h nhé')
+    g.sendMessage('g-launch', 'c-general', '@Trợ lý AI lập kế hoạch cho buổi demo')
+    expect(g.typing.value['c-general']).toContain(AI_BOT_ID)
+
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    expect(g.typing.value['c-general']).not.toContain(AI_BOT_ID)
+
+    const req = calls[0]
+    expect(req.mode).toBe('plan')
+    expect(req.topic).toBe('buổi demo')
+    expect(req.channelName).toBe('chung')
+    expect(req.messages.at(-1)!.text).toBe('Mai demo lúc 9h nhé') // câu gọi bot không gửi kèm
+    expect(req.messages.some((m) => m.text.includes('@Trợ lý AI'))).toBe(false)
+
+    const reply = lastIn('c-general')
+    expect(reply.embed?.type).toBe('plan')
+    if (reply.embed?.type !== 'plan') return
+    expect(reply.embed.title).toBe('Kế hoạch: buổi demo')
+    expect(reply.embed.items.map((i) => i.title)).toEqual(['Chuẩn bị kịch bản', 'Tập dượt', 'Chụp ảnh dự phòng'])
+    expect(g.createPlanTasks(reply.id)).toEqual({ ok: true, value: 3 })
+  })
+
+  it('hỏi tự do: gửi kèm công việc của nhóm, trả lời bằng chữ của AI', async () => {
+    setup(fakeResponder(async () => ({ text: 'Thu Hà đang làm slide.', plan: null })))
+    g.sendMessage('g-launch', 'c-general', '@Trợ lý AI ai đang làm slide?')
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    expect(calls[0].mode).toBe('ask')
+    expect(calls[0].question).toBe('ai đang làm slide?')
+    expect(calls[0].tasks).toMatch(/TF-\d+/)
+    expect(lastIn('c-general').text).toBe('Thu Hà đang làm slide.')
+    expect(lastIn('c-general').embed ?? null).toBeNull()
+  })
+
+  it('AI lỗi khi lập kế hoạch: báo lý do và vẫn đưa kế hoạch mẫu', async () => {
+    setup(fakeResponder(async () => Promise.reject(new Error('API Error: 503 Service Unavailable'))))
+    g.sendMessage('g-launch', 'c-general', '@Trợ lý AI lập kế hoạch cho buổi demo')
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    const reply = lastIn('c-general')
+    expect(reply.text).toMatch(/Ollama/)
+    expect(reply.text).toMatch(/mẫu có sẵn/)
+    expect(reply.embed?.type).toBe('plan')
+    expect(g.typing.value['c-general']).not.toContain(AI_BOT_ID)
+  })
+
+  it('AI lỗi khi hỏi tự do: chỉ báo lý do', async () => {
+    setup(fakeResponder(async () => Promise.reject(new Error('User chưa đăng nhập'))))
+    g.sendMessage('g-launch', 'c-general', '@Trợ lý AI ai đang làm slide?')
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    expect(lastIn('c-general').text).toMatch(/^Cần đăng nhập tài khoản thật/)
+  })
+})

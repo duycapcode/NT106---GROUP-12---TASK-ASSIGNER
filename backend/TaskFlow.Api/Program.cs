@@ -102,6 +102,7 @@ builder.Services.AddHttpClient<TaskFlow.Api.Services.AiClient>((sp, http) =>
     http.Timeout = TimeSpan.FromSeconds(ai.TimeoutSeconds);
 });
 builder.Services.AddScoped<TaskFlow.Api.Services.TaskAnalyzer>();
+builder.Services.AddScoped<TaskFlow.Api.Services.GroupAssistant>();
 
 // Quét buổi sáng: nhắc việc trễ hạn / sắp hạn / quá tải (mục "DailyScan" của cấu hình)
 builder.Services.Configure<TaskFlow.Api.Services.DailyScanOptions>(builder.Configuration.GetSection("DailyScan"));
