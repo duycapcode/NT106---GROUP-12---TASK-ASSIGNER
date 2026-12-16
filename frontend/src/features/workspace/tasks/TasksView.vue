@@ -25,13 +25,16 @@ const groups = useGroups()
 const actions = useTaskActions()
 const toast = useToast()
 
-// Nhóm tạo trước khi có mục Công việc (vd. từ Lịch) cũng cần một dự án tương ứng
-for (const g of groups.groups.value) ensureProject(g)
+const { remoteTasks, tasksLoading, taskNotice } = store
+if (!remoteTasks.value) {
+  for (const g of groups.groups.value) ensureProject(g)
+}
+const canCreate = computed(() => !tasksLoading.value && store.projects.length > 0)
 
 const subtitle = computed(() =>
   view.prefs.view === 'board'
     ? 'Kéo thẻ sang cột khác để đổi trạng thái. Gom theo nhóm để xem việc của từng đội.'
-    : 'Chọn nhiều việc để đổi trạng thái, giao việc hoặc đặt hạn chót cùng lúc.',
+    : remoteTasks.value ? 'Mở công việc hoặc chọn trạng thái trong từng dòng để cập nhật.' : 'Chọn nhiều việc để đổi trạng thái, giao việc hoặc đặt hạn chót cùng lúc.',
 )
 
 /* ---------------- Đồng bộ với URL: ?task=TF-128 · ?view=list · ?scope=launch ---------------- */
@@ -51,8 +54,9 @@ const activeTask = computed(() => {
 })
 
 watch(
-  () => route.query.task,
-  (code) => {
+  [() => route.query.task, tasksLoading, taskNotice],
+  ([code, loading, notice]) => {
+    if (loading || notice) return
     if (typeof code === 'string' && !store.taskByCode(code)) {
       toast.show(`Không tìm thấy công việc ${code}.`, 'error')
       setQuery({ task: undefined })
@@ -77,8 +81,9 @@ watch(
 )
 
 watch(
-  () => route.query.scope,
-  (s) => {
+  [() => route.query.scope, tasksLoading],
+  ([s, loading]) => {
+    if (loading) return
     const id = typeof s === 'string' && store.projects.some((p) => p.id === s) ? s : null
     if (view.filters.projectId !== id) view.filters.projectId = id
   },
@@ -121,6 +126,7 @@ const creating = ref(false)
 const createDefaults = ref<CreateDefaults | undefined>(undefined)
 
 function openCreate(defaults?: CreateDefaults): void {
+  if (!canCreate.value) return
   createDefaults.value = defaults ?? { projectId: view.filters.projectId ?? undefined }
   creating.value = true
 }
@@ -189,21 +195,25 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
         <h1 class="ws-title">Công việc</h1>
         <p class="ws-subtitle">{{ subtitle }}</p>
       </div>
-      <button type="button" class="tk-btn tk-btn--primary tasks__create" title="Tạo công việc (phím N)" data-test="create-task" @click="openCreate()">
+      <button type="button" :disabled="!canCreate" class="tk-btn tk-btn--primary tasks__create" title="Tạo công việc (phím N)" data-test="create-task" @click="openCreate()">
         <AppIcon name="plus" :size="19" :stroke-width="2.4" />
         Tạo công việc
       </button>
     </header>
 
-    <TaskToolbar>
+    <p v-if="tasksLoading" role="status">Đang tải công việc…</p>
+    <p v-else-if="taskNotice" role="alert">{{ taskNotice }}</p>
+    <p v-else-if="!store.projects.length" role="status">Hãy tạo hoặc tham gia một nhóm để bắt đầu giao việc.</p>
+
+    <TaskToolbar v-if="canCreate">
       <template v-if="view.prefs.view === 'list' && selected.length" #bulk>
         <BulkBar v-model:selected="selected" @remove="removing = $event" />
       </template>
     </TaskToolbar>
 
-    <TaskBoard v-if="view.prefs.view === 'board'" :active-id="activeTask?.id ?? null" @open="openTask" @create="openCreate" />
+    <TaskBoard v-if="canCreate && view.prefs.view === 'board'" :active-id="activeTask?.id ?? null" @open="openTask" @create="openCreate" />
     <TaskList
-      v-else
+      v-else-if="canCreate"
       v-model:selected="selected"
       :active-id="activeTask?.id ?? null"
       @open="openTask"

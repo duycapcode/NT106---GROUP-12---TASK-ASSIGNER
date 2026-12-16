@@ -38,7 +38,7 @@ function onKeydown(event: KeyboardEvent): void {
     @keydown="onKeydown"
   >
     <div class="card__top">
-      <PriorityBadge :priority="task.priority" />
+      <PriorityBadge v-if="task.version == null" :priority="task.priority" />
       <span v-if="task.labels[0]" class="tk-label card__label">{{ task.labels[0] }}</span>
       <span v-if="task.labels.length > 1" class="card__more">+{{ task.labels.length - 1 }}</span>
       <span class="tk-key card__key">{{ taskCode(task) }}</span>

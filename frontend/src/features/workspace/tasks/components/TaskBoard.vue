@@ -190,8 +190,8 @@ function onDragKey(event: KeyboardEvent): void {
 }
 
 /** Alt + ←/→: chuyển cột rồi giữ focus trên thẻ (thẻ được dựng lại ở cột mới). */
-function shiftCard(task: Task, dir: -1 | 1): void {
-  actions.shift(task, dir)
+async function shiftCard(task: Task, dir: -1 | 1): Promise<void> {
+  await actions.shift(task, dir)
   nextTick(() => root.value?.querySelector<HTMLElement>(`[data-card-id="${task.id}"]`)?.focus())
 }
 
@@ -211,6 +211,11 @@ const draft = ref('')
 const addInput = ref<HTMLInputElement[] | HTMLInputElement | null>(null)
 
 async function startAdd(lane: Lane, status: TaskStatus): Promise<void> {
+  if (store.creatingTask.value) return
+  if (store.remoteTasks.value && (lane.kind === 'assignee' || (lane.kind !== 'project' && !view.filters.projectId))) {
+    emit('create', view.laneDefaults(lane, status))
+    return
+  }
   adding.value = { lane: lane.key, status }
   draft.value = ''
   await nextTick()
@@ -218,14 +223,15 @@ async function startAdd(lane: Lane, status: TaskStatus): Promise<void> {
   el?.focus()
 }
 
-function submitAdd(lane: Lane, status: TaskStatus): void {
+async function submitAdd(lane: Lane, status: TaskStatus): Promise<void> {
+  if (store.creatingTask.value) return
   const title = draft.value.trim()
   if (!title) {
     adding.value = null
     return
   }
   const d = view.laneDefaults(lane, status)
-  const r = store.createTask({ title, ...d, status, due: dayFromToday(3) })
+  const r = await store.submitTask({ title, ...d, status, due: dayFromToday(3) })
   if (!r.ok) {
     toast.show(r.error, 'error')
     return
@@ -361,6 +367,7 @@ const showPlaceholder = (lane: Lane, status: TaskStatus, index: number) =>
                 <input
                   ref="addInput"
                   v-model="draft"
+                  :readonly="store.creatingTask.value"
                   class="ws-input quick__input"
                   maxlength="200"
                   placeholder="Tên công việc, Enter để thêm"

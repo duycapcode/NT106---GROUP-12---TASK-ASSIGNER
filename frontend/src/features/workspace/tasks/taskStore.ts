@@ -1,15 +1,14 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { ApiError } from '@/features/auth/services/api'
+import { getProjectTasks, patchTaskStatus, postProjectTask, type ServerTask } from '@/services/TaskService'
 import { loadJSON, saveJSON } from '../composables/storage'
 import type { ActionResult } from '../groups/useGroups'
 import type { Project, Subtask, Task, TaskActivityKind, TaskComment, TaskPriority, TaskStatus } from '../types'
 import { todayISO } from '../utils/format'
 import { BASE_PROJECTS, createTaskSeed, SEED_NEXT_KEY } from './seed'
 
-/* =============================================================
- * Kho Công việc (singleton theo module, lưu localStorage theo từng người dùng).
- * Khi có backend: thay phần thân các hàm bằng lời gọi API, giữ nguyên chữ ký.
- * ============================================================= */
+// Tài khoản thật dùng API. Chỉ Khách và dữ liệu kiểm thử dùng kho cục bộ.
 
 interface TasksState {
   tasks: Task[]
@@ -25,6 +24,13 @@ export const tasks = ref<Task[]>([])
 export const projects = reactive<Project[]>([])
 let nextKey = SEED_NEXT_KEY
 let loadedFor: string | null = null
+export const remoteTasks = ref(false)
+const tasksLoading = ref(false)
+const taskNotice = ref('')
+const creatingTask = ref(false)
+const pendingStatus = new Set<string>()
+let session = new AbortController()
+let loadNumber = 0
 
 export const meId = computed(() => useAuth().user.value?.id ?? 'guest')
 const storageKey = (id: string) => `taskflow:tasks:${id}`
@@ -33,9 +39,21 @@ const LEGACY_KEY = 'taskflow:tasks'
 const uid = (prefix: string) => `${prefix}-${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-3)}`
 const now = () => new Date().toISOString()
 
-function load(id: string): void {
+function load(id: string, demo = false): void {
   if (loadedFor === id) return
   loadedFor = id
+  session.abort()
+  session = new AbortController()
+  pendingStatus.clear()
+  creatingTask.value = false
+  taskNotice.value = ''
+  remoteTasks.value = !demo && id !== 'guest' && !useAuth().isGuest.value
+  tasksLoading.value = remoteTasks.value
+  if (remoteTasks.value) {
+    tasks.value = []
+    projects.splice(0)
+    return
+  }
   const stored = loadJSON<TasksState | null>(storageKey(id), null)
   const valid = stored && Array.isArray(stored.tasks) && Array.isArray(stored.projects)
   const state: TasksState = valid ? stored : { tasks: createTaskSeed(id), projects: BASE_PROJECTS.map((p) => ({ ...p })), nextKey: SEED_NEXT_KEY }
@@ -54,10 +72,10 @@ function load(id: string): void {
 }
 
 function commit(): void {
-  if (loadedFor) saveJSON(storageKey(loadedFor), { tasks: tasks.value, projects: [...projects], nextKey })
+  if (!remoteTasks.value && loadedFor) saveJSON(storageKey(loadedFor), { tasks: tasks.value, projects: [...projects], nextKey })
 }
 
-watch(meId, load, { immediate: true })
+watch(meId, id => load(id), { immediate: true, flush: 'sync' })
 
 /** Dùng trong unit test: nạp lại dữ liệu mẫu. */
 export function __resetTasks(): void {
@@ -67,7 +85,7 @@ export function __resetTasks(): void {
     /* bỏ qua */
   }
   loadedFor = null
-  load(meId.value)
+  load(meId.value, true)
 }
 
 /* ---------------- Tiện ích ---------------- */
@@ -92,6 +110,41 @@ function codeFor(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean)
   const letters = words.length > 1 ? words[0][0] + words[words.length - 1][0] : (words[0] ?? '?').slice(0, 2)
   return letters.toLocaleUpperCase('vi')
+}
+
+/** Nhóm thật được nạp bất đồng bộ. Không lấy dữ liệu mẫu khi API lỗi. */
+export async function syncTaskProjects(
+  groups: { id: string; name: string; color: string }[], notice: string,
+): Promise<void> {
+  if (!remoteTasks.value) return
+  const request = ++loadNumber
+  const { signal } = session
+  taskNotice.value = notice
+  tasksLoading.value = !notice
+  if (notice) return
+
+  const list = groups.map(({ id, name, color }) => ({ id, groupId: id, name, color, code: codeFor(name) }))
+  projects.splice(0, projects.length, ...list)
+  const ids = new Set(list.map(p => p.id))
+  tasks.value = tasks.value.filter(t => ids.has(t.projectId))
+  const results = await Promise.allSettled(list.map(p => getProjectTasks(p.id, signal)))
+  if (signal.aborted || request !== loadNumber) return
+
+  const current = new Map(tasks.value.map(t => [t.id, t]))
+  const failed: string[] = []
+  results.forEach((result, i) => {
+    if (result.status === 'rejected') {
+      failed.push(list[i].name)
+      return
+    }
+    for (const row of result.value) {
+      // Một POST hoặc PATCH có thể vừa hoàn tất trong lúc chờ danh sách.
+      if ((current.get(row.id)?.version ?? 0) <= row.version) current.set(row.id, row)
+    }
+  })
+  tasks.value = [...current.values()]
+  if (failed.length) taskNotice.value = `Không tải được công việc của ${failed.join(', ')}. Nhấn F5 để thử lại.`
+  tasksLoading.value = false
 }
 
 function maxOrder(status: TaskStatus): number {
@@ -119,7 +172,83 @@ export interface CreateTaskInput {
   reviewerId?: string | null
 }
 
+function taskError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return 'Phiên đã hết hạn. Hãy đăng nhập lại.'
+    if (error.status === 403) return 'Bạn không có quyền thực hiện thao tác này.'
+    if (error.status === 404) return 'Không tìm thấy nhóm hoặc công việc. Hãy nhấn F5.'
+    if (error.status === 400) return 'Kiểm tra lại tên việc, người nhận và hạn chót.'
+  }
+  return 'Chưa xác nhận được kết quả. Nhấn F5 để kiểm tra trước khi gửi lại.'
+}
+
+function acceptTask(row: ServerTask, signal: AbortSignal): ActionResult<Task> {
+  if (signal.aborted || !projects.some(p => p.id === row.projectId)) return fail('Phiên hoặc nhóm đã thay đổi.')
+  const i = tasks.value.findIndex(t => t.id === row.id)
+  if (i < 0) tasks.value.push(row)
+  else if ((tasks.value[i].version ?? 0) <= row.version) tasks.value[i] = row
+  return ok(row)
+}
+
+export async function submitTask(input: CreateTaskInput): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) return createTask(input)
+  if (creatingTask.value) return fail('Đang tạo công việc.')
+  if (tasksLoading.value) return fail('Đang tải công việc.')
+  if (!projects.some(p => p.id === input.projectId)) return fail('Hãy chọn nhóm.')
+  const title = input.title.trim()
+  if (!title || title.length > 200) return fail('Tên công việc cần từ 1 đến 200 ký tự.')
+  if (input.time && !input.due) return fail('Chọn ngày hạn trước khi đặt giờ.')
+  const due = input.due ? new Date(`${input.due}T${input.time || '23:59'}`) : null
+  if (due && Number.isNaN(due.getTime())) return fail('Hạn chót không hợp lệ.')
+
+  const { signal } = session
+  creatingTask.value = true
+  try {
+    const row = await postProjectTask(input.projectId, {
+      title,
+      description: input.description?.trim() ?? '',
+      status: input.status ?? 'todo',
+      assigneeId: input.assigneeId ?? null,
+      dueDate: due?.toISOString() ?? null,
+    }, signal)
+    return acceptTask(row, signal)
+  } catch (error) {
+    return fail(taskError(error))
+  } finally {
+    if (!signal.aborted) creatingTask.value = false
+  }
+}
+
+export async function saveTaskStatus(task: Task, status: TaskStatus): Promise<ActionResult<Task>> {
+  const { projectId, id, version } = task
+  if (!remoteTasks.value || version == null) return fail('Thiếu phiên bản công việc. Nhấn F5.')
+  if (pendingStatus.has(id)) return fail('Đang lưu trạng thái.')
+  const { signal } = session
+  pendingStatus.add(id)
+  try {
+    const row = await patchTaskStatus(projectId, id, status, version, signal)
+    return acceptTask(row, signal)
+  } catch (error) {
+    if (!signal.aborted && error instanceof ApiError && error.status === 409) {
+      try {
+        const rows = await getProjectTasks(projectId, signal)
+        const latest = rows.find(t => t.id === id)
+        if (latest && acceptTask(latest, signal).ok) {
+          return fail('Việc đã thay đổi. Đã tải bản mới, hãy kiểm tra trước khi đổi lại.')
+        }
+      } catch {
+        // Không gửi lại PATCH khi chưa biết phiên bản mới.
+      }
+      return fail('Việc đã thay đổi. Nhấn F5 để xem bản mới.')
+    }
+    return fail(taskError(error))
+  } finally {
+    if (!signal.aborted) pendingStatus.delete(id)
+  }
+}
+
 export function createTask(input: CreateTaskInput): ActionResult<Task> {
+  if (remoteTasks.value) return fail('Dùng biểu mẫu tạo việc của nhóm.')
   const title = input.title.trim()
   if (!title) return fail('Nhập tên công việc.')
   if (title.length > 200) return fail('Tên công việc tối đa 200 ký tự.')
@@ -156,6 +285,7 @@ export type TaskPatch = Partial<
 >
 
 export function updateTask(id: string, patch: TaskPatch): ActionResult<Task> {
+  if (remoteTasks.value) return fail('Thao tác này chưa hỗ trợ trên máy chủ.')
   const t = find(id)
   if (!t) return fail('Không tìm thấy công việc.')
   if (patch.title !== undefined) {
@@ -207,6 +337,7 @@ export interface MoveTarget {
 
 /** Đổi trạng thái (và làn) của thẻ — dùng cho kéo thả, menu trạng thái và thao tác hàng loạt. */
 export function moveTask(id: string, to: MoveTarget): ActionResult<Task> {
+  if (remoteTasks.value) return fail('Thao tác này chưa hỗ trợ trên máy chủ.')
   const t = find(id)
   if (!t) return fail('Không tìm thấy công việc.')
   if (to.projectId !== undefined && to.projectId !== t.projectId) {
@@ -243,6 +374,7 @@ export function setStatus(id: string, status: TaskStatus): ActionResult<Task> {
 
 /** Người duyệt chấp nhận: Chờ duyệt → Hoàn tất. */
 export function approveTask(id: string): ActionResult<Task> {
+  if (remoteTasks.value) return fail('Thao tác này chưa hỗ trợ trên máy chủ.')
   const t = find(id)
   if (!t) return fail('Không tìm thấy công việc.')
   if (t.status !== 'review') return fail('Chỉ duyệt được việc đang chờ duyệt.')
@@ -255,6 +387,7 @@ export function approveTask(id: string): ActionResult<Task> {
 
 /** Người duyệt trả lại: Chờ duyệt → Đang làm. */
 export function requestChanges(id: string): ActionResult<Task> {
+  if (remoteTasks.value) return fail('Thao tác này chưa hỗ trợ trên máy chủ.')
   const t = find(id)
   if (!t) return fail('Không tìm thấy công việc.')
   if (t.status !== 'review') return fail('Chỉ yêu cầu sửa với việc đang chờ duyệt.')
@@ -272,6 +405,7 @@ export function toggleDone(id: string): void {
 }
 
 export function deleteTasks(ids: string[]): number {
+  if (remoteTasks.value) return 0
   const set = new Set(ids)
   const before = tasks.value.length
   tasks.value = tasks.value.filter((t) => !set.has(t.id))
@@ -280,6 +414,7 @@ export function deleteTasks(ids: string[]): number {
 }
 
 export function duplicateTask(id: string): ActionResult<Task> {
+  if (remoteTasks.value) return fail('Thao tác này chưa hỗ trợ trên máy chủ.')
   const t = find(id)
   if (!t) return fail('Không tìm thấy công việc.')
   const r = createTask({
@@ -308,6 +443,7 @@ export function snapshot(ids: string[]): Task[] {
 }
 
 export function restore(saved: Task[]): void {
+  if (remoteTasks.value) return
   for (const copy of saved) {
     const i = tasks.value.findIndex((t) => t.id === copy.id)
     if (i >= 0) tasks.value.splice(i, 1, clone(copy))
@@ -319,6 +455,7 @@ export function restore(saved: Task[]): void {
 /* ---------------- Việc con ---------------- */
 
 export function addSubtask(id: string, title: string): ActionResult<Subtask> {
+  if (remoteTasks.value) return fail('Thao tác này chưa hỗ trợ trên máy chủ.')
   const t = find(id)
   if (!t) return fail('Không tìm thấy công việc.')
   const name = title.trim()
@@ -332,6 +469,7 @@ export function addSubtask(id: string, title: string): ActionResult<Subtask> {
 }
 
 export function toggleSubtask(id: string, subId: string): void {
+  if (remoteTasks.value) return
   const t = find(id)
   const s = t?.subtasks.find((x) => x.id === subId)
   if (!t || !s) return
@@ -341,6 +479,7 @@ export function toggleSubtask(id: string, subId: string): void {
 }
 
 export function renameSubtask(id: string, subId: string, title: string): ActionResult<Subtask> {
+  if (remoteTasks.value) return fail('Thao tác này chưa hỗ trợ trên máy chủ.')
   const s = find(id)?.subtasks.find((x) => x.id === subId)
   if (!s) return fail('Không tìm thấy việc con.')
   const name = title.trim()
@@ -351,6 +490,7 @@ export function renameSubtask(id: string, subId: string, title: string): ActionR
 }
 
 export function removeSubtask(id: string, subId: string): void {
+  if (remoteTasks.value) return
   const t = find(id)
   if (!t) return
   t.subtasks = t.subtasks.filter((x) => x.id !== subId)
@@ -360,6 +500,7 @@ export function removeSubtask(id: string, subId: string): void {
 /* ---------------- Bình luận ---------------- */
 
 export function addComment(id: string, text: string): ActionResult<TaskComment> {
+  if (remoteTasks.value) return fail('Thao tác này chưa hỗ trợ trên máy chủ.')
   const t = find(id)
   if (!t) return fail('Không tìm thấy công việc.')
   const body = text.trim()
@@ -434,6 +575,11 @@ export function useTasks() {
   return {
     tasks,
     projects,
+    remoteTasks,
+    tasksLoading,
+    taskNotice,
+    creatingTask,
+    submitTask,
     meId,
     projectOf,
     taskById,

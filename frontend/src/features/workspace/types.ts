@@ -51,6 +51,8 @@ export interface TaskActivity {
 }
 
 export interface Task {
+  /** Phiên bản do API cấp cho công việc nhóm. */
+  version?: number
   id: string
   /** Số thứ tự hiển thị dạng TF-<key> */
   key: number

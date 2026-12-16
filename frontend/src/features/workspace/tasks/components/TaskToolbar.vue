@@ -10,7 +10,7 @@ import TaskAvatar from './TaskAvatar.vue'
 import TaskMenu from './TaskMenu.vue'
 
 const view = useTaskView()
-const { projects } = useTasks()
+const { projects, remoteTasks } = useTasks()
 const search = ref<HTMLInputElement | null>(null)
 
 const VIEWS: { id: ViewMode; label: string; icon: 'kanban' | 'list' }[] = [
@@ -116,6 +116,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
         <template #default="{ close }">
           <button
             v-for="(label, key) in GROUP_BY_LABELS"
+            v-show="!remoteTasks || key !== 'priority'"
             :key="key"
             type="button"
             class="tk-menu__item"
@@ -129,7 +130,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
         </template>
       </TaskMenu>
 
-      <TaskMenu label="Lọc theo ưu tiên">
+      <TaskMenu v-if="!remoteTasks" label="Lọc theo ưu tiên">
         <template #trigger="{ toggle, open }">
           <button type="button" class="drop" :class="{ 'is-set': view.filters.priority }" :aria-expanded="open" data-test="filter-priority" @click="toggle">
             <AppIcon name="bar-chart" :size="17" />

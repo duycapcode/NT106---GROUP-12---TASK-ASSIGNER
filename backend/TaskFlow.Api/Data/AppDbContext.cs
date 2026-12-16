@@ -11,6 +11,7 @@ public class AppDbContext : DbContext
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<ProjectMember> ProjectMembers => Set<ProjectMember>();
     public DbSet<TaskItem> Tasks => Set<TaskItem>();
+    public DbSet<TaskHistoryEntry> TaskHistory => Set<TaskHistoryEntry>();
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<ProjectMessage> ProjectMessages => Set<ProjectMessage>();
     public DbSet<TaskMessage> TaskMessages => Set<TaskMessage>();
@@ -99,10 +100,14 @@ public class AppDbContext : DbContext
 
         b.Entity<TaskItem>(e =>
         {
-            e.ToTable("Tasks", "public");
+            e.ToTable("Tasks", "public", t =>
+                t.HasCheckConstraint("Tasks_Version_check", "\"Version\" > 0"));
             e.HasKey(x => x.TaskId);
-            e.Property(x => x.TaskId).HasColumnName("Task_Id").ValueGeneratedOnAdd();
-            e.Property(x => x.ProjectId).HasColumnName("Project_Id");
+            e.Property(x => x.TaskId).HasColumnName("Task_Id").UseIdentityByDefaultColumn();
+            e.Property(x => x.ProjectId).HasColumnName("Project_Id").ValueGeneratedNever();
+            e.Property(x => x.Version).HasDefaultValue(1).IsConcurrencyToken();
+            e.HasIndex(x => new { x.ProjectId, x.TaskId })
+                .HasDatabaseName("Tasks_Project_Id_Task_Id_idx");
             e.Property(x => x.Title).HasColumnName("Title");
             e.Property(x => x.Description).HasColumnName("Description");
             e.Property(x => x.Status).HasColumnName("Status");
@@ -113,9 +118,31 @@ public class AppDbContext : DbContext
             e.Property(x => x.CreatedAt).HasColumnName("CreatedAt");
             e.Property(x => x.FinishedAt).HasColumnName("FinishedAt");
 
-            e.HasOne(x => x.Project).WithMany(p => p.Tasks).HasForeignKey(x => x.ProjectId);
+            e.HasOne(x => x.Project).WithMany(p => p.Tasks)
+                .HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.NoAction);
             e.HasOne(x => x.CreatedByUser).WithMany(u => u.CreatedTasks).HasForeignKey(x => x.CreatedByUserId);
             e.HasOne(x => x.AssignedToUser).WithMany(u => u.AssignedTasks).HasForeignKey(x => x.AssignedToUserId);
+        });
+    
+        b.Entity<TaskHistoryEntry>(e =>
+        {
+            e.ToTable("TaskHistory", "public", t =>
+                t.HasCheckConstraint("TaskHistory_Version_check", "\"Version\" > 0"));
+            e.HasKey(x => x.HistoryId);
+            e.Property(x => x.HistoryId).HasColumnName("History_Id").UseIdentityByDefaultColumn();
+            e.Property(x => x.TaskId).HasColumnName("Task_Id");
+            e.Property(x => x.ActorUserId).HasColumnName("ActorUser");
+            e.Property(x => x.Kind).HasMaxLength(32);
+            e.Property(x => x.OldStatus).HasColumnType("character varying");
+            e.Property(x => x.NewStatus).HasColumnType("character varying");
+            e.Property(x => x.CreatedAt).HasDefaultValueSql("now()");
+            e.HasAlternateKey(x => new { x.TaskId, x.Version })
+                .HasName("TaskHistory_Task_Version_key");
+
+            e.HasOne(x => x.Task).WithMany()
+                .HasForeignKey(x => x.TaskId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne<AppUser>().WithMany()
+                .HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.NoAction);
         });
 
         b.Entity<Notification>(e =>
@@ -124,6 +151,9 @@ public class AppDbContext : DbContext
             e.HasKey(x => x.NotiId);
             e.Property(x => x.NotiId).HasColumnName("Noti_Id").ValueGeneratedOnAdd();
             e.Property(x => x.UserReceiveId).HasColumnName("UserReceive");
+            e.Property(x => x.TaskId).HasColumnName("Task_Id");
+            e.HasOne(x => x.Task).WithMany()
+                .HasForeignKey(x => x.TaskId).OnDelete(DeleteBehavior.SetNull);
             e.Property(x => x.Title).HasColumnName("Title");
             e.Property(x => x.Content).HasColumnName("Content");
             e.Property(x => x.CreatedAt).HasColumnName("CreatedAt");

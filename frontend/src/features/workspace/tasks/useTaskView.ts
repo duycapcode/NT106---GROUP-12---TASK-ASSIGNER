@@ -5,7 +5,7 @@ import { AI_BOT_ID, PEOPLE } from '../groups/data'
 import { useGroups } from '../groups/useGroups'
 import type { Task, TaskPriority, TaskStatus } from '../types'
 import { normalize } from './taskFormat'
-import { meId, projects, tasks } from './taskStore'
+import { meId, projects, remoteTasks, tasks } from './taskStore'
 
 /* =============================================================
  * Trạng thái giao diện của mục Công việc: chế độ xem, bộ lọc, gom làn, sắp xếp.
@@ -47,6 +47,12 @@ const filters = reactive({
   /** Chỉ một trạng thái (mở từ Tổng quan / Thống kê) */
   status: null as TaskStatus | null,
 })
+
+watch(remoteTasks, remote => {
+  if (!remote) return
+  filters.priority = null
+  if (prefs.groupBy === 'priority') prefs.groupBy = 'project'
+}, { immediate: true })
 
 const sort = reactive({ key: 'order' as SortKey, dir: 1 as 1 | -1 })
 
