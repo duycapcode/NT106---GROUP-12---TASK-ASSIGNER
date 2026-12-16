@@ -43,9 +43,9 @@ const navGroups = computed(() => {
 const current = computed(() => NAV.find((n) => n.id === section.value)!)
 
 // Nhóm bị xoá/rời → quay về danh sách nhóm
-watch(group, (g) => {
-  if (!g && route.name === 'team-settings') router.replace({ name: 'team' })
-})
+watch([group, store.groupNotice], ([g, notice]) => {
+  if (!notice && !g && route.name === 'team-settings') router.replace({ name: 'team' })
+}, { immediate: true })
 </script>
 
 <template>

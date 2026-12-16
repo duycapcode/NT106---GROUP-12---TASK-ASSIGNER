@@ -121,12 +121,13 @@ export async function syncTaskProjects(
   const { signal } = session
   taskNotice.value = notice
   tasksLoading.value = !notice
-  if (notice) return
 
   const list = groups.map(({ id, name, color }) => ({ id, groupId: id, name, color, code: codeFor(name) }))
   projects.splice(0, projects.length, ...list)
   const ids = new Set(list.map(p => p.id))
   tasks.value = tasks.value.filter(t => ids.has(t.projectId))
+  // Luôn gỡ việc của nhóm đã rời, kể cả khi đang có thông báo lỗi tải nhóm.
+  if (notice) return
   const results = await Promise.allSettled(list.map(p => getProjectTasks(p.id, signal)))
   if (signal.aborted || request !== loadNumber) return
 

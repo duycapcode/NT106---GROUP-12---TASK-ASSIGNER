@@ -10,6 +10,19 @@ export async function getMyProfile() {
   }
 }
 
+export interface DirectoryUser {
+  userId: string
+  username: string
+}
+
+/** Danh bạ người dùng thật qua ASP.NET Core (không có email). */
+export function searchUsers(q = '', signal?: AbortSignal): Promise<DirectoryUser[]> {
+  const params = new URLSearchParams({ limit: '50' })
+  const keyword = q.trim()
+  if (keyword) params.set('q', keyword)
+  return apiFetch(`/users?${params}`, signal ? { signal } : {})
+}
+
 export async function updateMyName(name: string) {
   const supabase = getClient()
 

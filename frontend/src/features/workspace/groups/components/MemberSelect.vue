@@ -1,16 +1,66 @@
 <script setup lang="ts">
 import { normalizeText as normalize } from '@/shared/utils/text'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
+import { useAuth } from '@/features/auth/composables/useAuth'
+import { searchUsers } from '@/services/UserService'
 import { PEOPLE } from '../data'
+import { useGroups } from '../useGroups'
+import type { Person } from '../types'
 import PersonAvatar from './PersonAvatar.vue'
 
 const selected = defineModel<string[]>({ required: true })
 const props = withDefaults(defineProps<{ exclude?: string[]; label?: string }>(), { exclude: () => [], label: 'Thành viên' })
 
+const { isGuest } = useAuth()
+const store = useGroups()
 const query = ref('')
 
+/* ----- Danh bạ thật (đã đăng nhập): tải qua GET /api/users ----- */
+const directory = ref<Person[]>([])
+/** Ghi nhớ mọi người đã tải để chip đã chọn vẫn hiện đúng tên khi đổi từ khoá. */
+const known = ref<Record<string, Person>>({})
+const loading = ref(false)
+const loadError = ref('')
+
+watch(
+  [query, isGuest],
+  ([q, guest], _prev, onCleanup) => {
+    if (guest) return
+    const controller = new AbortController()
+    // Chờ người dùng gõ xong rồi mới gọi API.
+    const timer = setTimeout(async () => {
+      loading.value = true
+      loadError.value = ''
+      try {
+        const users = await searchUsers(q, controller.signal)
+        if (controller.signal.aborted) return
+        store.registerPeople(users)
+        const people = users.map<Person>((u) => ({
+          id: u.userId,
+          name: u.username,
+          username: u.username,
+          color: '#7060fa',
+          status: 'offline',
+        }))
+        for (const p of people) known.value[p.id] = p
+        directory.value = people
+      } catch {
+        if (!controller.signal.aborted) loadError.value = 'Không tải được danh bạ. Hãy thử lại.'
+      } finally {
+        if (!controller.signal.aborted) loading.value = false
+      }
+    }, q.trim() ? 250 : 0)
+    onCleanup(() => {
+      clearTimeout(timer)
+      controller.abort()
+    })
+  },
+  { immediate: true },
+)
+
 const options = computed(() => {
+  if (!isGuest.value) return directory.value.filter((p) => !props.exclude.includes(p.id))
   const q = normalize(query.value.trim())
   return PEOPLE.filter((p) => !p.bot && !props.exclude.includes(p.id)).filter(
     (p) => !q || normalize(p.name).includes(q) || p.username.includes(q),
@@ -21,7 +71,7 @@ function toggle(id: string): void {
   selected.value = selected.value.includes(id) ? selected.value.filter((x) => x !== id) : [...selected.value, id]
 }
 
-const person = (id: string) => PEOPLE.find((p) => p.id === id)!
+const person = (id: string): Person => known.value[id] ?? PEOPLE.find((p) => p.id === id) ?? store.person(id)
 </script>
 
 <template>
@@ -55,7 +105,9 @@ const person = (id: string) => PEOPLE.find((p) => p.id === id)!
           <span class="ms__check"><AppIcon name="check" :size="14" :stroke-width="3" /></span>
         </label>
       </li>
-      <li v-if="!options.length" class="ms__empty">Không tìm thấy người phù hợp.</li>
+      <li v-if="!isGuest && loading && !options.length" class="ms__empty">Đang tải danh bạ…</li>
+      <li v-else-if="!isGuest && loadError" class="ms__empty ms__empty--err">{{ loadError }}</li>
+      <li v-else-if="!options.length" class="ms__empty">Không tìm thấy người phù hợp.</li>
     </ul>
   </div>
 </template>
@@ -206,5 +258,9 @@ const person = (id: string) => PEOPLE.find((p) => p.id === id)!
   padding: 0.75rem;
   color: var(--ws-text-3);
   font-size: 0.875rem;
+}
+
+.ms__empty--err {
+  color: var(--ws-danger);
 }
 </style>

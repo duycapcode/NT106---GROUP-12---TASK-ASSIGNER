@@ -175,6 +175,7 @@ export interface Group {
   automod: AutomodSettings
   /** Sự kiện trong Lịch đã tạo ra nhóm này */
   eventId?: string | null
+  isPublic?: boolean
   muted?: boolean
 }
 
@@ -196,6 +197,7 @@ export interface CreateGroupInput {
   description?: string
   eventId?: string | null
   joinedVia?: JoinMethod
+  isPublic?: boolean
 }
 
 export interface CreateChannelInput {
