@@ -15,11 +15,14 @@ public class GroupAiMessageDto
 
 public class GroupAiRequest
 {
-    /// <summary>summary | plan | ask</summary>
+    /// <summary>summary | plan | ask | message</summary>
     [Required] public string Mode { get; set; } = "";
 
-    /// <summary>Tin nhắn người dùng vừa gửi (đã bỏ phần "@Trợ lý AI").</summary>
-    [Required, StringLength(1500)] public string Question { get; set; } = "";
+    /// <summary>Tin nhắn người dùng vừa gửi (đã bỏ phần "@Trợ lý AI"); với mode = message là câu hỏi thêm, có thể để trống.</summary>
+    [StringLength(1500)] public string Question { get; set; } = "";
+
+    /// <summary>Tin nhắn cần phân tích (mode = message). Messages là các tin trước nó.</summary>
+    public GroupAiMessageDto? Target { get; set; }
 
     /// <summary>Chủ đề kế hoạch (mode = plan).</summary>
     [StringLength(200)] public string? Topic { get; set; }
@@ -63,12 +66,14 @@ public class GroupAssistantController : ControllerBase
         if (string.IsNullOrEmpty(user)) return Unauthorized();
 
         var mode = req.Mode.Trim().ToLowerInvariant();
-        if (mode is not ("summary" or "plan" or "ask"))
-            return BadRequest(new { error = "Mode phải là summary, plan hoặc ask." });
+        if (mode is not ("summary" or "plan" or "ask" or "message"))
+            return BadRequest(new { error = "Mode phải là summary, plan, ask hoặc message." });
         if (mode == "plan" && string.IsNullOrWhiteSpace(req.Topic))
             return BadRequest(new { error = "Hãy cho biết cần lập kế hoạch cho việc gì." });
         if (mode == "ask" && string.IsNullOrWhiteSpace(req.Question))
             return BadRequest(new { error = "Câu hỏi đang trống." });
+        if (mode == "message" && string.IsNullOrWhiteSpace(req.Target?.Text))
+            return BadRequest(new { error = "Thiếu tin nhắn cần phân tích." });
 
         if (!InFlight.TryAdd(user, 0))
             return Conflict(new { error = "Trợ lý đang trả lời yêu cầu trước của bạn, vui lòng chờ." });
@@ -86,6 +91,8 @@ public class GroupAssistantController : ControllerBase
             {
                 "summary" => await _assistant.SummarizeAsync(channel, lines, ct),
                 "plan" => await _assistant.PlanAsync(req.Topic!.Trim(), lines, today, ct),
+                "message" => await _assistant.ExplainMessageAsync(
+                    channel, new GroupChatLine(req.Target!.Author.Trim(), req.Target.Text, req.Target.At), req.Question, lines, today, ct),
                 _ => await _assistant.AskAsync(channel, req.Question.Trim(), lines, req.Tasks, today, ct),
             };
             return Ok(new GroupAiResponse(result.Text, result.Plan, _ai.ModelName));

@@ -48,6 +48,13 @@ const mentioned = computed(() => store.mentionsMe(props.groupId, props.message))
 const canModerate = computed(() => store.canModerateMessage(props.message))
 const canSend = computed(() => store.canPost(props.groupId, props.message.channelId).ok)
 const isMine = computed(() => props.message.authorId === store.meId.value)
+const canAskAI = computed(() => store.canAskAI(props.message))
+
+/** Hỏi AI về tin này (kiểu Meta AI): AI trả lời ngay dưới tin, chỉ mình bạn thấy. */
+function askAI(): void {
+  const r = store.askAIAboutMessage(props.message.id)
+  if (!r.ok) toast.show(r.error, 'error')
+}
 
 function fileKey(file: Attachment): string {
   return file.id || file.name
@@ -193,6 +200,7 @@ function profile(event: MouseEvent): void {
           <button type="button" class="msg__author ws-role-name" :style="color ? { '--name': color } : undefined" @click="profile">{{ name }}</button>
           <span v-if="author.bot" class="msg__bot">AI</span>
           <time class="msg__time" :datetime="message.at">{{ formatMessageTime(message.at) }}</time>
+          <span v-if="message.onlyMe" class="msg__only-me" data-test="msg-only-me">Chỉ bạn nhìn thấy</span>
           <AppIcon v-if="message.pinned" name="pin" :size="13" class="msg__pin" />
         </header>
 
@@ -341,7 +349,10 @@ function profile(event: MouseEvent): void {
           <button v-for="e in QUICK_EMOJI" :key="e" type="button" :aria-label="`Thả ${e}`" @click="react(e)">{{ e }}</button>
         </div>
       </div>
-      <button v-if="canSend" type="button" class="msg__tool" title="Trả lời" data-test="tool-reply" @click="emit('reply', message)">
+      <button v-if="canAskAI" type="button" class="msg__tool" title="Hỏi AI về tin này" data-test="tool-ask-ai" @click="askAI">
+        <AppIcon name="sparkles" :size="17" />
+      </button>
+            <button v-if="canSend" type="button" class="msg__tool" title="Trả lời" data-test="tool-reply" @click="emit('reply', message)">
         <AppIcon name="reply" :size="17" />
       </button>
       <button v-if="!inThread" type="button" class="msg__tool" title="Tạo luồng" data-test="tool-thread" @click="emit('thread', message)">
@@ -485,6 +496,12 @@ function profile(event: MouseEvent): void {
 .msg__time {
   color: var(--ws-text-3);
   font-size: 0.75rem;
+}
+
+.msg__only-me {
+  color: var(--ws-text-3);
+  font-size: 0.6875rem;
+  font-style: italic;
 }
 
 .msg__pin {

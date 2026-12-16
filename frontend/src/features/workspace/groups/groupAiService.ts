@@ -7,10 +7,11 @@ import type { PlanItem } from './types'
 
 /* =============================================================
  * Trợ lý AI trong kênh nhóm: gọi POST /api/ai/group (cần đăng nhập).
- * summary = tóm tắt kênh, plan = lập kế hoạch thành danh sách việc, ask = hỏi tự do.
+ * summary = tóm tắt kênh, plan = lập kế hoạch thành danh sách việc, ask = hỏi tự do,
+ * message = phân tích một tin nhắn ("Hỏi AI về tin này").
  * ============================================================= */
 
-export type GroupAiMode = 'summary' | 'plan' | 'ask'
+export type GroupAiMode = 'summary' | 'plan' | 'ask' | 'message'
 
 export interface GroupAiLine {
   author: string
@@ -23,6 +24,8 @@ export interface GroupAiRequest {
   /** Tin vừa gửi, đã bỏ "@Trợ lý AI" */
   question: string
   topic?: string
+  /** Tin nhắn cần phân tích (mode = message); messages là các tin trước nó */
+  target?: GroupAiLine
   channelName: string
   /** Tin gần nhất trong kênh, cũ trước mới sau */
   messages: GroupAiLine[]
