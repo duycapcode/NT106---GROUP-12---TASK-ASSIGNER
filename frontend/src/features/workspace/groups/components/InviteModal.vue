@@ -24,7 +24,7 @@ let inviteAbort: AbortController | null = null
 
 const existing = computed(() => group.value?.members.map((m) => m.userId) ?? [])
 const link = computed(() => buildInviteUrl(code.value))
-const canAdd = computed(() => (isGuest.value ? store.can(props.groupId, 'MANAGE_MEMBERS') : group.value?.ownerId === store.meId.value))
+const canAdd = computed(() => store.can(props.groupId, 'MANAGE_MEMBERS'))
 
 function firstUsableCode(): string {
   const now = Date.now()

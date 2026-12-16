@@ -9,26 +9,45 @@ import { ensureProject, releaseProject, syncProject, syncTaskProjects } from '..
 import { ApiError } from '@/features/auth/services/api'
 import {
   addProjectMembers,
+  assignMemberRole,
+  banProjectMember,
   createProject,
+  createProjectCategory,
+  createProjectChannel,
   createProjectInvite,
+  createProjectRole,
+  deleteProject,
+  deleteProjectChannel,
+  deleteProjectRole,
+  getChannelMessages,
+  getInvitePreview,
   getMyProjects,
   getProject,
+  getProjectAuditLogs,
+  getProjectBans,
   getProjectInvites,
   getPublicProjects,
-  getInvitePreview,
   joinProjectInvite,
   joinPublicProject,
+  kickProjectMember,
+  leaveProject,
+  moveProjectRole,
+  postChannelMessage,
+  removeMemberRole,
   revokeProjectInvite,
   saveProjectSettings,
-  leaveProject,
-  deleteProject,
-  type ProjectSettings,
-  type ProjectDetail,
-  type PublicProjectSummary,
-  type InvitePreview,
-  getChannelMessages,
-  postChannelMessage,
+  unbanProjectMember,
+  updateMemberNickname,
+  updateMemberTimeout,
+  updateProjectAutomod,
+  updateProjectChannel,
+  updateProjectRole,
   type ChannelMessageDto,
+  type InvitePreview,
+  type ProjectDetail,
+  type ProjectRoleDto,
+  type ProjectSettings,
+  type PublicProjectSummary,
 } from '@/services/ProjectService'
 import {
   AI_BOT_ID,
@@ -46,6 +65,8 @@ import {
 import { FEATURES, VOICE_SOON_MESSAGE } from './features'
 import type {
   Attachment,
+  AuditEntry,
+  Ban,
   Channel,
   CreateChannelInput,
   CreateGroupInput,
@@ -97,6 +118,20 @@ const storageKey = (id: string) => `taskflow:groups:${id}`
 const groupNotice = ref('')
 const loadingGroups = 'Đang tải nhóm…'
 const apiPeople = new Map<string, Person>()
+
+/** Ghi nhớ người dùng lấy từ danh bạ thật để `person(id)` hiển thị đúng tên. */
+function registerPeople(users: { userId: string; username: string }[]): void {
+  for (const u of users) {
+    const existing = apiPeople.get(u.userId)
+    apiPeople.set(u.userId, {
+      id: u.userId,
+      name: u.username,
+      username: u.username,
+      color: existing?.color ?? '#7060fa',
+      status: existing?.status ?? 'offline',
+    })
+  }
+}
 const pendingTexts = new Map<string, { content: string; clientRequestId: string }>()
 const leaving = ref(new Set<string>())
 let leaveSession = new AbortController()
@@ -108,20 +143,41 @@ const revokingInvites = ref(new Set<string>())
 let version = 0
 let localOnly = false
 
-function toGroup(p: ProjectDetail): Group {
-  const id = String(p.projectId)
-  const roles = defaultRoles(id)
-  const ownerId = p.members.find(m => m.role === 'owner')?.userId ?? ''
-
-  for (const m of p.members) {
-    apiPeople.set(m.userId, {
-      id: m.userId,
-      name: m.username,
-      username: m.username,
-      color: '#7060fa',
-      status: 'offline'
-    })
+function toRole(r: ProjectRoleDto): Role {
+  return {
+    id: String(r.roleId),
+    name: r.name,
+    color: r.color,
+    permissions: [...r.permissions],
+    hoist: r.hoist,
+    mentionable: r.mentionable,
+    isDefault: r.isDefault,
+    managed: r.isManaged,
   }
+}
+
+function toJoinMethod(raw: string | null | undefined, isOwner: boolean): JoinMethod {
+  if (raw === 'owner' || raw === 'invite' || raw === 'calendar' || raw === 'added' || raw === 'code') return raw
+  return isOwner ? 'owner' : 'added'
+}
+
+function toGroup(p: ProjectDetail, previous?: Group): Group {
+  const id = String(p.projectId)
+  const roles = p.roles?.length ? p.roles.map(toRole) : defaultRoles(id)
+  const ownerId = p.ownerId ?? p.members.find(m => m.role === 'owner')?.userId ?? ''
+
+  registerPeople(p.members.map(m => ({ userId: m.userId, username: m.username })))
+  registerPeople(
+    (p.bans ?? []).flatMap(b => [
+      ...(b.username ? [{ userId: b.userId, username: b.username }] : []),
+      ...(b.bannedBy && b.bannedByUsername ? [{ userId: b.bannedBy, username: b.bannedByUsername }] : []),
+    ]),
+  )
+  registerPeople(
+    (p.auditLog ?? [])
+      .filter((a): a is typeof a & { actorId: string } => !!a.actorId && !!a.actorUsername)
+      .map(a => ({ userId: a.actorId, username: a.actorUsername })),
+  )
 
   return {
     id,
@@ -132,37 +188,72 @@ function toGroup(p: ProjectDetail): Group {
     createdAt: p.createdAt ?? '',
     ownerId,
     roles,
-    categories: [],
+    categories: (p.categories ?? []).map(c => ({ id: String(c.categoryId), name: c.name })),
 
-    members: p.members.map(m => ({
-      userId: m.userId,
-      roleIds: [roles[m.role === 'owner' ? 0 : 1].id],
-      joinedAt: m.role === 'owner' ? (p.createdAt ?? '') : '',
-      joinedVia: m.role === 'owner' ? 'owner' : 'added'
-    })),
+    members: p.members.map(m => {
+      const isOwner = m.role === 'owner' || m.userId === ownerId
+      return {
+        userId: m.userId,
+        roleIds: m.roleIds ? m.roleIds.map(String) : (p.roles?.length ? [] : [roles[isOwner ? 0 : 1].id]),
+        joinedAt: m.joinedAt ?? (isOwner ? (p.createdAt ?? '') : ''),
+        joinedVia: toJoinMethod(m.joinedVia, isOwner),
+        nickname: m.nickname ?? undefined,
+        timeoutUntil: m.timeoutUntil ?? null,
+      }
+    }),
 
     channels: p.channels.map(c => ({
       id: String(c.channelId),
       name: c.name,
       type: c.type === 'announcement' || c.type === 'voice'
         ? c.type : 'text',
-      categoryId: null,
-      topic: '',
-      private: false,
-      allowedRoleIds: [],
-      aiAccess: false
+      categoryId: c.categoryId ? String(c.categoryId) : null,
+      topic: c.topic ?? '',
+      private: !!c.isPrivate,
+      allowedRoleIds: (c.allowedRoleIds ?? []).map(String),
+      aiAccess: !!c.aiAccess,
     })),
 
-    invites: [],
-    bans: [],
-    auditLog: [],
-    automod: {
-      enabled: false,
-      blockedWords: [],
-      blockLinks: false,
-      maxMentions: 5
-    }
+    invites: previous?.invites ?? [],
+    bans: (p.bans ?? []).map(b => ({
+      userId: b.userId,
+      reason: b.reason ?? '',
+      at: b.bannedAt,
+      by: b.bannedBy ?? '',
+    })),
+    auditLog: (p.auditLog ?? []).map(a => ({
+      id: String(a.auditId),
+      at: a.createdAt,
+      actorId: a.actorId ?? '',
+      action: a.action,
+      target: a.target,
+      icon: (a.icon || 'clipboard') as IconName,
+    })),
+    automod: p.automod
+      ? {
+          enabled: p.automod.enabled,
+          blockedWords: [...p.automod.blockedWords],
+          blockLinks: p.automod.blockLinks,
+          maxMentions: p.automod.maxMentions,
+        }
+      : {
+          enabled: true,
+          blockedWords: [],
+          blockLinks: false,
+          maxMentions: 5,
+        },
+    muted: previous?.muted ?? false,
   }
+}
+
+function replaceGroup(detail: ProjectDetail): Group {
+  const id = String(detail.projectId)
+  const index = state.value.groups.findIndex(x => x.id === id)
+  const previous = index >= 0 ? state.value.groups[index] : undefined
+  const next = toGroup(detail, previous)
+  if (index === -1) state.value.groups.unshift(next)
+  else state.value.groups[index] = next
+  return next
 }
 
 async function load(id: string, demo = false) {
@@ -209,7 +300,7 @@ async function load(id: string, demo = false) {
 
     state.value.groups = details
       .filter(p => p.members.some(m => m.userId === id))
-      .map(toGroup)
+      .map(p => toGroup(p))
 
     groupNotice.value = ''
   } catch (error) {
@@ -232,7 +323,12 @@ watch(meId, id => load(id), {
 })
 
 watch(
-  [() => state.value.groups.map(({ id, name, color }) => ({ id, name, color })), groupNotice],
+  [
+    () => state.value.groups
+      .filter(g => hasPerm(g, meId.value, 'VIEW_TASKS'))
+      .map(({ id, name, color }) => ({ id, name, color })),
+    groupNotice,
+  ],
   ([groups, notice]) => {
     if (!localOnly && notice !== loadingGroups) void syncTaskProjects(groups, notice)
   },
@@ -624,6 +720,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
       name,
       description: input.description?.trim(),
       color: input.color,
+      template: input.template ?? 'blank',
       isPublic: !!input.isPublic,
       memberIds: [...new Set(input.memberIds ?? [])].filter(id => id !== meId.value),
     })
@@ -660,25 +757,11 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
   }
 }
 
-  /** Ghi nhớ người dùng lấy từ danh bạ thật để `person(id)` hiển thị đúng tên. */
-  function registerPeople(users: { userId: string; username: string }[]): void {
-    for (const u of users) {
-      const existing = apiPeople.get(u.userId)
-      apiPeople.set(u.userId, {
-        id: u.userId,
-        name: u.username,
-        username: u.username,
-        color: existing?.color ?? '#7060fa',
-        status: existing?.status ?? 'offline',
-      })
-    }
-  }
-
   async function addMembersFromForm(groupId: string, userIds: string[]): Promise<ActionResult<number>> {
     if (localOnly) return addMembers(groupId, userIds, 'invite')
     const g = findGroup(groupId)
     if (!g || !/^[1-9]\d*$/.test(groupId)) return fail('Không tìm thấy nhóm trên máy chủ.')
-    if (g.ownerId !== meId.value) return fail('Chỉ chủ nhóm mới thêm được thành viên.')
+    if (!hasPerm(g, meId.value, 'MANAGE_MEMBERS')) return fail('Bạn không có quyền thêm thành viên.')
     const ids = [...new Set(userIds)].filter(id => id !== meId.value && !findMember(g, id))
     if (!ids.length) return fail('Chọn ít nhất một người chưa ở trong nhóm.')
     if (ids.length > 50) return fail('Chỉ thêm tối đa 50 người mỗi lần.')
@@ -690,14 +773,17 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
       const res = await addProjectMembers(Number(groupId), ids)
       if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
       registerPeople(res.members)
-      const memberRoleId = g.roles[1]?.id
+      const fallbackRoleId = g.roles.find(r => !r.isDefault && !r.managed && r.name === 'Thành viên')?.id ?? g.roles[1]?.id
       for (const m of res.members) {
         if (findMember(g, m.userId)) continue
+        const isOwner = m.role === 'owner' || m.userId === g.ownerId
         g.members.push({
           userId: m.userId,
-          roleIds: memberRoleId ? [memberRoleId] : [],
-          joinedAt: new Date().toISOString(),
-          joinedVia: 'added',
+          roleIds: m.roleIds ? m.roleIds.map(String) : (fallbackRoleId ? [fallbackRoleId] : []),
+          joinedAt: m.joinedAt ?? new Date().toISOString(),
+          joinedVia: toJoinMethod(m.joinedVia, isOwner),
+          nickname: m.nickname ?? undefined,
+          timeoutUntil: m.timeoutUntil ?? null,
         })
       }
       return ok(res.added)
@@ -705,7 +791,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
       if (request !== version) return fail('Tài khoản đã thay đổi.')
       if (error instanceof ApiError) {
         if (error.status === 401) return fail('Phiên đã hết hạn. Hãy đăng nhập lại.')
-        if (error.status === 403) return fail('Chỉ chủ nhóm mới thêm được thành viên.')
+        if (error.status === 403) return fail(error.message || 'Bạn không có quyền thêm thành viên.')
         if (error.status === 404) return fail('Nhóm không còn tồn tại hoặc bạn đã mất quyền truy cập.')
         if (error.status === 400 || error.status === 409) return fail(error.message)
       }
@@ -772,7 +858,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
 
   function canEditGroupInfo(groupId: string): boolean {
     const g = findGroup(groupId)
-    return !!g && (localOnly ? hasPerm(g, meId.value, 'ADMINISTRATOR') : g.ownerId === meId.value)
+    return !!g && hasPerm(g, meId.value, 'ADMINISTRATOR')
   }
 
   async function saveGroupInfo(groupId: string, input: ProjectSettings): Promise<ActionResult<Group>> {
@@ -1276,6 +1362,40 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     return ok(null)
   }
 
+  function apiActionError(error: unknown, fallback: string): string {
+    if (error instanceof ApiError) {
+      if (error.status === 401) return 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.'
+      if (error.status === 403 || error.status === 400 || error.status === 404 || error.status === 409) {
+        return error.message || fallback
+      }
+    }
+    return fallback
+  }
+
+  async function refreshGroup(groupId: string): Promise<ActionResult<Group>> {
+    if (localOnly) {
+      const g = findGroup(groupId)
+      return g ? ok(g) : fail('Không tìm thấy nhóm.')
+    }
+    if (!/^[1-9]\d*$/.test(groupId)) return fail('Mã nhóm không hợp lệ.')
+    const request = version
+    try {
+      const detail = await getProject(Number(groupId))
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      if (!detail.members.some((m) => m.userId === meId.value)) {
+        state.value.groups = state.value.groups.filter((x) => x.id !== groupId)
+        return fail('Bạn không còn là thành viên của nhóm này.')
+      }
+      return ok(replaceGroup(detail))
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      if (e instanceof ApiError && e.status === 404) {
+        state.value.groups = state.value.groups.filter((x) => x.id !== groupId)
+      }
+      return fail(apiActionError(e, 'Không tải lại được thông tin nhóm.'))
+    }
+  }
+
   function createCategory(groupId: string, name: string): ActionResult<string> {
     const g = findGroup(groupId)
     if (!g) return fail('Không tìm thấy nhóm.')
@@ -1286,6 +1406,157 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     g.categories.push({ id, name: clean })
     commit()
     return ok(id)
+  }
+
+  async function createCategoryFromForm(groupId: string, name: string): Promise<ActionResult<string>> {
+    if (localOnly) return createCategory(groupId, name)
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId)) return fail('Không tìm thấy nhóm.')
+    if (!hasPerm(g, meId.value, 'MANAGE_CHANNELS')) return fail('Bạn không có quyền tạo danh mục.')
+    const clean = name.trim()
+    if (!clean || clean.length > 30) return fail('Tên danh mục cần từ 1 đến 30 ký tự.')
+
+    const request = version
+    try {
+      const created = await createProjectCategory(Number(groupId), clean)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      const id = String(created.categoryId)
+      if (!g.categories.some((c) => c.id === id)) g.categories.push({ id, name: created.name })
+      return ok(id)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không tạo được danh mục. Hãy thử lại.'))
+    }
+  }
+
+  async function createChannelFromForm(groupId: string, input: CreateChannelInput): Promise<ActionResult<Channel>> {
+    if (localOnly) return createChannel(groupId, input)
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId)) return fail('Không tìm thấy nhóm.')
+    if (!hasPerm(g, meId.value, 'MANAGE_CHANNELS')) return fail('Bạn không có quyền tạo kênh.')
+    if (input.type === 'voice' && !FEATURES.voice) return fail(VOICE_SOON_MESSAGE)
+    const name = normalizeChannelName(input.name, input.type)
+    if (!name) return fail('Vui lòng nhập tên kênh hợp lệ.')
+    if (g.channels.some((c) => c.name === name && c.type === input.type)) return fail('Đã có kênh trùng tên.')
+
+    const categoryId = input.categoryId && /^\d+$/.test(input.categoryId) ? Number(input.categoryId) : null
+    const allowedRoleIds = input.private
+      ? (input.allowedRoleIds ?? []).filter((id) => /^\d+$/.test(id)).map(Number)
+      : []
+
+    const request = version
+    try {
+      const created = await createProjectChannel(Number(groupId), {
+        name,
+        type: input.type,
+        categoryId,
+        topic: input.topic?.trim() ?? '',
+        isPrivate: !!input.private,
+        allowedRoleIds,
+        aiAccess: input.type !== 'voice' && (input.aiAccess ?? true),
+      })
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      const channel: Channel = {
+        id: String(created.channelId),
+        name: created.name,
+        type: created.type === 'announcement' || created.type === 'voice' ? created.type : 'text',
+        categoryId: created.categoryId ? String(created.categoryId) : null,
+        topic: created.topic ?? '',
+        private: !!created.isPrivate,
+        allowedRoleIds: (created.allowedRoleIds ?? []).map(String),
+        aiAccess: !!created.aiAccess,
+      }
+      const lastIndex = g.channels.map((c) => c.categoryId).lastIndexOf(channel.categoryId)
+      g.channels.splice(lastIndex === -1 ? g.channels.length : lastIndex + 1, 0, channel)
+      state.value.readState[channel.id] = new Date().toISOString()
+      return ok(channel)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không tạo được kênh. Hãy thử lại.'))
+    }
+  }
+
+  async function updateChannelFromForm(
+    groupId: string,
+    channelId: string,
+    patch: Partial<Omit<Channel, 'id' | 'type'>>,
+  ): Promise<ActionResult<Channel>> {
+    if (localOnly) return updateChannel(groupId, channelId, patch)
+    const g = findGroup(groupId)
+    const c = g?.channels.find((x) => x.id === channelId)
+    if (!g || !c || !/^[1-9]\d*$/.test(groupId) || !/^[1-9]\d*$/.test(channelId)) {
+      return fail('Không tìm thấy kênh.')
+    }
+    if (!hasPerm(g, meId.value, 'MANAGE_CHANNELS')) return fail('Bạn không có quyền sửa kênh.')
+
+    const payload: {
+      name?: string
+      topic?: string
+      isPrivate?: boolean
+      allowedRoleIds?: number[]
+      aiAccess?: boolean
+      categoryId?: number | null
+    } = {}
+
+    if (patch.name !== undefined) {
+      const cleanName = normalizeChannelName(patch.name, c.type)
+      if (!cleanName) return fail('Vui lòng nhập tên kênh hợp lệ.')
+      payload.name = cleanName
+    }
+    if (patch.topic !== undefined) payload.topic = patch.topic.trim()
+    if (patch.private !== undefined) payload.isPrivate = patch.private
+    if (patch.allowedRoleIds !== undefined) {
+      payload.allowedRoleIds = patch.allowedRoleIds.filter((id) => /^\d+$/.test(id)).map(Number)
+    }
+    if (patch.aiAccess !== undefined) payload.aiAccess = patch.aiAccess
+    if (patch.categoryId !== undefined) {
+      payload.categoryId = patch.categoryId && /^\d+$/.test(patch.categoryId) ? Number(patch.categoryId) : null
+    }
+
+    const request = version
+    try {
+      const updated = await updateProjectChannel(Number(groupId), Number(channelId), payload)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      c.name = updated.name
+      c.topic = updated.topic ?? ''
+      c.private = !!updated.isPrivate
+      c.allowedRoleIds = (updated.allowedRoleIds ?? []).map(String)
+      c.aiAccess = !!updated.aiAccess
+      c.categoryId = updated.categoryId ? String(updated.categoryId) : null
+      return ok(c)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không lưu được kênh. Hãy thử lại.'))
+    }
+  }
+
+  async function deleteChannelFromForm(groupId: string, channelId: string): Promise<ActionResult<null>> {
+    if (localOnly) return deleteChannel(groupId, channelId)
+    const g = findGroup(groupId)
+    const c = g?.channels.find((x) => x.id === channelId)
+    if (!g || !c || !/^[1-9]\d*$/.test(groupId) || !/^[1-9]\d*$/.test(channelId)) {
+      return fail('Không tìm thấy kênh.')
+    }
+    if (!hasPerm(g, meId.value, 'MANAGE_CHANNELS')) return fail('Bạn không có quyền xoá kênh.')
+    if (g.channels.filter((x) => x.type !== 'voice').length <= 1 && c.type !== 'voice') {
+      return fail('Nhóm cần ít nhất một kênh văn bản.')
+    }
+
+    const request = version
+    try {
+      await deleteProjectChannel(Number(groupId), Number(channelId))
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      g.channels = g.channels.filter((x) => x.id !== channelId)
+      state.value.messages = state.value.messages.filter((m) => m.channelId !== channelId)
+      pendingTexts.delete(channelId)
+      delete state.value.readState[channelId]
+      delete typing.value[channelId]
+      if (voice.value?.channelId === channelId) voice.value = null
+      return ok(null)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không xoá được kênh. Hãy thử lại.'))
+    }
   }
 
   /* ----- Tin nhắn ----- */
@@ -1364,8 +1635,12 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
         if (!findMessage(saved.id)) state.value.messages.push(saved)
         return ok(saved)
       } catch (error) {
-        if (error instanceof ApiError && [403, 404].includes(error.status)) {
-          return fail('Bạn không thể gửi tin vào kênh này.')
+        if (error instanceof ApiError) {
+          if (error.status === 400) return fail(error.message)
+          if (error.status === 403 || error.status === 404) {
+            void refreshGroup(groupId)
+            return fail(error.message || 'Bạn không thể gửi tin vào kênh này.')
+          }
         }
         return fail('Chưa xác nhận gửi thành công. Hãy thử gửi lại.')
       }
@@ -1587,6 +1862,156 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     return ok(!has)
   }
 
+  async function createRoleFromForm(
+    groupId: string,
+    input: Partial<Pick<Role, 'name' | 'color' | 'permissions'>> = {},
+  ): Promise<ActionResult<Role>> {
+    if (localOnly) return createRole(groupId, input)
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId)) return fail('Không tìm thấy nhóm.')
+    if (!hasPerm(g, meId.value, 'MANAGE_ROLES')) return fail('Bạn không có quyền tạo vai trò.')
+
+    const request = version
+    try {
+      const created = await createProjectRole(Number(groupId), {
+        name: input.name?.trim() || 'Vai trò mới',
+        color: input.color ?? '#94a4bf',
+        permissions: [...(input.permissions ?? ['VIEW_CHANNELS', 'SEND_MESSAGES'])],
+        hoist: false,
+        mentionable: true,
+      })
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      const role = toRole(created)
+      const defaultIndex = g.roles.findIndex((r) => r.isDefault)
+      g.roles.splice(defaultIndex === -1 ? g.roles.length : defaultIndex, 0, role)
+      return ok(role)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không tạo được vai trò. Hãy thử lại.'))
+    }
+  }
+
+  async function updateRoleFromForm(
+    groupId: string,
+    roleId: string,
+    patch: { name: string; color: string; permissions: Permission[]; hoist: boolean; mentionable: boolean },
+  ): Promise<ActionResult<Role>> {
+    if (localOnly) return updateRole(groupId, roleId, patch)
+    const g = findGroup(groupId)
+    const role = g?.roles.find((r) => r.id === roleId)
+    if (!g || !role || !/^[1-9]\d*$/.test(groupId) || !/^[1-9]\d*$/.test(roleId)) {
+      return fail('Không tìm thấy vai trò.')
+    }
+    if (!canManageRole(groupId, roleId)) {
+      return fail('Bạn chỉ chỉnh được vai trò thấp hơn vai trò cao nhất của mình.')
+    }
+    const name = patch.name.trim()
+    if (!name) return fail('Tên vai trò không được trống.')
+    if (role.isDefault && name !== role.name) return fail('Không thể đổi tên @everyone.')
+    if (patch.permissions.includes('ADMINISTRATOR') && !hasPerm(g, meId.value, 'ADMINISTRATOR')) {
+      return fail('Chỉ quản trị viên mới cấp được quyền Quản trị viên.')
+    }
+
+    const request = version
+    try {
+      const updated = await updateProjectRole(Number(groupId), Number(roleId), {
+        name,
+        color: patch.color,
+        permissions: [...patch.permissions],
+        hoist: patch.hoist,
+        mentionable: patch.mentionable,
+      })
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      Object.assign(role, toRole(updated))
+      return ok(role)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không lưu được vai trò. Hãy thử lại.'))
+    }
+  }
+
+  async function moveRoleFromForm(groupId: string, roleId: string, direction: -1 | 1): Promise<ActionResult<null>> {
+    if (localOnly) return moveRole(groupId, roleId, direction)
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId) || !/^[1-9]\d*$/.test(roleId)) return fail('Không tìm thấy vai trò.')
+    const index = g.roles.findIndex((r) => r.id === roleId)
+    const target = index + direction
+    const other = g.roles[target]
+    if (index === -1 || !other || other.isDefault || g.roles[index].isDefault) {
+      return fail('Không thể di chuyển vai trò.')
+    }
+    if (!canManageRole(groupId, roleId) || !canManageRole(groupId, other.id)) {
+      return fail('Bạn không thể vượt quá vai trò cao nhất của mình.')
+    }
+
+    const request = version
+    try {
+      const rows = await moveProjectRole(Number(groupId), Number(roleId), direction)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      g.roles = rows.map(toRole)
+      return ok(null)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không đổi được vị trí vai trò. Hãy thử lại.'))
+    }
+  }
+
+  async function deleteRoleFromForm(groupId: string, roleId: string): Promise<ActionResult<null>> {
+    if (localOnly) return deleteRole(groupId, roleId)
+    const g = findGroup(groupId)
+    const role = g?.roles.find((r) => r.id === roleId)
+    if (!g || !role || !/^[1-9]\d*$/.test(groupId) || !/^[1-9]\d*$/.test(roleId)) {
+      return fail('Không tìm thấy vai trò.')
+    }
+    if (role.isDefault || role.managed) return fail('Không thể xoá vai trò hệ thống.')
+    if (!canManageRole(groupId, roleId)) return fail('Bạn không có quyền xoá vai trò này.')
+
+    const request = version
+    try {
+      await deleteProjectRole(Number(groupId), Number(roleId))
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      g.roles = g.roles.filter((r) => r.id !== roleId)
+      for (const m of g.members) m.roleIds = m.roleIds.filter((id) => id !== roleId)
+      for (const c of g.channels) c.allowedRoleIds = c.allowedRoleIds.filter((id) => id !== roleId)
+      return ok(null)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không xoá được vai trò. Hãy thử lại.'))
+    }
+  }
+
+  async function toggleMemberRoleFromForm(
+    groupId: string,
+    userId: string,
+    roleId: string,
+  ): Promise<ActionResult<boolean>> {
+    if (localOnly) return toggleMemberRole(groupId, userId, roleId)
+    const g = findGroup(groupId)
+    const m = g && findMember(g, userId)
+    const role = g?.roles.find((r) => r.id === roleId)
+    if (!g || !m || !role || !/^[1-9]\d*$/.test(groupId) || !/^[1-9]\d*$/.test(roleId)) {
+      return fail('Không tìm thấy thành viên hoặc vai trò.')
+    }
+    if (role.isDefault || role.managed) return fail('Vai trò này được quản lý tự động.')
+    if (!canManageRole(groupId, roleId)) return fail('Bạn không có quyền gán vai trò này.')
+
+    const has = m.roleIds.includes(roleId)
+    const request = version
+    try {
+      if (has) {
+        await removeMemberRole(Number(groupId), Number(roleId), userId)
+      } else {
+        await assignMemberRole(Number(groupId), Number(roleId), userId)
+      }
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      m.roleIds = has ? m.roleIds.filter((id) => id !== roleId) : [...m.roleIds, roleId]
+      return ok(!has)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không cập nhật được vai trò thành viên.'))
+    }
+  }
+
   /* ----- Thành viên ----- */
 
   /** Có thể quản lý (kick/ban/tạm khoá/biệt danh) người này không. */
@@ -1669,6 +2094,143 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     return ok(null)
   }
 
+  async function setNicknameFromForm(groupId: string, userId: string, nickname: string): Promise<ActionResult<null>> {
+    if (localOnly) return setNickname(groupId, userId, nickname)
+    const g = findGroup(groupId)
+    const m = g && findMember(g, userId)
+    if (!g || !m || !/^[1-9]\d*$/.test(groupId)) return fail('Không tìm thấy thành viên.')
+    if (userId !== meId.value && !canModerate(groupId, userId)) return fail('Bạn không có quyền đổi biệt danh người này.')
+
+    const request = version
+    try {
+      const res = await updateMemberNickname(Number(groupId), userId, nickname)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      m.nickname = res.nickname ?? undefined
+      return ok(null)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không cập nhật được biệt danh.'))
+    }
+  }
+
+  async function timeoutMemberFromForm(groupId: string, userId: string, minutes: number): Promise<ActionResult<null>> {
+    if (localOnly) return timeoutMember(groupId, userId, minutes)
+    const g = findGroup(groupId)
+    const m = g && findMember(g, userId)
+    if (!g || !m || !/^[1-9]\d*$/.test(groupId) || !canModerate(groupId, userId)) {
+      return fail('Bạn không có quyền tạm khoá thành viên này.')
+    }
+
+    const request = version
+    try {
+      const res = await updateMemberTimeout(Number(groupId), userId, minutes)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      m.timeoutUntil = res.timeoutUntil
+      return ok(null)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không cập nhật được trạng thái tạm khoá.'))
+    }
+  }
+
+  async function kickMemberFromForm(groupId: string, userId: string): Promise<ActionResult<null>> {
+    if (localOnly) return kickMember(groupId, userId)
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId) || !canModerate(groupId, userId)) {
+      return fail('Bạn không có quyền mời thành viên này ra khỏi nhóm.')
+    }
+
+    const request = version
+    try {
+      await kickProjectMember(Number(groupId), userId)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      g.members = g.members.filter((m) => m.userId !== userId)
+      return ok(null)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không mời được thành viên ra khỏi nhóm.'))
+    }
+  }
+
+  async function banMemberFromForm(groupId: string, userId: string, reason = ''): Promise<ActionResult<null>> {
+    if (localOnly) return banMember(groupId, userId, reason)
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId) || !canModerate(groupId, userId)) {
+      return fail('Bạn không có quyền cấm thành viên này.')
+    }
+
+    const request = version
+    try {
+      const res = await banProjectMember(Number(groupId), userId, reason)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      if (res.username) registerPeople([{ userId: res.userId, username: res.username }])
+      g.members = g.members.filter((m) => m.userId !== userId)
+      g.bans = [
+        {
+          userId: res.userId,
+          reason: res.reason ?? '',
+          at: res.bannedAt,
+          by: res.bannedBy ?? meId.value,
+        },
+        ...g.bans.filter((b) => b.userId !== res.userId),
+      ]
+      return ok(null)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không cấm được thành viên này.'))
+    }
+  }
+
+  async function loadGroupBans(groupId: string, signal?: AbortSignal): Promise<ActionResult<Ban[]>> {
+    if (localOnly) return ok(findGroup(groupId)?.bans ?? [])
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId)) return fail('Không tìm thấy nhóm.')
+    if (!hasPerm(g, meId.value, 'MANAGE_MEMBERS')) return fail('Bạn không có quyền xem danh sách cấm.')
+
+    const request = version
+    try {
+      const rows = await getProjectBans(Number(groupId), signal)
+      if (signal?.aborted || request !== version || findGroup(groupId) !== g) {
+        return fail('Phiên tải đã kết thúc.')
+      }
+      registerPeople(
+        rows.flatMap((b) => [
+          ...(b.username ? [{ userId: b.userId, username: b.username }] : []),
+          ...(b.bannedBy && b.bannedByUsername ? [{ userId: b.bannedBy, username: b.bannedByUsername }] : []),
+        ]),
+      )
+      g.bans = rows.map((b) => ({
+        userId: b.userId,
+        reason: b.reason ?? '',
+        at: b.bannedAt,
+        by: b.bannedBy ?? '',
+      }))
+      return ok(g.bans)
+    } catch (e) {
+      if (signal?.aborted || request !== version) return fail('Phiên tải đã kết thúc.')
+      return fail(apiActionError(e, 'Không tải được danh sách cấm.'))
+    }
+  }
+
+  async function unbanFromForm(groupId: string, userId: string): Promise<ActionResult<null>> {
+    if (localOnly) return unban(groupId, userId)
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId) || !hasPerm(g, meId.value, 'MANAGE_MEMBERS')) {
+      return fail('Bạn không có quyền gỡ cấm.')
+    }
+
+    const request = version
+    try {
+      await unbanProjectMember(Number(groupId), userId)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      g.bans = g.bans.filter((b) => b.userId !== userId)
+      return ok(null)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không gỡ cấm được người dùng này.'))
+    }
+  }
+
   /* ----- Lời mời ----- */
 
   function createInvite(groupId: string, opts: { hours: number | null; maxUses: number | null }): ActionResult<string> {
@@ -1699,7 +2261,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
 
     const g = findGroup(groupId)
     if (!g) return fail('Không tìm thấy nhóm.')
-    if (g.ownerId !== meId.value) return fail('Chỉ chủ nhóm mới tạo được mã mời.')
+    if (!hasPerm(g, meId.value, 'MANAGE_MEMBERS')) return fail('Bạn không có quyền tạo mã mời.')
 
     const projectId = Number(groupId)
     if (!Number.isInteger(projectId) || projectId <= 0) return fail('Mã nhóm không hợp lệ.')
@@ -1727,7 +2289,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
       if (request !== version) return fail('Tài khoản đã thay đổi.')
       if (e instanceof ApiError) {
         if (e.status === 401) return fail('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.')
-        if (e.status === 403) return fail('Chỉ chủ nhóm mới tạo được mã mời.')
+        if (e.status === 403) return fail('Bạn không có quyền tạo mã mời.')
         if (e.status === 404) return fail('Không tìm thấy nhóm.')
         if (e.status === 400) return fail(e.message)
       }
@@ -1739,7 +2301,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     if (localOnly) return ok(findGroup(groupId)?.invites ?? [])
     const g = findGroup(groupId)
     if (!g || !/^[1-9]\d*$/.test(groupId)) return fail('Không tìm thấy nhóm.')
-    if (g.ownerId !== meId.value) return fail('Chỉ chủ nhóm mới xem được danh sách mã mời.')
+    if (!hasPerm(g, meId.value, 'MANAGE_MEMBERS')) return fail('Bạn không có quyền xem danh sách mã mời.')
 
     const request = version
     try {
@@ -1765,7 +2327,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
       if (signal?.aborted || request !== version) return fail('Phiên tải đã kết thúc.')
       if (e instanceof ApiError) {
         if (e.status === 401) return fail('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.')
-        if (e.status === 403) return fail('Chỉ chủ nhóm mới xem được danh sách mã mời.')
+        if (e.status === 403) return fail('Bạn không có quyền xem danh sách mã mời.')
         if (e.status === 404) return fail('Không tìm thấy nhóm hoặc bạn không còn trong nhóm.')
       }
       return fail('Không tải được danh sách mã mời. Hãy thử lại.')
@@ -1791,7 +2353,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
 
     const g = findGroup(groupId)
     if (!g || !/^[1-9]\d*$/.test(groupId)) return fail('Không tìm thấy nhóm.')
-    if (g.ownerId !== meId.value) return fail('Chỉ chủ nhóm mới thu hồi được mã mời.')
+    if (!hasPerm(g, meId.value, 'MANAGE_MEMBERS')) return fail('Bạn không có quyền thu hồi mã mời.')
 
     const key = `${groupId}:${code}`
     if (revokingInvites.value.has(key)) return fail('Đang thu hồi mã mời.')
@@ -1809,7 +2371,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
       if (request !== version) return fail('Tài khoản đã thay đổi.')
       if (e instanceof ApiError) {
         if (e.status === 401) return fail('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.')
-        if (e.status === 403) return fail('Chỉ chủ nhóm mới thu hồi được mã mời.')
+        if (e.status === 403) return fail('Bạn không có quyền thu hồi mã mời.')
         if (e.status === 404) return fail('Không tìm thấy nhóm hoặc mã mời.')
         if (e.status === 400) return fail(e.message)
       }
@@ -1825,6 +2387,69 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     Object.assign(g.automod, patch)
     commit()
     return ok(null)
+  }
+
+  async function updateAutomodFromForm(groupId: string, patch: Partial<Group['automod']>): Promise<ActionResult<null>> {
+    if (localOnly) return updateAutomod(groupId, patch)
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId) || !hasPerm(g, meId.value, 'ADMINISTRATOR')) {
+      return fail('Chỉ quản trị viên mới đổi được kiểm duyệt.')
+    }
+
+    const next = {
+      enabled: patch.enabled ?? g.automod.enabled,
+      blockLinks: patch.blockLinks ?? g.automod.blockLinks,
+      maxMentions: patch.maxMentions ?? g.automod.maxMentions,
+      blockedWords: patch.blockedWords ? [...patch.blockedWords] : [...g.automod.blockedWords],
+    }
+
+    const request = version
+    try {
+      const saved = await updateProjectAutomod(Number(groupId), next)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      g.automod = {
+        enabled: saved.enabled,
+        blockLinks: saved.blockLinks,
+        maxMentions: saved.maxMentions,
+        blockedWords: [...saved.blockedWords],
+      }
+      return ok(null)
+    } catch (e) {
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      return fail(apiActionError(e, 'Không lưu được cấu hình kiểm duyệt.'))
+    }
+  }
+
+  async function loadGroupAuditLogs(groupId: string, signal?: AbortSignal): Promise<ActionResult<AuditEntry[]>> {
+    if (localOnly) return ok(findGroup(groupId)?.auditLog ?? [])
+    const g = findGroup(groupId)
+    if (!g || !/^[1-9]\d*$/.test(groupId)) return fail('Không tìm thấy nhóm.')
+    if (!hasPerm(g, meId.value, 'ADMINISTRATOR')) return fail('Chỉ quản trị viên mới xem được nhật ký hoạt động.')
+
+    const request = version
+    try {
+      const rows = await getProjectAuditLogs(Number(groupId), signal)
+      if (signal?.aborted || request !== version || findGroup(groupId) !== g) {
+        return fail('Phiên tải đã kết thúc.')
+      }
+      registerPeople(
+        rows
+          .filter((a): a is typeof a & { actorId: string } => !!a.actorId && !!a.actorUsername)
+          .map((a) => ({ userId: a.actorId, username: a.actorUsername })),
+      )
+      g.auditLog = rows.map((a) => ({
+        id: String(a.auditId),
+        at: a.createdAt,
+        actorId: a.actorId ?? '',
+        action: a.action,
+        target: a.target,
+        icon: (a.icon || 'clipboard') as IconName,
+      }))
+      return ok(g.auditLog)
+    } catch (e) {
+      if (signal?.aborted || request !== version) return fail('Phiên tải đã kết thúc.')
+      return fail(apiActionError(e, 'Không tải được nhật ký hoạt động.'))
+    }
   }
 
   /* ----- Thoại ----- */
@@ -1912,6 +2537,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     markGroupRead,
     createGroup,
     createFromForm,
+    refreshGroup,
     updateGroup,
     canEditGroupInfo,
     saveGroupInfo,
@@ -1928,9 +2554,13 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     loadPublicGroups,
     joinPublicFromForm,
     createChannel,
+    createChannelFromForm,
     updateChannel,
+    updateChannelFromForm,
     deleteChannel,
+    deleteChannelFromForm,
     createCategory,
+    createCategoryFromForm,
     canPost,
     sendFromComposer,
     sendMessage,
@@ -1945,19 +2575,30 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     postTaskCard,
     canManageRole,
     createRole,
+    createRoleFromForm,
     updateRole,
+    updateRoleFromForm,
     deleteRole,
+    deleteRoleFromForm,
     moveRole,
+    moveRoleFromForm,
     toggleMemberRole,
+    toggleMemberRoleFromForm,
     canModerate,
     addMembers,
     addMembersFromForm,
     registerPeople,
     kickMember,
+    kickMemberFromForm,
     banMember,
+    banMemberFromForm,
     unban,
+    unbanFromForm,
+    loadGroupBans,
     timeoutMember,
+    timeoutMemberFromForm,
     setNickname,
+    setNicknameFromForm,
     createInvite,
     createInviteFromForm,
     loadGroupInvites,
@@ -1965,6 +2606,8 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     revokeInviteFromForm,
     isRevokingInvite,
     updateAutomod,
+    updateAutomodFromForm,
+    loadGroupAuditLogs,
     joinVoice,
     leaveVoice,
     toggleVoice,

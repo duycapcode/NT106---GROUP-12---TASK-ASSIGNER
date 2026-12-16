@@ -29,6 +29,7 @@ const isPrivate = ref(false)
 const roles = ref<string[]>([])
 const ai = ref(true)
 const error = ref('')
+const submitting = ref(false)
 
 watch(open, (isOpen) => {
   if (!isOpen) return
@@ -40,6 +41,7 @@ watch(open, (isOpen) => {
   roles.value = []
   ai.value = true
   error.value = ''
+  submitting.value = false
 })
 
 const preview = computed(() => normalizeChannelName(name.value, type.value))
@@ -49,22 +51,29 @@ function toggleRole(id: string): void {
   roles.value = roles.value.includes(id) ? roles.value.filter((r) => r !== id) : [...roles.value, id]
 }
 
-function submit(): void {
-  const r = store.createChannel(props.groupId, {
-    name: name.value,
-    type: type.value,
-    categoryId: category.value,
-    topic: topic.value,
-    private: isPrivate.value,
-    allowedRoleIds: roles.value,
-    aiAccess: ai.value,
-  })
-  if (!r.ok) {
-    error.value = r.error
-    return
+async function submit(): Promise<void> {
+  if (submitting.value) return
+  error.value = ''
+  submitting.value = true
+  try {
+    const r = await store.createChannelFromForm(props.groupId, {
+      name: name.value,
+      type: type.value,
+      categoryId: category.value,
+      topic: topic.value,
+      private: isPrivate.value,
+      allowedRoleIds: roles.value,
+      aiAccess: ai.value,
+    })
+    if (!r.ok) {
+      error.value = r.error
+      return
+    }
+    emit('created', r.value)
+    open.value = false
+  } finally {
+    submitting.value = false
   }
-  emit('created', r.value)
-  open.value = false
 }
 </script>
 
@@ -160,7 +169,7 @@ function submit(): void {
 
     <template #footer>
       <BaseButton variant="secondary" class="ws-btn-auto" @click="open = false">Huỷ</BaseButton>
-      <BaseButton type="submit" form="channel-form" class="ws-btn-auto" data-test="channel-submit">Tạo kênh</BaseButton>
+      <BaseButton :loading="submitting" :disabled="submitting" type="submit" form="channel-form" class="ws-btn-auto" data-test="channel-submit">Tạo kênh</BaseButton>
     </template>
   </BaseModal>
 </template>

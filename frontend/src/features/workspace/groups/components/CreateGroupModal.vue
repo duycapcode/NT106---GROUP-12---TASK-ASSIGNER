@@ -117,7 +117,7 @@ async function submit() {
       description: description.value,
       color: color.value,
       isPublic: isPublic.value,
-      template: isGuest.value ? template.value : 'blank',
+      template: template.value,
       memberIds: members.value
     })
 
@@ -198,7 +198,7 @@ async function joinPublic(projectId: number): Promise<void> {
 
     <form id="group-form" class="form" novalidate @submit.prevent="submit">
       <template v-if="tab === 'create'">
-        <fieldset v-if="isGuest" class="templates">
+        <fieldset class="templates">
           <legend class="ws-label">Chọn mẫu</legend>
 
           <label

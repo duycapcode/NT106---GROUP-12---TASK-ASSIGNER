@@ -17,6 +17,11 @@ public class AppDbContext : DbContext
     public DbSet<TaskMessage> TaskMessages => Set<TaskMessage>();
     public DbSet<FileItem> Files => Set<FileItem>();
     public DbSet<ProjectChannel> Channels => Set<ProjectChannel>();
+    public DbSet<ChannelCategory> ChannelCategories => Set<ChannelCategory>();
+    public DbSet<ProjectRole> ProjectRoles => Set<ProjectRole>();
+    public DbSet<ProjectMemberRole> ProjectMemberRoles => Set<ProjectMemberRole>();
+    public DbSet<ChannelAllowedRole> ChannelAllowedRoles => Set<ChannelAllowedRole>();
+    public DbSet<ProjectAuditLog> ProjectAuditLogs => Set<ProjectAuditLog>();
     public DbSet<ProjectInvite> ProjectInvites => Set<ProjectInvite>();
     public DbSet<ProjectBan> ProjectBans => Set<ProjectBan>();
 
@@ -40,6 +45,12 @@ public class AppDbContext : DbContext
             e.Property(x => x.ProjectName).HasColumnName("ProjectName");
             e.Property(x => x.Color).HasMaxLength(7);
             e.Property(x => x.IsPublic).HasColumnName("IsPublic").HasDefaultValue(false);
+            e.Property(x => x.AutomodEnabled).HasColumnName("AutomodEnabled").HasDefaultValue(false);
+            e.Property(x => x.AutomodBlockLinks).HasColumnName("AutomodBlockLinks").HasDefaultValue(false);
+            e.Property(x => x.AutomodMaxMentions).HasColumnName("AutomodMaxMentions").HasDefaultValue(5);
+            e.Property(x => x.AutomodBlockedWords).HasColumnName("AutomodBlockedWords")
+                .HasColumnType("text[]")
+                .HasDefaultValueSql("'{}'::text[]");
             e.HasIndex(x => x.ProjectId)
                 .HasDatabaseName("Projects_Public_Project_Id_idx")
                 .HasFilter("\"IsPublic\" = true");
@@ -50,17 +61,106 @@ public class AppDbContext : DbContext
             e.Property(x => x.CreatedAt).HasColumnName("CreatedAt").HasDefaultValueSql("now()");
             e.Property(x => x.FinishedAt).HasColumnName("FinishedAt");
         });
+        b.Entity<ChannelCategory>(e =>
+        {
+            e.ToTable("ChannelCategories", "public");
+            e.HasKey(c => c.CategoryId);
+            e.Property(c => c.CategoryId).HasColumnName("Category_Id").UseIdentityByDefaultColumn();
+            e.Property(c => c.ProjectId).HasColumnName("Project_Id");
+            e.Property(c => c.Name).HasColumnName("Name").HasMaxLength(30);
+            e.Property(c => c.Position).HasColumnName("Position").HasDefaultValue(0);
+            e.HasIndex(c => new { c.ProjectId, c.Position, c.CategoryId })
+                .HasDatabaseName("ChannelCategories_Project_Position_idx");
+            e.HasOne(c => c.Project).WithMany(p => p.Categories)
+                .HasForeignKey(c => c.ProjectId).OnDelete(DeleteBehavior.Cascade);
+        });
         b.Entity<ProjectChannel>(e =>
         {
             e.ToTable("Channels", "public");
             e.HasKey(c => c.ChannelId);
             e.Property(c => c.ChannelId).HasColumnName("Channel_Id").ValueGeneratedOnAdd();
             e.Property(c => c.ProjectId).HasColumnName("Project_Id");
+            e.Property(c => c.CategoryId).HasColumnName("Category_Id");
             e.Property(c => c.Name).HasMaxLength(40);
             e.Property(c => c.Type).HasMaxLength(20);
+            e.Property(c => c.Topic).HasColumnName("Topic").HasMaxLength(120).HasDefaultValue("");
+            e.Property(c => c.IsPrivate).HasColumnName("IsPrivate").HasDefaultValue(false);
+            e.Property(c => c.AiAccess).HasColumnName("AiAccess").HasDefaultValue(false);
+            e.Property(c => c.Position).HasColumnName("Position").HasDefaultValue(0);
+            e.HasIndex(c => c.CategoryId).HasDatabaseName("Channels_Category_Id_idx");
             e.HasIndex(c => new { c.ProjectId, c.Name }).IsUnique();
             e.HasOne(c => c.Project).WithMany(p => p.Channels)
                 .HasForeignKey(c => c.ProjectId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne(c => c.Category).WithMany(cat => cat.Channels)
+                .HasForeignKey(c => c.CategoryId).OnDelete(DeleteBehavior.SetNull);
+        });
+        b.Entity<ProjectRole>(e =>
+        {
+            e.ToTable("ProjectRoles", "public");
+            e.HasKey(r => r.RoleId);
+            e.Property(r => r.RoleId).HasColumnName("Role_Id").UseIdentityByDefaultColumn();
+            e.Property(r => r.ProjectId).HasColumnName("Project_Id");
+            e.Property(r => r.Name).HasColumnName("Name").HasMaxLength(32);
+            e.Property(r => r.Color).HasColumnName("Color").HasMaxLength(7).HasDefaultValue("#94a4bf");
+            e.Property(r => r.Permissions).HasColumnName("Permissions")
+                .HasColumnType("text[]")
+                .HasDefaultValueSql("'{}'::text[]");
+            e.Property(r => r.Hoist).HasColumnName("Hoist").HasDefaultValue(false);
+            e.Property(r => r.Mentionable).HasColumnName("Mentionable").HasDefaultValue(true);
+            e.Property(r => r.IsDefault).HasColumnName("IsDefault").HasDefaultValue(false);
+            e.Property(r => r.IsManaged).HasColumnName("IsManaged").HasDefaultValue(false);
+            e.Property(r => r.Position).HasColumnName("Position").HasDefaultValue(0);
+            e.HasIndex(r => r.ProjectId)
+                .IsUnique()
+                .HasDatabaseName("ProjectRoles_Default_Project_Id_key")
+                .HasFilter("\"IsDefault\" = true");
+            e.HasIndex(r => new { r.ProjectId, r.Position, r.RoleId })
+                .HasDatabaseName("ProjectRoles_Project_Position_idx");
+            e.HasOne(r => r.Project).WithMany(p => p.Roles)
+                .HasForeignKey(r => r.ProjectId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<ProjectMemberRole>(e =>
+        {
+            e.ToTable("ProjectMemberRoles", "public");
+            e.HasKey(x => new { x.ProjectId, x.UserId, x.RoleId });
+            e.Property(x => x.ProjectId).HasColumnName("Project_Id");
+            e.Property(x => x.UserId).HasColumnName("User_Id");
+            e.Property(x => x.RoleId).HasColumnName("Role_Id");
+            e.HasIndex(x => x.RoleId).HasDatabaseName("ProjectMemberRoles_Role_Id_idx");
+            e.HasOne(x => x.Member).WithMany(m => m.MemberRoles)
+                .HasForeignKey(x => new { x.UserId, x.ProjectId }).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Role).WithMany(r => r.MemberRoles)
+                .HasForeignKey(x => x.RoleId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<ChannelAllowedRole>(e =>
+        {
+            e.ToTable("ChannelAllowedRoles", "public");
+            e.HasKey(x => new { x.ChannelId, x.RoleId });
+            e.Property(x => x.ChannelId).HasColumnName("Channel_Id");
+            e.Property(x => x.RoleId).HasColumnName("Role_Id");
+            e.HasIndex(x => x.RoleId).HasDatabaseName("ChannelAllowedRoles_Role_Id_idx");
+            e.HasOne(x => x.Channel).WithMany(c => c.AllowedRoles)
+                .HasForeignKey(x => x.ChannelId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Role).WithMany(r => r.ChannelAllowedRoles)
+                .HasForeignKey(x => x.RoleId).OnDelete(DeleteBehavior.Cascade);
+        });
+        b.Entity<ProjectAuditLog>(e =>
+        {
+            e.ToTable("ProjectAuditLogs", "public");
+            e.HasKey(a => a.AuditId);
+            e.Property(a => a.AuditId).HasColumnName("Audit_Id").UseIdentityByDefaultColumn();
+            e.Property(a => a.ProjectId).HasColumnName("Project_Id");
+            e.Property(a => a.ActorUserId).HasColumnName("ActorUser");
+            e.Property(a => a.Action).HasColumnName("Action").HasMaxLength(120);
+            e.Property(a => a.Target).HasColumnName("Target").HasMaxLength(120);
+            e.Property(a => a.Icon).HasColumnName("Icon").HasMaxLength(32).HasDefaultValue("clipboard");
+            e.Property(a => a.CreatedAt).HasColumnName("CreatedAt").HasDefaultValueSql("now()");
+            e.HasIndex(a => new { a.ProjectId, a.AuditId })
+                .HasDatabaseName("ProjectAuditLogs_Project_Audit_Id_idx");
+            e.HasOne(a => a.Project).WithMany(p => p.AuditLogs)
+                .HasForeignKey(a => a.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(a => a.ActorUser).WithMany()
+                .HasForeignKey(a => a.ActorUserId).OnDelete(DeleteBehavior.SetNull);
         });
                 b.Entity<ProjectInvite>(e =>
         {
@@ -98,6 +198,10 @@ public class AppDbContext : DbContext
             e.Property(x => x.UserId).HasColumnName("User_Id");
             e.Property(x => x.ProjectId).HasColumnName("Project_Id");
             e.Property(x => x.Role).HasColumnName("Role").HasDefaultValueSql("'member'");
+            e.Property(x => x.JoinedAt).HasColumnName("JoinedAt").HasDefaultValueSql("now()");
+            e.Property(x => x.JoinedVia).HasColumnName("JoinedVia").HasMaxLength(20).HasDefaultValue("added");
+            e.Property(x => x.Nickname).HasColumnName("Nickname").HasMaxLength(32);
+            e.Property(x => x.TimeoutUntil).HasColumnName("TimeoutUntil");
             e.HasOne(x => x.User).WithMany(u => u.ProjectMembers).HasForeignKey(x => x.UserId);
             e.HasOne(x => x.Project).WithMany(p => p.Members).HasForeignKey(x => x.ProjectId);
         });
