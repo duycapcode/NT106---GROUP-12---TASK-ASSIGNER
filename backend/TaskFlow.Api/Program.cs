@@ -94,6 +94,15 @@ builder.Services.AddAuthorization();
 builder.Services.AddSingleton<PresenceTracker>();
 builder.Services.AddSignalR();
 
+// AI (Ollama local hoặc API OpenAI-compatible, đổi trong mục "Ai" của cấu hình)
+builder.Services.Configure<TaskFlow.Api.Services.AiOptions>(builder.Configuration.GetSection("Ai"));
+builder.Services.AddHttpClient<TaskFlow.Api.Services.AiClient>((sp, http) =>
+{
+    var ai = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<TaskFlow.Api.Services.AiOptions>>().Value;
+    http.Timeout = TimeSpan.FromSeconds(ai.TimeoutSeconds);
+});
+builder.Services.AddScoped<TaskFlow.Api.Services.TaskAnalyzer>();
+
 // controllers
 builder.Services.AddControllers();
 
@@ -112,8 +121,7 @@ builder.Services.AddCors(options =>
 
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
-/*builder.Services.AddSwaggerGen(c =>
+builder.Services.AddSwaggerGen(c =>
 {
     c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
@@ -128,7 +136,7 @@ builder.Services.AddSwaggerGen();
     {
         [new OpenApiSecuritySchemeReference("Bearer", document)] = new List<string>()
     });
-});*/
+});
 
 var app = builder.Build();
 
