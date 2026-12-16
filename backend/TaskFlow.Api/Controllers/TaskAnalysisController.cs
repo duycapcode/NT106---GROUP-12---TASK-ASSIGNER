@@ -47,7 +47,7 @@ public class TaskAnalysisController : ControllerBase
         if (!TryGetUserId(out var me)) return Unauthorized();
         if (await FindAccessibleTask(id, me, ct) is null) return NotFound();
 
-        var latest = await _db.TaskAiAnalyses.AsNoTracking()
+        var latest = await _db.Set<TaskAiAnalysis>().AsNoTracking()
             .Where(a => a.TaskId == id)
             .OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.AnalysisId)
             .FirstOrDefaultAsync(ct);
@@ -106,10 +106,11 @@ public class TaskAnalysisController : ControllerBase
                 Model = _analyzer.ModelName,
                 CreatedAt = DateTime.UtcNow
             };
-            _db.TaskAiAnalyses.Add(analysis);
+            _db.Set<TaskAiAnalysis>().Add(analysis);
 
             // Chỉ điền giờ ước lượng khi chưa có, không ghi đè số người dùng đã nhập.
-            if (task.EstimatedHours is null) task.EstimatedHours = result.EstimatedHours;
+            var hours = _db.Entry(task).Property<decimal?>(AiModel.EstimatedHours);
+            if (hours.CurrentValue is null) hours.CurrentValue = result.EstimatedHours;
 
             await _db.SaveChangesAsync(ct);
             return Ok(AnalysisDto.From(analysis));
