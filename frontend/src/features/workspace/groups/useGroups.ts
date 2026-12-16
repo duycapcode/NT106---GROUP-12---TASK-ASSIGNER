@@ -2189,8 +2189,8 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     commit()
 
     const aiMember = findMember(g, AI_BOT_ID)
-    if (opts.autoReply !== false && aiMember && c.aiAccess && hasPerm(g, meId.value, 'USE_AI') && (AI_MENTION.test(text) || isAIChannel(c))) {
-      groupAi.reply(g, c, text, opts.threadParentId ?? null)
+    if (opts.autoReply !== false && aiMember && c.aiAccess && hasPerm(g, meId.value, 'USE_AI') && (AI_MENTION.test(text) || isAIChannel(c) || groupAi.repliesToBot(message))) {
+      groupAi.reply(g, c, text, opts.threadParentId ?? null, message)
     }
     return ok(message)
   }
