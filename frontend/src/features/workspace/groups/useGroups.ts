@@ -5,10 +5,12 @@ import { normalizeText } from '@/shared/utils/text'
 import { loadJSON, saveJSON } from '../composables/storage'
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
-import { ensureProject, projects, releaseProject, syncProject, syncTaskProjects } from '../tasks/taskStore'
+import { ensureProject, releaseProject, syncProject, syncTaskProjects } from '../tasks/taskStore'
 import { ApiError } from '@/features/auth/services/api'
 import { chatRealtime } from '@/services/ChatRealtimeService'
 import { resolveAvatarUrl } from '@/services/UserService'
+import { AI_TAG, createGroupAi } from './groupAiChat' // Trợ lý AI thật + bot AI TaskFlow
+import type { GroupAiResponder } from './groupAiService'
 import {
   addProjectMembers,
   assignMemberRole,
@@ -62,16 +64,6 @@ import {
   type ProjectSettings,
   type PublicProjectSummary,
 } from '@/services/ProjectService'
-import {
-  askGroupAi,
-  CONTEXT_MESSAGES,
-  describeGroupAiError,
-  detectMode,
-  getAiBot,
-  tasksContext,
-  type GroupAiReply,
-  type GroupAiResponder,
-} from './groupAiService'
 import {
   AI_BOT_ID,
   buildChannels,
@@ -135,8 +127,6 @@ const typing = ref<Record<string, string[]>>({})
 
 let loadedFor: string | null = null
 let aiDelay = 900
-/** Gọi AI thật (backend). null = chỉ dùng câu trả lời mẫu tại chỗ (dùng trong test). */
-let aiResponder: GroupAiResponder | null = askGroupAi
 
 const meId = computed(() => useAuth().user.value?.id ?? 'guest')
 const storageKey = (id: string) => `taskflow:groups:${id}`
@@ -196,7 +186,7 @@ function toApiMessage(row: ChannelMessageDto): Message {
   return {
     id: String(row.messageId),
     channelId: String(row.channelId),
-    authorId: row.authorId === aiBotUserId ? AI_BOT_ID : row.authorId,
+    authorId: groupAi.authorOf(row.authorId),
     at: row.sendAt,
     text: row.content,
     replyToId: row.replyToId ? String(row.replyToId) : null,
@@ -482,7 +472,7 @@ async function load(id: string, demo = false) {
 
   chatRealtime.connect()
   groupNotice.value = loadingGroups
-  loadAiBot()
+  groupAi.loadBot()
 
   try {
     const list = await getMyProjects()
@@ -640,14 +630,9 @@ function escapeRegExp(text: string): string {
 
 const stripDiacritics = normalizeText
 
-/* ---------------- Trợ lý AI ----------------
- * Gọi AI thật qua backend (tóm tắt kênh, lập kế hoạch, hỏi tự do). Không gọi được
- * (chế độ Khách, Ollama tắt...) thì trả lời bằng mẫu có sẵn bên dưới, kèm lý do. */
+/* ---------------- Trợ lý AI (mô phỏng) ---------------- */
 
-/** Gọi bot: @AI TaskFlow, @Trợ lý AI hoặc @AI (tên dài đứng trước để bỏ trọn cả tag). */
-const AI_MENTION = /@(ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
-/** Tag gợi ý trong khung soạn tin để gọi Trợ lý AI */
-export const AI_TAG = 'AI TaskFlow'
+const AI_MENTION = /@(trợ lý ai|ai)(?![\p{L}\p{N}])/iu
 
 function isAIChannel(channel: Channel): boolean {
   return /(^|-)ai$/.test(channel.name)
@@ -661,21 +646,15 @@ function planFor(topic: string): PlanItem[] {
   ]
 }
 
-/** Chủ đề kế hoạch: phần sau "kế hoạch (cho|về)", không có thì lấy tên nhóm. */
-function planTopic(group: Group, text: string): string {
-  const raw = text.replace(AI_MENTION, '').trim()
-  const match = raw.match(/kế\s*hoạch\s*(cho|về)?\s*(.+)/iu)
-  return (match?.[2] ?? group.name).replace(/[.?!]+$/, '').trim() || group.name
-}
-
-/** Câu trả lời mẫu tại chỗ, không cần AI. */
 function buildAIReply(group: Group, channel: Channel, text: string): { text: string; embed: MessageEmbed | null } {
   const plain = stripDiacritics(text)
   const { tasks } = useWorkspace()
   const open = tasks.value.filter((t) => t.status !== 'done').sort((a, b) => a.due.localeCompare(b.due))
 
-  if (detectMode(plain) === 'plan') {
-    const topic = planTopic(group, text)
+  if (/ke hoach|lap plan|plan|chia viec|phan cong/.test(plain)) {
+    const raw = text.replace(AI_MENTION, '').trim()
+    const match = raw.match(/kế\s*hoạch\s*(cho|về)?\s*(.+)/iu)
+    const topic = (match?.[2] ?? group.name).replace(/[.?!]+$/, '').trim() || group.name
     const nearest = open[0]
     return {
       text:
@@ -685,7 +664,7 @@ function buildAIReply(group: Group, channel: Channel, text: string): { text: str
     }
   }
 
-  if (detectMode(plain) === 'summary') {
+  if (/tom tat|summary|tong ket/.test(plain)) {
     const today = new Date().toDateString()
     const list = state.value.messages.filter(
       (m) => m.channelId === channel.id && !m.system && m.authorId !== AI_BOT_ID && new Date(m.at).toDateString() === today,
@@ -705,167 +684,26 @@ function buildAIReply(group: Group, channel: Channel, text: string): { text: str
   }
 }
 
-/** User_Id của tài khoản bot AI TaskFlow trên máy chủ: tin của nó hiển thị như tin của Trợ lý AI. */
-let aiBotUserId: string | null = null
-
-/** Hỏi máy chủ id của bot (một lần mỗi lần tải nhóm) rồi đổi các tin đã tải của bot sang Trợ lý AI. */
-function loadAiBot(): void {
-  getAiBot()
-    .then((id) => {
-      aiBotUserId = id
-      if (id) for (const m of state.value.messages) if (m.authorId === id) m.authorId = AI_BOT_ID
-    })
-    .catch(() => {})
-}
-
-/** Nhóm/kênh trên máy chủ có id dạng số; gửi kèm để backend lưu câu trả lời dưới tên bot. */
-function serverIds(group: Group, channel: Channel): { projectId?: number; channelId?: number } {
-  if (localOnly || !/^\d+$/.test(group.id) || !/^\d+$/.test(channel.id)) return {}
-  return { projectId: Number(group.id), channelId: Number(channel.id) }
-}
-
-/** Tin của bot: lấy từ máy chủ nếu đã lưu (cả nhóm thấy), không thì tin tạm chỉ người hỏi thấy. */
-function botMessage(channelId: string, r: Pick<GroupAiReply, 'saved'>, text: string, extra: Partial<Message>): Message {
-  if (r.saved) {
-    aiBotUserId = r.saved.authorId
-    return newMessage(channelId, AI_BOT_ID, r.saved.content, {
-      ...extra,
-      id: String(r.saved.messageId),
-      at: r.saved.sendAt,
-      replyToId: null,
-      onlyMe: false,
-    })
-  }
-  return newMessage(channelId, AI_BOT_ID, text, { ...extra, onlyMe: !localOnly })
-}
-
-function setAITyping(channelId: string, on: boolean): void {
-  const others = (typing.value[channelId] ?? []).filter((id) => id !== AI_BOT_ID)
-  typing.value = { ...typing.value, [channelId]: on ? [...others, AI_BOT_ID] : others }
-}
-
-/** Dữ liệu gửi cho AI: tin gần nhất trong kênh (bỏ tin hệ thống, tin của bot và các câu gọi bot). */
-function buildAIRequest(group: Group, channel: Channel, text: string) {
-  const mode = detectMode(stripDiacritics(text))
-  const messages = state.value.messages
-    .filter((m) => m.channelId === channel.id && !m.system && m.authorId !== AI_BOT_ID && m.text.trim() && !AI_MENTION.test(m.text))
-    .slice(-CONTEXT_MESSAGES)
-    .map((m) => ({ author: personOf(m.authorId).name, text: m.text, at: m.at }))
-
-  let tasks: string | undefined
-  if (mode === 'ask') {
-    const project = projects.find((p) => p.groupId === group.id)
-    if (project) {
-      const { tasks: all } = useWorkspace()
-      tasks = tasksContext(
-        all.value.filter((t) => t.projectId === project.id),
-        (id) => personOf(id).name,
-      )
-    }
-  }
-
-  return {
-    mode,
-    question: text.replace(AI_MENTION, '').trim() || text.trim(),
-    topic: mode === 'plan' ? planTopic(group, text) : undefined,
-    channelName: channel.name,
-    messages,
-    tasks,
-    ...serverIds(group, channel),
-  }
-}
-
 function scheduleAIReply(group: Group, channel: Channel, text: string, threadParentId: string | null): void {
   const channelId = channel.id
+  typing.value = { ...typing.value, [channelId]: [...(typing.value[channelId] ?? []), AI_BOT_ID] }
   const ownerKey = loadedFor
-  // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá thì bỏ câu trả lời
-  const stillHere = () => ownerKey === loadedFor && !!findGroup(group.id)
-  const post = (reply: { text: string; embed: MessageEmbed | null; saved?: GroupAiReply['saved'] }) => {
-    const m = botMessage(channelId, reply, reply.text, { embed: reply.embed, threadParentId })
-    if (!state.value.messages.some((x) => x.id === m.id)) state.value.messages.push(m)
+  setTimeout(() => {
+    typing.value = { ...typing.value, [channelId]: (typing.value[channelId] ?? []).filter((id) => id !== AI_BOT_ID) }
+    // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá
+    if (ownerKey !== loadedFor || !findGroup(group.id)) return
+    const reply = buildAIReply(group, channel, text)
+    state.value.messages.push(newMessage(channelId, AI_BOT_ID, reply.text, { embed: reply.embed, threadParentId }))
     commit()
-  }
-
-  setAITyping(channelId, true)
-
-  if (!aiResponder) {
-    setTimeout(() => {
-      setAITyping(channelId, false)
-      if (stillHere()) post(buildAIReply(group, channel, text))
-    }, aiDelay)
-    return
-  }
-
-  const req = buildAIRequest(group, channel, text)
-  aiResponder(req)
-    .then((r) => ({
-      text: r.text,
-      saved: r.saved,
-      embed: r.plan ? ({ type: 'plan', title: `Kế hoạch: ${req.topic}`, items: r.plan } as MessageEmbed) : null,
-    }))
-    .catch((e: unknown) => {
-      const why = describeGroupAiError(e)
-      if (req.mode === 'ask') return { text: why, embed: null }
-      // Tóm tắt / kế hoạch vẫn có bản đơn giản dùng được
-      const local = buildAIReply(group, channel, text)
-      return { text: `${why} Tạm trả lời bằng mẫu có sẵn:\n${local.text}`, embed: local.embed }
-    })
-    .then((reply) => {
-      setAITyping(channelId, false)
-      if (stillHere()) post(reply)
-    })
+  }, aiDelay)
 }
 
-/** Được gọi Trợ lý AI trong kênh này không (kênh bật AI và có quyền dùng AI). */
-function aiAllowed(group: Group, channel: Channel): boolean {
-  if (channel.type !== 'text' || !channel.aiAccess || !hasPerm(group, meId.value, 'USE_AI')) return false
-  // Nhóm cục bộ (Khách/demo) cần bot là thành viên; nhóm trên máy chủ dùng tài khoản bot AI TaskFlow
-  return !localOnly || !!findMember(group, AI_BOT_ID)
-}
-
-/**
- * Hỏi AI về một tin nhắn, giống "Hỏi Meta AI": AI đọc tin đó cùng các tin trước nó rồi trả lời
- * ngay dưới tin, kèm câu hỏi riêng nếu có. Ở nhóm trên máy chủ (đã cấu hình bot) câu trả lời được lưu
- * vào kênh cho cả nhóm thấy; không thì chỉ người hỏi thấy.
- */
-function askAIAboutMessage(messageId: string, question = ''): ActionResult<true> {
-  const target = state.value.messages.find((m) => m.id === messageId)
-  if (!target || target.system || target.authorId === AI_BOT_ID) return fail('Không phân tích được tin nhắn này.')
-  const group = state.value.groups.find((g) => g.channels.some((c) => c.id === target.channelId))
-  const channel = group?.channels.find((c) => c.id === target.channelId)
-  if (!group || !channel) return fail('Không tìm thấy kênh của tin nhắn.')
-  if (!aiAllowed(group, channel)) return fail('Kênh này chưa bật Trợ lý AI hoặc bạn chưa có quyền dùng AI.')
-  if ((typing.value[channel.id] ?? []).includes(AI_BOT_ID)) return fail('Trợ lý AI đang trả lời, chờ chút nhé.')
-
-  const channelId = channel.id
-  const ownerKey = loadedFor
-  const inChannel = state.value.messages.filter((m) => m.channelId === channelId && !m.system && m.authorId !== AI_BOT_ID && m.text.trim())
-  const before = inChannel.slice(0, Math.max(0, inChannel.indexOf(target))).slice(-15)
-  const line = (m: Message) => ({ author: personOf(m.authorId).name, text: m.text, at: m.at })
-  const req = {
-    mode: 'message' as const,
-    question: question.trim(),
-    target: line(target),
-    channelName: channel.name,
-    messages: before.map(line),
-    ...serverIds(group, channel),
-  }
-
-  setAITyping(channelId, true)
-  const answer: Promise<GroupAiReply> = aiResponder
-    ? aiResponder(req)
-    : Promise.reject(new Error('User chưa đăng nhập'))
-  answer
-    .catch((e: unknown): GroupAiReply => ({ text: describeGroupAiError(e), plan: null, saved: null }))
-    .then((r) => {
-      setAITyping(channelId, false)
-      if (ownerKey !== loadedFor || !state.value.messages.some((m) => m.id === messageId)) return
-      const m = botMessage(channelId, r, r.text, { replyToId: messageId, threadParentId: target.threadParentId ?? null })
-      if (!state.value.messages.some((x) => x.id === m.id)) state.value.messages.push(m)
-      commit()
-    })
-  return ok(true)
-}
+// Trợ lý AI (groupAiChat.ts): gọi AI thật, bot AI TaskFlow lưu câu trả lời vào kênh
+const groupAi = createGroupAi({
+  state, typing, owner: () => loadedFor, isLocal: () => localOnly, me: () => meId.value,
+  commit, newMessage, upsert: upsertChannelMessage, fromRow: toApiMessage, findGroup, findMember, hasPerm, personOf,
+  isAIChannel, localReply: buildAIReply, localSchedule: scheduleAIReply,
+})
 
 /* ---------------- Danh bạ ---------------- */
 
@@ -2317,12 +2155,10 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
         if (pendingTexts.get(channelId) === request) pendingTexts.delete(channelId)
         const saved = toApiMessage(row)
         upsertChannelMessage(saved)
+        groupAi.onSent(checked.value.g, checked.value.c, content, saved)
         if (!saved.threadParentId && saved.at > (state.value.readState[channelId] ?? '')) {
           state.value.readState[channelId] = saved.at
         }
-        // Trợ lý AI: gọi bằng @AI TaskFlow hoặc nhắn trong kênh AI
-        const { g, c } = checked.value
-        if (aiAllowed(g, c) && (AI_MENTION.test(content) || isAIChannel(c))) scheduleAIReply(g, c, content, saved.threadParentId ?? null)
         return ok(saved)
       } catch (error) {
         if (error instanceof ApiError) {
@@ -2353,7 +2189,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
 
     const aiMember = findMember(g, AI_BOT_ID)
     if (opts.autoReply !== false && aiMember && c.aiAccess && hasPerm(g, meId.value, 'USE_AI') && (AI_MENTION.test(text) || isAIChannel(c))) {
-      scheduleAIReply(g, c, text, opts.threadParentId ?? null)
+      groupAi.reply(g, c, text, opts.threadParentId ?? null)
     }
     return ok(message)
   }
@@ -3406,19 +3242,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     fetchAttachmentBlob,
     downloadAttachment,
     createPlanTasks,
-    askAIAboutMessage,
-    /** Kênh này gọi được Trợ lý AI không (để gợi ý tag @AI TaskFlow). */
-    canUseAI: (groupId: string, channelId: string): boolean => {
-      const g = state.value.groups.find((x) => x.id === groupId)
-      const c = g?.channels.find((x) => x.id === channelId)
-      return !!g && !!c && aiAllowed(g, c)
-    },
-    canAskAI: (message: Message): boolean => {
-      if (message.system || message.authorId === AI_BOT_ID) return false
-      const g = state.value.groups.find((x) => x.channels.some((c) => c.id === message.channelId))
-      const c = g?.channels.find((x) => x.id === message.channelId)
-      return !!g && !!c && aiAllowed(g, c)
-    },
+    ...groupAi.api,
     postEventCard,
     postTaskCard,
     canManageRole,
@@ -3467,9 +3291,8 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
 /** Chỉ dùng cho kiểm thử: nạp lại dữ liệu mẫu và chỉnh độ trễ của AI. */
 export function __resetGroups(options: { aiDelay?: number; aiResponder?: GroupAiResponder | null } = {}): void {
   loadedFor = null
+  groupAi.setResponder(options.aiResponder ?? null)
   if (options.aiDelay !== undefined) aiDelay = options.aiDelay
-  // Test mặc định dùng câu trả lời mẫu (không gọi mạng); muốn thử luồng AI thì truyền responder giả
-  aiResponder = options.aiResponder ?? null
   try {
     localStorage.removeItem(storageKey(meId.value))
   } catch {

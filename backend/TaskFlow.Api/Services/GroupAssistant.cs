@@ -148,9 +148,10 @@ public class GroupAssistant
 
     /// <summary>
     /// Nội dung tin bot lưu vào kênh (cột Content, tối đa 2000 ký tự, chỉ có chữ): kèm tin được hỏi và
-    /// danh sách việc của kế hoạch để ai mở kênh sau cũng đọc hiểu.
+    /// danh sách việc của kế hoạch (planAsText = false khi kế hoạch đã gửi thành thẻ) để ai mở kênh sau cũng đọc hiểu.
     /// </summary>
-    public static string ForChannel(string mode, GroupAiResult result, string? targetAuthor, string? targetText, string? topic)
+    public static string ForChannel(string mode, GroupAiResult result, string? targetAuthor, string? targetText, string? topic,
+        bool planAsText = true)
     {
         var sb = new StringBuilder();
         if (mode == "message" && !string.IsNullOrWhiteSpace(targetText))
@@ -160,7 +161,7 @@ public class GroupAssistant
             sb.Append("↪ Về tin của ").Append(targetAuthor).Append(": “").Append(quote).Append("”\n");
         }
         sb.Append(result.Text);
-        if (result.Plan is { Count: > 0 } plan)
+        if (planAsText && result.Plan is { Count: > 0 } plan)
         {
             sb.Append("\n\nKế hoạch: ").Append(topic);
             var i = 0;
