@@ -186,7 +186,7 @@ describe('Trợ lý: dữ liệu gửi cho AI', () => {
     const done = task({ title: 'Đã xong rồi', status: 'done' })
     const ctx = buildContext([other, today, late, toReview, done], PROJECTS, ME)
 
-    expect(ctx).toMatch(/^Tổng: 5 việc, 4 đang mở, 2 quá hạn, 2 đến hạn trong 3 ngày\. Việc của tôi đang mở: 2\./)
+    expect(ctx).toMatch(/^Tổng: 5 việc, 1 đã hoàn tất, 4 đang mở, 2 quá hạn, 2 đến hạn trong 3 ngày\. Việc của tôi đang mở: 2\./)
     expect(ctx).toContain(`- TF-${late.key} | Sửa lỗi đăng nhập | ĐÃ TRỄ 2 ngày (hạn `)
     expect(ctx).toContain('| Cần làm | Ưu tiên cao | Ra mắt sản phẩm | việc con 1/1')
     expect(ctx).toContain(`- TF-${today.key} | Ôn tập | HẠN HÔM NAY`)
