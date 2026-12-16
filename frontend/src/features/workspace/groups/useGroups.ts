@@ -433,6 +433,14 @@ function replaceGroup(detail: ProjectDetail): Group {
   return next
 }
 
+// Trợ lý AI (groupAiChat.ts): gọi AI thật, bot AI TaskFlow lưu câu trả lời vào kênh.
+// Phải tạo trước load(): watch(meId, load, { immediate: true }) gọi load() ngay khi nạp file.
+const groupAi = createGroupAi({
+  state, typing, owner: () => loadedFor, isLocal: () => localOnly, me: () => meId.value,
+  commit, newMessage, upsert: upsertChannelMessage, fromRow: toApiMessage, findGroup, findMember, hasPerm, personOf,
+  isAIChannel, localReply: buildAIReply, localSchedule: scheduleAIReply,
+})
+
 async function load(id: string, demo = false) {
   if (loadedFor === id) return
   loadedFor = id
@@ -697,13 +705,6 @@ function scheduleAIReply(group: Group, channel: Channel, text: string, threadPar
     commit()
   }, aiDelay)
 }
-
-// Trợ lý AI (groupAiChat.ts): gọi AI thật, bot AI TaskFlow lưu câu trả lời vào kênh
-const groupAi = createGroupAi({
-  state, typing, owner: () => loadedFor, isLocal: () => localOnly, me: () => meId.value,
-  commit, newMessage, upsert: upsertChannelMessage, fromRow: toApiMessage, findGroup, findMember, hasPerm, personOf,
-  isAIChannel, localReply: buildAIReply, localSchedule: scheduleAIReply,
-})
 
 /* ---------------- Danh bạ ---------------- */
 
