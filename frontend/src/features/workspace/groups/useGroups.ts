@@ -67,7 +67,9 @@ import {
   CONTEXT_MESSAGES,
   describeGroupAiError,
   detectMode,
+  getAiBot,
   tasksContext,
+  type GroupAiReply,
   type GroupAiResponder,
 } from './groupAiService'
 import {
@@ -194,7 +196,7 @@ function toApiMessage(row: ChannelMessageDto): Message {
   return {
     id: String(row.messageId),
     channelId: String(row.channelId),
-    authorId: row.authorId,
+    authorId: row.authorId === aiBotUserId ? AI_BOT_ID : row.authorId,
     at: row.sendAt,
     text: row.content,
     replyToId: row.replyToId ? String(row.replyToId) : null,
@@ -480,6 +482,7 @@ async function load(id: string, demo = false) {
 
   chatRealtime.connect()
   groupNotice.value = loadingGroups
+  loadAiBot()
 
   try {
     const list = await getMyProjects()
@@ -702,6 +705,40 @@ function buildAIReply(group: Group, channel: Channel, text: string): { text: str
   }
 }
 
+/** User_Id của tài khoản bot AI TaskFlow trên máy chủ: tin của nó hiển thị như tin của Trợ lý AI. */
+let aiBotUserId: string | null = null
+
+/** Hỏi máy chủ id của bot (một lần mỗi lần tải nhóm) rồi đổi các tin đã tải của bot sang Trợ lý AI. */
+function loadAiBot(): void {
+  getAiBot()
+    .then((id) => {
+      aiBotUserId = id
+      if (id) for (const m of state.value.messages) if (m.authorId === id) m.authorId = AI_BOT_ID
+    })
+    .catch(() => {})
+}
+
+/** Nhóm/kênh trên máy chủ có id dạng số; gửi kèm để backend lưu câu trả lời dưới tên bot. */
+function serverIds(group: Group, channel: Channel): { projectId?: number; channelId?: number } {
+  if (localOnly || !/^\d+$/.test(group.id) || !/^\d+$/.test(channel.id)) return {}
+  return { projectId: Number(group.id), channelId: Number(channel.id) }
+}
+
+/** Tin của bot: lấy từ máy chủ nếu đã lưu (cả nhóm thấy), không thì tin tạm chỉ người hỏi thấy. */
+function botMessage(channelId: string, r: Pick<GroupAiReply, 'saved'>, text: string, extra: Partial<Message>): Message {
+  if (r.saved) {
+    aiBotUserId = r.saved.authorId
+    return newMessage(channelId, AI_BOT_ID, r.saved.content, {
+      ...extra,
+      id: String(r.saved.messageId),
+      at: r.saved.sendAt,
+      replyToId: null,
+      onlyMe: false,
+    })
+  }
+  return newMessage(channelId, AI_BOT_ID, text, { ...extra, onlyMe: !localOnly })
+}
+
 function setAITyping(channelId: string, on: boolean): void {
   const others = (typing.value[channelId] ?? []).filter((id) => id !== AI_BOT_ID)
   typing.value = { ...typing.value, [channelId]: on ? [...others, AI_BOT_ID] : others }
@@ -734,6 +771,7 @@ function buildAIRequest(group: Group, channel: Channel, text: string) {
     channelName: channel.name,
     messages,
     tasks,
+    ...serverIds(group, channel),
   }
 }
 
@@ -742,10 +780,9 @@ function scheduleAIReply(group: Group, channel: Channel, text: string, threadPar
   const ownerKey = loadedFor
   // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá thì bỏ câu trả lời
   const stillHere = () => ownerKey === loadedFor && !!findGroup(group.id)
-  const post = (reply: { text: string; embed: MessageEmbed | null }) => {
-    state.value.messages.push(
-      newMessage(channelId, AI_BOT_ID, reply.text, { embed: reply.embed, threadParentId, onlyMe: !localOnly }),
-    )
+  const post = (reply: { text: string; embed: MessageEmbed | null; saved?: GroupAiReply['saved'] }) => {
+    const m = botMessage(channelId, reply, reply.text, { embed: reply.embed, threadParentId })
+    if (!state.value.messages.some((x) => x.id === m.id)) state.value.messages.push(m)
     commit()
   }
 
@@ -763,6 +800,7 @@ function scheduleAIReply(group: Group, channel: Channel, text: string, threadPar
   aiResponder(req)
     .then((r) => ({
       text: r.text,
+      saved: r.saved,
       embed: r.plan ? ({ type: 'plan', title: `Kế hoạch: ${req.topic}`, items: r.plan } as MessageEmbed) : null,
     }))
     .catch((e: unknown) => {
@@ -781,13 +819,14 @@ function scheduleAIReply(group: Group, channel: Channel, text: string, threadPar
 /** Được gọi Trợ lý AI trong kênh này không (kênh bật AI và có quyền dùng AI). */
 function aiAllowed(group: Group, channel: Channel): boolean {
   if (channel.type !== 'text' || !channel.aiAccess || !hasPerm(group, meId.value, 'USE_AI')) return false
-  // Nhóm cục bộ (Khách/demo) cần bot là thành viên; nhóm trên máy chủ chưa có tài khoản bot
+  // Nhóm cục bộ (Khách/demo) cần bot là thành viên; nhóm trên máy chủ dùng tài khoản bot AI TaskFlow
   return !localOnly || !!findMember(group, AI_BOT_ID)
 }
 
 /**
  * Hỏi AI về một tin nhắn, giống "Hỏi Meta AI": AI đọc tin đó cùng các tin trước nó rồi trả lời
- * ngay dưới tin, kèm câu hỏi riêng nếu có. Câu trả lời chỉ người hỏi thấy (không lưu lên máy chủ).
+ * ngay dưới tin, kèm câu hỏi riêng nếu có. Ở nhóm trên máy chủ (đã cấu hình bot) câu trả lời được lưu
+ * vào kênh cho cả nhóm thấy; không thì chỉ người hỏi thấy.
  */
 function askAIAboutMessage(messageId: string, question = ''): ActionResult<true> {
   const target = state.value.messages.find((m) => m.id === messageId)
@@ -809,24 +848,20 @@ function askAIAboutMessage(messageId: string, question = ''): ActionResult<true>
     target: line(target),
     channelName: channel.name,
     messages: before.map(line),
+    ...serverIds(group, channel),
   }
 
   setAITyping(channelId, true)
-  const answer: Promise<string> = aiResponder
-    ? aiResponder(req).then((r) => r.text)
+  const answer: Promise<GroupAiReply> = aiResponder
+    ? aiResponder(req)
     : Promise.reject(new Error('User chưa đăng nhập'))
   answer
-    .catch((e: unknown) => describeGroupAiError(e))
-    .then((text) => {
+    .catch((e: unknown): GroupAiReply => ({ text: describeGroupAiError(e), plan: null, saved: null }))
+    .then((r) => {
       setAITyping(channelId, false)
       if (ownerKey !== loadedFor || !state.value.messages.some((m) => m.id === messageId)) return
-      state.value.messages.push(
-        newMessage(channelId, AI_BOT_ID, text, {
-          replyToId: messageId,
-          threadParentId: target.threadParentId ?? null,
-          onlyMe: !localOnly,
-        }),
-      )
+      const m = botMessage(channelId, r, r.text, { replyToId: messageId, threadParentId: target.threadParentId ?? null })
+      if (!state.value.messages.some((x) => x.id === m.id)) state.value.messages.push(m)
       commit()
     })
   return ok(true)

@@ -143,6 +143,38 @@ public class GroupAssistant
 
     // ---------------------------------------------------------------- phần thuần, có thể kiểm thử riêng
 
+    /// <summary>Tên hiển thị của bot trong kênh.</summary>
+    public const string BotName = "AI TaskFlow";
+
+    /// <summary>
+    /// Nội dung tin bot lưu vào kênh (cột Content, tối đa 2000 ký tự, chỉ có chữ): kèm tin được hỏi và
+    /// danh sách việc của kế hoạch để ai mở kênh sau cũng đọc hiểu.
+    /// </summary>
+    public static string ForChannel(string mode, GroupAiResult result, string? targetAuthor, string? targetText, string? topic)
+    {
+        var sb = new StringBuilder();
+        if (mode == "message" && !string.IsNullOrWhiteSpace(targetText))
+        {
+            var quote = Regex.Replace(targetText, @"\s+", " ").Trim();
+            if (quote.Length > 120) quote = quote[..120].TrimEnd() + "…";
+            sb.Append("↪ Về tin của ").Append(targetAuthor).Append(": “").Append(quote).Append("”\n");
+        }
+        sb.Append(result.Text);
+        if (result.Plan is { Count: > 0 } plan)
+        {
+            sb.Append("\n\nKế hoạch: ").Append(topic);
+            var i = 0;
+            foreach (var item in plan)
+            {
+                var due = DateOnly.ParseExact(item.Due, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                var pr = item.Priority switch { "high" => "Ưu tiên cao", "low" => "Ưu tiên thấp", _ => "Trung bình" };
+                sb.Append($"\n{++i}. {item.Title} (hạn {due:dd/MM}, {pr})");
+            }
+        }
+        var s = sb.ToString();
+        return s.Length <= 2000 ? s : s[..1999] + "…";
+    }
+
     private static readonly string[] WeekdayNames =
         { "Chủ nhật", "thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy" };
 

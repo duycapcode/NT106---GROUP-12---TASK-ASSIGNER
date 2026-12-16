@@ -2,6 +2,10 @@ using System.Collections.Concurrent;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using TaskFlow.Api.Data;
+using TaskFlow.Api.Models;
 using TaskFlow.Api.Services;
 
 namespace TaskFlow.Api.Controllers;
@@ -37,11 +41,20 @@ public class GroupAiRequest
 
     /// <summary>Hôm nay theo giờ máy người dùng.</summary>
     public DateTime? Today { get; set; }
+
+    /// <summary>Nhóm và kênh trên máy chủ. Có cả hai (và đã cấu hình bot) thì câu trả lời được lưu vào kênh
+    /// dưới tên bot "AI TaskFlow" cho cả nhóm thấy.</summary>
+    public int? ProjectId { get; set; }
+    public int? ChannelId { get; set; }
 }
 
-public record GroupAiResponse(string Text, IReadOnlyList<GroupPlanItem>? Plan, string Model);
+/// <param name="Saved">Tin của bot đã lưu vào kênh; null nếu không lưu (nhóm cục bộ hoặc chưa cấu hình bot).</param>
+public record GroupAiResponse(string Text, IReadOnlyList<GroupPlanItem>? Plan, string Model, ChannelMessageDto? Saved = null);
 
-/// <summary>Trợ lý AI trong kênh chat nhóm. Chỉ đọc dữ liệu gửi lên, không ghi gì vào DB.</summary>
+/// <summary>
+/// Trợ lý AI trong kênh chat nhóm. Chỉ ghi vào DB một việc: lưu câu trả lời vào kênh dưới tên bot
+/// (khi gửi kèm ProjectId/ChannelId), sau khi kiểm tra người hỏi được gửi tin và dùng AI trong kênh đó.
+/// </summary>
 [ApiController]
 [Authorize]
 [Route("api/ai")]
@@ -52,11 +65,42 @@ public class GroupAssistantController : ControllerBase
 
     private readonly GroupAssistant _assistant;
     private readonly AiClient _ai;
+    private readonly AppDbContext _db;
+    private readonly AiOptions _opt;
 
-    public GroupAssistantController(GroupAssistant assistant, AiClient ai)
+    public GroupAssistantController(GroupAssistant assistant, AiClient ai, AppDbContext db, IOptions<AiOptions> opt)
     {
         _assistant = assistant;
         _ai = ai;
+        _db = db;
+        _opt = opt.Value;
+    }
+
+    /// <summary>Tài khoản bot đã cấu hình và có trong bảng Users chưa.</summary>
+    private async Task<Guid?> BotIdAsync(CancellationToken ct) =>
+        Guid.TryParse(_opt.BotUserId, out var id) && await _db.Users.AnyAsync(u => u.UserId == id, ct) ? id : null;
+
+    /// <summary>Thông tin bot cho frontend (để nhận ra tin của bot khi tải lịch sử kênh).</summary>
+    [HttpGet("bot")]
+    public async Task<IActionResult> Bot(CancellationToken ct) =>
+        Ok(new { userId = await BotIdAsync(ct), name = GroupAssistant.BotName });
+
+    /// <summary>Người hỏi có được để bot trả lời công khai trong kênh này không. null = được.</summary>
+    private async Task<IActionResult?> CheckPostAccessAsync(Guid userId, int projectId, int channelId, CancellationToken ct)
+    {
+        var access = await ProjectAccess.LoadContextAsync(_db, projectId, userId, lockMemberForShare: false, ct);
+        if (access is null) return NotFound(new { error = "Không tìm thấy nhóm." });
+        var ch = await _db.Channels.AsNoTracking()
+            .Where(c => c.ChannelId == channelId && c.ProjectId == projectId)
+            .Select(c => new { c.Type, c.IsPrivate, c.AiAccess, AllowedRoleIds = c.AllowedRoles.Select(r => r.RoleId).ToList() })
+            .SingleOrDefaultAsync(ct);
+        if (ch is null) return NotFound(new { error = "Không tìm thấy kênh." });
+        if (!access.CanSeeChannel(ch.IsPrivate, ch.AllowedRoleIds)) return StatusCode(403, new { error = "Bạn không có quyền xem kênh này." });
+        if (ch.Type == "voice" || !ch.AiAccess) return StatusCode(403, new { error = "Kênh này chưa bật Trợ lý AI." });
+        if (access.IsTimedOut) return StatusCode(403, new { error = "Bạn đang bị tạm khoá chat trong nhóm này." });
+        if (!access.Has("SEND_MESSAGES") || !access.Has("USE_AI")) return StatusCode(403, new { error = "Bạn chưa có quyền dùng Trợ lý AI trong kênh này." });
+        if (ch.Type == "announcement" && !access.Has("MANAGE_CHANNELS")) return StatusCode(403, new { error = "Chỉ người quản lý kênh mới đăng được thông báo." });
+        return null;
     }
 
     [HttpPost("group")]
@@ -74,6 +118,18 @@ public class GroupAssistantController : ControllerBase
             return BadRequest(new { error = "Câu hỏi đang trống." });
         if (mode == "message" && string.IsNullOrWhiteSpace(req.Target?.Text))
             return BadRequest(new { error = "Thiếu tin nhắn cần phân tích." });
+
+        if (req.ProjectId.HasValue != req.ChannelId.HasValue)
+            return BadRequest(new { error = "Cần gửi cả ProjectId và ChannelId." });
+        if (!Guid.TryParse(user, out var userId)) return Unauthorized();
+
+        // Kiểm tra quyền trước khi gọi AI (AI chạy CPU mất vài chục giây)
+        Guid? botId = null;
+        if (req.ProjectId is int pid && req.ChannelId is int cid)
+        {
+            if (await CheckPostAccessAsync(userId, pid, cid, ct) is { } denied) return denied;
+            botId = await BotIdAsync(ct);
+        }
 
         if (!InFlight.TryAdd(user, 0))
             return Conflict(new { error = "Trợ lý đang trả lời yêu cầu trước của bạn, vui lòng chờ." });
@@ -95,7 +151,18 @@ public class GroupAssistantController : ControllerBase
                     channel, new GroupChatLine(req.Target!.Author.Trim(), req.Target.Text, req.Target.At), req.Question, lines, today, ct),
                 _ => await _assistant.AskAsync(channel, req.Question.Trim(), lines, req.Tasks, today, ct),
             };
-            return Ok(new GroupAiResponse(result.Text, result.Plan, _ai.ModelName));
+            ChannelMessageDto? saved = null;
+            if (botId is Guid bot && req.ProjectId is int projectId && req.ChannelId is int channelId)
+            {
+                var content = GroupAssistant.ForChannel(mode, result, req.Target?.Author, req.Target?.Text, req.Topic);
+                var msg = new ProjectMessage { ProjectId = projectId, ChannelId = channelId, SentByUserId = bot, Content = content };
+                _db.ProjectMessages.Add(msg);
+                // Không dùng token của người dùng (có thể đã huỷ) để khỏi mất câu trả lời đã tạo xong
+                await _db.SaveChangesAsync(CancellationToken.None);
+                saved = new ChannelMessageDto(msg.MessageId, msg.ProjectId, msg.ChannelId, bot, GroupAssistant.BotName,
+                    msg.Content, msg.SendAt, null);
+            }
+            return Ok(new GroupAiResponse(result.Text, result.Plan, _ai.ModelName, saved));
         }
         catch (AiException ex) when (ex.Failure == AiFailure.Unavailable)
         {

@@ -27,4 +27,8 @@ public class AiOptions
     /// <summary>Cửa sổ ngữ cảnh (token) cho Ollama. Mặc định của Ollama là 4096, có thể cắt mất dữ liệu công việc
     /// gửi kèm câu hỏi. Mọi lời gọi phải dùng cùng một số, nếu không Ollama sẽ nạp lại model (mất khoảng 20 giây).</summary>
     public int NumCtx { get; set; } = 8192;
+
+    /// <summary>User_Id của bot "AI TaskFlow" (tạo bằng Data/sql/002_ai_bot_user.sql). Câu trả lời của Trợ lý AI
+    /// được lưu vào kênh nhóm dưới tên bot cho cả nhóm thấy; để trống thì chỉ người hỏi thấy.</summary>
+    public string BotUserId { get; set; } = "00000000-0000-4000-a000-00000000a1a1";
 }
