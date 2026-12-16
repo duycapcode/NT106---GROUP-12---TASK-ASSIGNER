@@ -226,3 +226,32 @@ describe('Bot AI TaskFlow lưu câu trả lời vào kênh', () => {
     expect(calls[0].projectId).toBeUndefined()
   })
 })
+
+describe('Trả lời (Reply) tin của AI', () => {
+  beforeEach(() => vi.useRealTimers())
+
+  it('trả lời một tin của AI thì AI tự trả lời lại vào tin đó, có kèm câu trả lời trước', async () => {
+    setup(fakeResponder(async (req) => ({ text: req.messages.length ? 'Lần 2' : 'Lần 1', plan: null })))
+    g.sendMessage('g-launch', 'c-general', '@AI TaskFlow ai làm slide?')
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    const first = lastIn('c-general')
+
+    // Không có @AI TaskFlow, chỉ bấm Trả lời vào tin của AI
+    const mine = g.sendMessage('g-launch', 'c-general', 'Còn phần báo cáo thì sao?', { replyToId: first.id })
+    if (!mine.ok) throw new Error(mine.error)
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    const req = calls[1]
+    expect(req.question).toBe('Còn phần báo cáo thì sao?')
+    expect(req.messages.at(-1)).toMatchObject({ author: 'AI TaskFlow', text: first.text })
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    expect(lastIn('c-general').replyToId).toBe(mine.value.id)
+  })
+
+  it('trả lời tin của người khác thì AI không tự trả lời', async () => {
+    setup(fakeResponder(async () => ({ text: 'Ok', plan: null })))
+    const human = g.channelMessages('c-general').find((m) => m.authorId !== AI_BOT_ID && !m.system)!
+    g.sendMessage('g-launch', 'c-general', 'Đồng ý nhé', { replyToId: human.id })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(calls).toHaveLength(0)
+  })
+})
