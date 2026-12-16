@@ -19,6 +19,7 @@ public class TaskItem
     public Guid? ReviewerUserId { get; set; }
     public DateTime? CreatedAt { get; set; }
     public DateTime? FinishedAt { get; set; }
+    public decimal? EstimatedHours { get; set; }    // giờ ước lượng (AI hoặc người nhập)
     public Project Project { get; set; } = default!;
     public AppUser? CreatedByUser { get; set; }
     public AppUser? AssignedToUser { get; set; }
@@ -27,6 +28,7 @@ public class TaskItem
     public ICollection<TaskComment> Comments { get; set; } = new List<TaskComment>();
     public ICollection<TaskHistoryEntry> History { get; set; } = new List<TaskHistoryEntry>();
     public ICollection<TaskMessage> Messages { get; set; } = new List<TaskMessage>();
+    public ICollection<TaskAiAnalysis> AiAnalyses { get; set; } = new List<TaskAiAnalysis>();
 }
 
 public class TaskSubtask

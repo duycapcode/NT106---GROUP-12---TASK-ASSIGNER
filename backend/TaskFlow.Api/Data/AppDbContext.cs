@@ -31,6 +31,7 @@ public class AppDbContext : DbContext
     public DbSet<ProjectBan> ProjectBans => Set<ProjectBan>();
     public DbSet<CalendarEvent> CalendarEvents => Set<CalendarEvent>();
     public DbSet<CalendarEventMember> CalendarEventMembers => Set<CalendarEventMember>();
+    public DbSet<TaskAiAnalysis> TaskAiAnalyses => Set<TaskAiAnalysis>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -245,6 +246,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.ReviewerUserId).HasColumnName("ReviewerUser");
             e.Property(x => x.CreatedAt).HasColumnName("CreatedAt");
             e.Property(x => x.FinishedAt).HasColumnName("FinishedAt");
+            e.Property(x => x.EstimatedHours).HasColumnName("EstimatedHours");
 
             e.HasOne(x => x.Project).WithMany(p => p.Tasks)
                 .HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.NoAction);
@@ -449,6 +451,21 @@ public class AppDbContext : DbContext
             e.HasOne(x => x.Project).WithMany(p => p.TaskMessages).HasForeignKey(x => x.ProjectId);
             e.HasOne(x => x.Task).WithMany(t => t.Messages).HasForeignKey(x => x.TaskId);
             e.HasOne(x => x.SentByUser).WithMany(u => u.TaskMessages).HasForeignKey(x => x.SentByUserId);
+        });
+
+        b.Entity<TaskAiAnalysis>(e =>
+        {
+            e.ToTable("Task_AiAnalyses", "public");
+            e.HasKey(x => x.AnalysisId);
+            e.Property(x => x.AnalysisId).HasColumnName("Analysis_Id").ValueGeneratedOnAdd();
+            e.Property(x => x.TaskId).HasColumnName("Task_Id");
+            e.Property(x => x.EstimatedHours).HasColumnName("EstimatedHours");
+            e.Property(x => x.Feasibility).HasColumnName("Feasibility");
+            e.Property(x => x.Reason).HasColumnName("Reason");
+            e.Property(x => x.StepsJson).HasColumnName("StepsJson");
+            e.Property(x => x.Model).HasColumnName("Model");
+            e.Property(x => x.CreatedAt).HasColumnName("CreatedAt").HasDefaultValueSql("now()");
+            e.HasOne(x => x.Task).WithMany(t => t.AiAnalyses).HasForeignKey(x => x.TaskId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<FileItem>(e =>
