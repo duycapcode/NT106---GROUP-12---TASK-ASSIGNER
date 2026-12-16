@@ -182,3 +182,17 @@ describe('Hỏi AI về một tin nhắn (kiểu Meta AI)', () => {
     if (rule) expect(g.canAskAI(rule)).toBe(false)
   })
 })
+
+describe('Tag @AI TaskFlow', () => {
+  beforeEach(() => vi.useRealTimers())
+
+  it('gọi được AI bằng @AI TaskFlow, câu hỏi gửi đi đã bỏ trọn tag', async () => {
+    setup(fakeResponder(async () => ({ text: 'Có 3 việc đang mở.', plan: null })))
+    expect(g.canUseAI('g-launch', 'c-general')).toBe(true)
+    expect(g.canUseAI('g-launch', 'c-rules')).toBe(false)
+    g.sendMessage('g-launch', 'c-general', '@AI TaskFlow còn bao nhiêu việc đang mở?')
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    expect(calls[0].question).toBe('còn bao nhiêu việc đang mở?')
+    expect(g.splitMentions('g-launch', '@AI TaskFlow ơi').filter((p) => p.mention).map((p) => p.text)).toEqual(['@AI TaskFlow'])
+  })
+})

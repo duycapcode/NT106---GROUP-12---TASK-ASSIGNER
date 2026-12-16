@@ -641,7 +641,10 @@ const stripDiacritics = normalizeText
  * Gọi AI thật qua backend (tóm tắt kênh, lập kế hoạch, hỏi tự do). Không gọi được
  * (chế độ Khách, Ollama tắt...) thì trả lời bằng mẫu có sẵn bên dưới, kèm lý do. */
 
-const AI_MENTION = /@(trợ lý ai|ai)(?![\p{L}\p{N}])/iu
+/** Gọi bot: @AI TaskFlow, @Trợ lý AI hoặc @AI (tên dài đứng trước để bỏ trọn cả tag). */
+const AI_MENTION = /@(ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
+/** Tag gợi ý trong khung soạn tin để gọi Trợ lý AI */
+export const AI_TAG = 'AI TaskFlow'
 
 function isAIChannel(channel: Channel): boolean {
   return /(^|-)ai$/.test(channel.name)
@@ -3273,7 +3276,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
   function splitMentions(groupId: string, text: string): { text: string; mention: boolean; me: boolean }[] {
     const g = findGroup(groupId)
     if (!g) return [{ text, mention: false, me: false }]
-    const names = new Set<string>(['everyone', 'Trợ lý AI'])
+    const names = new Set<string>(['everyone', 'Trợ lý AI', AI_TAG])
     for (const m of g.members) {
       names.add(personOf(m.userId).name)
       if (m.nickname) names.add(m.nickname)
@@ -3369,6 +3372,12 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     downloadAttachment,
     createPlanTasks,
     askAIAboutMessage,
+    /** Kênh này gọi được Trợ lý AI không (để gợi ý tag @AI TaskFlow). */
+    canUseAI: (groupId: string, channelId: string): boolean => {
+      const g = state.value.groups.find((x) => x.id === groupId)
+      const c = g?.channels.find((x) => x.id === channelId)
+      return !!g && !!c && aiAllowed(g, c)
+    },
     canAskAI: (message: Message): boolean => {
       if (message.system || message.authorId === AI_BOT_ID) return false
       const g = state.value.groups.find((x) => x.channels.some((c) => c.id === message.channelId))
