@@ -39,6 +39,10 @@ public class AppDbContext : DbContext
             e.Property(x => x.ProjectId).HasColumnName("Project_Id").ValueGeneratedOnAdd();
             e.Property(x => x.ProjectName).HasColumnName("ProjectName");
             e.Property(x => x.Color).HasMaxLength(7);
+            e.Property(x => x.IsPublic).HasColumnName("IsPublic").HasDefaultValue(false);
+            e.HasIndex(x => x.ProjectId)
+                .HasDatabaseName("Projects_Public_Project_Id_idx")
+                .HasFilter("\"IsPublic\" = true");
             e.Property(x => x.Description).HasColumnName("Description");
             e.Property(x => x.Status).HasColumnName("Status");
             e.Property(x => x.StartDate).HasColumnName("StartDate");

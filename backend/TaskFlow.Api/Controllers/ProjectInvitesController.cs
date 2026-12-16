@@ -16,21 +16,60 @@ public record JoinProjectInviteRequest(string? Code);
 [Route("api")]
 public class ProjectInvitesController(AppDbContext db) : ControllerBase
 {
+    private async Task<IActionResult?> AuthorizeOwnerAsync(int projectId, Guid userId, CancellationToken ct)
+    {
+        var member = await db.ProjectMembers
+            .Where(m => m.ProjectId == projectId && m.UserId == userId)
+            .Select(m => new { m.Role })
+            .SingleOrDefaultAsync(ct);
+
+        if (member is null || await db.ProjectBans.AnyAsync(b => b.ProjectId == projectId && b.UserId == userId, ct))
+            return NotFound();
+        if (member.Role != "owner")
+            return Forbid();
+
+        return null;
+    }
+
+    [HttpGet("projects/{id:int}/invites")]
+    public async Task<IActionResult> List(int id, CancellationToken ct)
+    {
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
+            return Unauthorized();
+
+        if (await AuthorizeOwnerAsync(id, userId, ct) is IActionResult denied)
+            return denied;
+
+        var invites = await (
+            from i in db.ProjectInvites.AsNoTracking()
+            where i.ProjectId == id && i.RevokedAt == null
+            join u in db.Users.AsNoTracking() on i.CreatedBy equals (Guid?)u.UserId into authors
+            from u in authors.DefaultIfEmpty()
+            orderby i.InviteId descending
+            select new
+            {
+                i.InviteId,
+                i.Code,
+                i.CreatedBy,
+                CreatedByUsername = u != null ? u.Username : "",
+                i.CreatedAt,
+                i.ExpiresAt,
+                i.MaxUses,
+                i.Uses
+            }
+        ).ToListAsync(ct);
+
+        return Ok(invites);
+    }
+
     [HttpPost("projects/{id:int}/invites")]
     public async Task<IActionResult> Create(int id, CreateProjectInviteRequest request, CancellationToken ct)
     {
         if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
             return Unauthorized();
 
-        var member = await db.ProjectMembers
-            .Where(m => m.ProjectId == id && m.UserId == userId)
-            .Select(m => new { m.Role })
-            .SingleOrDefaultAsync(ct);
-
-        if (member is null)
-            return NotFound();
-        if (member.Role != "owner")
-            return Forbid();
+        if (await AuthorizeOwnerAsync(id, userId, ct) is IActionResult denied)
+            return denied;
 
         var now = DateTime.UtcNow;
         if (request.Hours is int hours && (hours < 1 || hours > (DateTime.MaxValue - now).TotalHours))
@@ -51,7 +90,88 @@ public class ProjectInvitesController(AppDbContext db) : ControllerBase
 
         return StatusCode(StatusCodes.Status201Created, new
         {
-            invite.InviteId, invite.ProjectId, invite.Code, invite.ExpiresAt, invite.MaxUses
+            invite.InviteId, invite.ProjectId, invite.Code, invite.CreatedAt, invite.ExpiresAt, invite.MaxUses
+        });
+    }
+
+    [HttpDelete("projects/{id:int}/invites/{rawCode}")]
+    public async Task<IActionResult> Revoke(int id, string rawCode, CancellationToken ct)
+    {
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
+            return Unauthorized();
+        if (!Guid.TryParse(rawCode, out var code))
+            return BadRequest("Mã mời không đúng định dạng.");
+
+        if (await AuthorizeOwnerAsync(id, userId, ct) is IActionResult denied)
+            return denied;
+
+        var updated = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE public."ProjectInvites"
+            SET "RevokedAt" = clock_timestamp()
+            WHERE "Project_Id" = {id}
+              AND "Code" = {code}
+              AND "RevokedAt" IS NULL
+            """, ct);
+
+        if (updated == 0 && !await db.ProjectInvites.AnyAsync(i => i.ProjectId == id && i.Code == code, ct))
+            return NotFound("Không tìm thấy mã mời.");
+
+        return NoContent();
+    }
+
+    [HttpGet("invites/{rawCode}")]
+    public async Task<IActionResult> Preview(string rawCode, CancellationToken ct)
+    {
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
+            return Unauthorized();
+        if (!Guid.TryParse(rawCode, out var code))
+            return BadRequest("Mã mời không đúng định dạng.");
+
+        var info = await (
+            from i in db.ProjectInvites.AsNoTracking()
+            join p in db.Projects.AsNoTracking() on i.ProjectId equals p.ProjectId
+            where i.Code == code
+            select new
+            {
+                i.ProjectId,
+                i.ExpiresAt,
+                i.RevokedAt,
+                i.MaxUses,
+                i.Uses,
+                Name = p.ProjectName,
+                Description = p.Description ?? "",
+                p.Color,
+                MemberCount = p.Members.Count(),
+                AlreadyMember = p.Members.Any(m => m.UserId == userId),
+                IsBanned = db.ProjectBans.Any(b => b.ProjectId == p.ProjectId && b.UserId == userId)
+            }
+        ).SingleOrDefaultAsync(ct);
+
+        if (info is null)
+            return NotFound("Không tìm thấy mã mời.");
+        if (info.IsBanned)
+            return Forbid();
+
+        if (!info.AlreadyMember)
+        {
+            var now = DateTime.UtcNow;
+            if (info.RevokedAt is not null ||
+                (info.ExpiresAt is DateTime exp && exp <= now) ||
+                (info.MaxUses is int max && info.Uses >= max))
+            {
+                return Conflict("Mã mời đã hết hạn, bị thu hồi hoặc hết lượt.");
+            }
+        }
+
+        return Ok(new
+        {
+            info.ProjectId,
+            info.Name,
+            info.Description,
+            info.Color,
+            info.MemberCount,
+            info.AlreadyMember,
+            info.ExpiresAt
         });
     }
 

@@ -79,11 +79,14 @@ function go(groupId: string, channelId?: string): void {
 
 /** Chuẩn hoá URL: thiếu nhóm/kênh hoặc kênh không còn quyền xem → chuyển đến kênh hợp lệ. */
 watch(
-  () => [route.params.groupId, route.params.channelId, store.groups.value.length] as const,
+  () => [route.params.groupId, route.params.channelId, store.groups.value.length, store.groupNotice.value] as const,
   () => {
-    if (route.meta.view !== 'group-chat') return
+    if (route.meta.view !== 'group-chat' || store.groupNotice.value) return
     const groups = store.groups.value
-    if (!groups.length) return
+    if (!groups.length) {
+      if (route.params.groupId) router.replace({ name: 'team' })
+      return
+    }
     const g = group.value
     if (!g) {
       const fallback = groups.find((x) => x.id === lastChannel.value.__group) ?? groups[0]
@@ -137,18 +140,20 @@ function openChannelModal(categoryId: string | null): void {
   channelModal.value = true
 }
 
-function leave(): void {
+watch(() => route.params.groupId, () => { leaveOpen.value = false })
+
+async function leave(): Promise<void> {
   const g = group.value
-  if (!g) return
-  const r = store.leaveGroup(g.id)
+  if (!g || store.isLeaving(g.id)) return
+  const actor = store.meId.value
+  const r = await store.leaveFromForm(g.id)
+  if (actor !== store.meId.value) return
   if (!r.ok) {
     toast.show(r.error, 'error')
     return
   }
   toast.show(`Bạn đã rời “${g.name}”.`)
-  const next = store.groups.value[0]
-  if (next) go(next.id)
-  else router.push({ name: 'team' })
+  // Watcher phía trên chọn kênh còn quyền xem nếu người dùng vẫn ở nhóm vừa rời.
 }
 
 function mention(name: string): void {

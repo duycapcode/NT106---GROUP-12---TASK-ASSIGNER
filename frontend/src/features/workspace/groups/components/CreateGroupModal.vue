@@ -3,12 +3,15 @@ import { computed, ref, watch } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import BaseModal from '../../components/BaseModal.vue'
+import ToggleSwitch from '../../components/ToggleSwitch.vue'
 import { DISCOVER_GROUPS, GROUP_COLORS, GROUP_TEMPLATES} from '../data'
 import { useGroups } from '../useGroups'
 import type { Group, GroupTemplate } from '../types'
 import GroupIcon from './GroupIcon.vue'
 import MemberSelect from './MemberSelect.vue'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { normalizeText } from '@/shared/utils/text'
+import type { PublicProjectSummary } from '@/services/ProjectService'
 
 const open = defineModel<boolean>('open', { required: true })
 
@@ -32,9 +35,15 @@ const template = ref<GroupTemplate>('project')
 const name = ref('')
 const description = ref('')
 const color = ref(GROUP_COLORS[0])
+const isPublic = ref(false)
 const members = ref<string[]>([])
 const code = ref('')
 const error = ref('')
+const discoverQuery = ref('')
+const publicGroups = ref<PublicProjectSummary[]>([])
+const loadingPublic = ref(false)
+const publicError = ref('')
+const joiningPublicId = ref<number | null>(null)
 
 watch(open, (isOpen) => {
   if (!isOpen) return
@@ -44,9 +53,13 @@ watch(open, (isOpen) => {
   name.value = ''
   description.value = ''
   color.value = GROUP_COLORS[store.groups.value.length % GROUP_COLORS.length]
+  isPublic.value = false
   members.value = []
   code.value = ''
   error.value = ''
+  discoverQuery.value = ''
+  publicError.value = ''
+  joiningPublicId.value = null
 })
 
 watch(tab, () => (error.value = ''))
@@ -55,6 +68,38 @@ const joined = computed(() => new Set(store.groups.value.map((g) => g.id)))
 
 const { isGuest } = useAuth()
 const submitting = ref(false)
+
+watch(
+  [open, tab, isGuest],
+  async ([isOpen, currentTab, guest], _prev, onCleanup) => {
+    if (!isOpen || currentTab !== 'join' || guest) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+
+    loadingPublic.value = true
+    publicError.value = ''
+    try {
+      const r = await store.loadPublicGroups(controller.signal)
+      if (controller.signal.aborted) return
+      if (!r.ok) {
+        if (r.error) publicError.value = r.error
+        return
+      }
+      publicGroups.value = r.value
+    } finally {
+      if (!controller.signal.aborted) loadingPublic.value = false
+    }
+  },
+  { immediate: true },
+)
+
+const filteredPublicGroups = computed(() => {
+  const q = normalizeText(discoverQuery.value.trim())
+  if (!q) return publicGroups.value
+  return publicGroups.value.filter(
+    (g) => normalizeText(g.name).includes(q) || normalizeText(g.description).includes(q),
+  )
+})
 
 async function submit() {
   if (submitting.value) return
@@ -71,8 +116,9 @@ async function submit() {
       name: name.value,
       description: description.value,
       color: color.value,
+      isPublic: isPublic.value,
       template: isGuest.value ? template.value : 'blank',
-      memberIds: isGuest.value ? members.value : []
+      memberIds: members.value
     })
 
     if (!r.ok) {
@@ -105,6 +151,26 @@ async function joinWith(value: string): Promise<void> {
   }
 }
 
+async function joinPublic(projectId: number): Promise<void> {
+  if (submitting.value) return
+  error.value = ''
+  submitting.value = true
+  joiningPublicId.value = projectId
+
+  try {
+    const r = await store.joinPublicFromForm(projectId)
+    if (!r.ok) {
+      error.value = r.error
+      return
+    }
+    emit('created', r.value)
+    open.value = false
+  } finally {
+    joiningPublicId.value = null
+    submitting.value = false
+  }
+}
+
 </script>
 
 <template>
@@ -112,7 +178,7 @@ async function joinWith(value: string): Promise<void> {
     v-model:open="open"
     wide
     :title="tab === 'create' ? 'Tạo nhóm mới' : 'Tham gia nhóm'"
-    :description="tab === 'create' ? 'Nhóm là nơi bạn và mọi người trò chuyện, chia việc và họp.' : (isGuest ? 'Nhập mã mời hoặc chọn một nhóm công khai.' : 'Nhập mã mời hoặc liên kết để tham gia nhóm.')"  >
+    :description="tab === 'create' ? 'Nhóm là nơi bạn và mọi người trò chuyện, chia việc và họp.' : 'Nhập mã mời hoặc chọn một nhóm công khai.'">
     <div class="tabs" role="tablist" aria-label="Tạo hoặc tham gia">
       <button type="button" role="tab" :aria-selected="tab === 'create'" class="tabs__btn" :class="{ 'is-active': tab === 'create' }" @click="tab = 'create'">
         <AppIcon name="plus" :size="16" /> Tạo nhóm
@@ -192,7 +258,14 @@ async function joinWith(value: string): Promise<void> {
           <label class="ws-label" for="g-desc">Mô tả (không bắt buộc)</label>
           <input id="g-desc" v-model="description" class="ws-input" maxlength="160" placeholder="Nhóm này dùng để làm gì?" />
         </div>
-        <MemberSelect v-if="isGuest" v-model="members" label="Thêm thành viên" />  
+        <div class="pub-row">
+          <div class="pub-row__text">
+            <strong>Nhóm công khai</strong>
+            <small>Cho phép mọi người tìm thấy và tham gia từ mục Khám phá.</small>
+          </div>
+          <ToggleSwitch v-model="isPublic" label="Nhóm công khai" data-test="group-public" />
+        </div>
+        <MemberSelect v-model="members" :exclude="[store.meId.value]" label="Thêm thành viên (không bắt buộc)" />
       </template>
 
       <template v-else>
@@ -220,6 +293,44 @@ async function joinWith(value: string): Promise<void> {
               </span>
               <span v-if="joined.has(`g-${d.code.toLowerCase()}`)" class="ws-chip">Đã tham gia</span>
               <button v-else type="button" class="discover__btn" :data-test="`join-${d.code}`" @click="joinWith(d.code)">Tham gia</button>
+            </li>
+          </ul>
+        </div>
+        <div v-else class="discover-real">
+          <div class="discover__head">
+            <span class="ws-label">Khám phá nhóm công khai</span>
+            <input
+              v-model="discoverQuery"
+              type="search"
+              class="ws-input discover__search"
+              placeholder="Tìm nhóm công khai…"
+              aria-label="Tìm nhóm công khai"
+              data-test="discover-search"
+            />
+          </div>
+          <p v-if="loadingPublic" class="discover__hint">Đang tải danh sách nhóm công khai…</p>
+          <p v-else-if="publicError" class="discover__hint discover__hint--err">{{ publicError }}</p>
+          <p v-else-if="!filteredPublicGroups.length" class="discover__hint">
+            {{ publicGroups.length ? 'Không có nhóm công khai nào khớp từ khoá.' : 'Chưa có nhóm công khai nào.' }}
+          </p>
+          <ul v-else class="discover">
+            <li v-for="d in filteredPublicGroups" :key="d.projectId" class="discover__item">
+              <GroupIcon :group="{ name: d.name, color: d.color, icon: null }" :size="44" />
+              <span class="discover__text">
+                <strong>{{ d.name }}</strong>
+                <small>{{ d.description ? `${d.description} · ` : '' }}{{ d.memberCount }} thành viên</small>
+              </span>
+              <span v-if="joined.has(String(d.projectId)) || d.joined" class="ws-chip">Đã tham gia</span>
+              <button
+                v-else
+                type="button"
+                class="discover__btn"
+                :disabled="submitting"
+                :data-test="`join-public-${d.projectId}`"
+                @click="joinPublic(d.projectId)"
+              >
+                {{ joiningPublicId === d.projectId ? 'Đang vào…' : 'Tham gia' }}
+              </button>
             </li>
           </ul>
         </div>
@@ -428,6 +539,70 @@ async function joinWith(value: string): Promise<void> {
 
 .discover__btn:hover {
   filter: brightness(1.08);
+}
+
+.discover__btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.pub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--ws-border);
+  border-radius: 0.875rem;
+  background: var(--ws-surface-2);
+}
+
+.pub-row__text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.pub-row__text strong {
+  font-size: 0.9375rem;
+}
+
+.pub-row__text small {
+  color: var(--ws-text-3);
+  font-size: 0.8125rem;
+}
+
+.discover-real {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.discover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.discover__search {
+  max-width: 14rem;
+  height: 2.125rem;
+  font-size: 0.8125rem;
+}
+
+.discover__hint {
+  margin: 0;
+  padding: 0.75rem 0.875rem;
+  border: 1px dashed var(--ws-border);
+  border-radius: 0.875rem;
+  color: var(--ws-text-3);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+.discover__hint--err {
+  color: var(--ws-danger);
 }
 
 .error {
