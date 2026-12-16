@@ -1,4 +1,5 @@
-import { apiFetch } from '@/features/auth/services/api'
+import { ApiError, apiFetch } from '@/features/auth/services/api'
+import type { ChannelMessageDto } from '@/services/ProjectService'
 import { STATUS_LABELS } from '../data/constants'
 import { daysUntil, shortDate } from '../tasks/taskFormat'
 import type { Task } from '../types'
@@ -31,11 +32,16 @@ export interface GroupAiRequest {
   messages: GroupAiLine[]
   /** Công việc đang mở của nhóm, mỗi việc một dòng (chỉ gửi khi hỏi tự do) */
   tasks?: string
+  /** Nhóm/kênh trên máy chủ: có thì backend lưu câu trả lời vào kênh dưới tên bot AI TaskFlow */
+  projectId?: number
+  channelId?: number
 }
 
 export interface GroupAiReply {
   text: string
   plan: PlanItem[] | null
+  /** Tin của bot đã lưu vào kênh (cả nhóm thấy); không có thì câu trả lời chỉ người hỏi thấy */
+  saved?: ChannelMessageDto | null
 }
 
 export type GroupAiResponder = (req: GroupAiRequest) => Promise<GroupAiReply>
@@ -51,7 +57,7 @@ export const askGroupAi: GroupAiResponder = async (req) => {
   const res = (await apiFetch('/ai/group', {
     method: 'POST',
     body: JSON.stringify({ ...req, today: todayISO() }),
-  })) as { text: string; plan: { title: string; due: string; priority: string }[] | null }
+  })) as { text: string; plan: { title: string; due: string; priority: string }[] | null; saved?: ChannelMessageDto | null }
 
   return {
     text: res.text,
@@ -62,7 +68,14 @@ export const askGroupAi: GroupAiResponder = async (req) => {
           priority: (PRIORITIES.has(p.priority) ? p.priority : 'medium') as PlanItem['priority'],
         }))
       : null,
+    saved: res.saved ?? null,
   }
+}
+
+/** Id tài khoản bot AI TaskFlow trên máy chủ (null nếu chưa cấu hình). */
+export async function getAiBot(): Promise<string | null> {
+  const res = (await apiFetch('/ai/bot')) as { userId: string | null }
+  return res.userId ?? null
 }
 
 const PLAN_WORDS = /ke hoach|lap plan|plan|chia viec|phan cong/
@@ -96,10 +109,13 @@ export function describeGroupAiError(e: unknown): string {
   if (/chưa đăng nhập/i.test(message)) return 'Cần đăng nhập tài khoản thật để dùng AI (chế độ Khách chưa dùng được).'
   if (e instanceof TypeError || /failed to fetch|networkerror/i.test(message))
     return 'Mình chưa kết nối được máy chủ, hãy kiểm tra backend đã chạy chưa.'
-  const status = Number(/API Error: (\d{3})/.exec(message)?.[1])
+  const status = e instanceof ApiError ? e.status : Number(/API Error: (\d{3})/.exec(message)?.[1])
   switch (status) {
     case 401:
       return 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.'
+    case 403:
+    case 404:
+      return 'Bạn chưa dùng được Trợ lý AI trong kênh này (kênh tắt AI hoặc thiếu quyền).'
     case 409:
       return 'Mình đang trả lời yêu cầu trước của bạn, chờ chút nhé.'
     case 502:
