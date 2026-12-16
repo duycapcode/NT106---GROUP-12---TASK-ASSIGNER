@@ -135,6 +135,8 @@ export interface Message {
   edited?: boolean
   /** Tin hệ thống: "X đã tham gia nhóm" */
   system?: boolean
+  /** Câu trả lời của Trợ lý AI chỉ người hỏi nhìn thấy (không lưu lên máy chủ) */
+  onlyMe?: boolean
 }
 
 export interface Invite {
