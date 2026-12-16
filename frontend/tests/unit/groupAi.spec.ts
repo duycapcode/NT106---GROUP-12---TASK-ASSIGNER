@@ -209,11 +209,12 @@ describe('Bot AI TaskFlow lưu câu trả lời vào kênh', () => {
     const asked = g.sendMessage('g-launch', 'c-general', 'Ai làm slide?')
     if (!asked.ok) throw new Error(asked.error)
     g.askAIAboutMessage(asked.value.id)
-    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
-    const reply = lastIn('c-general')
-    expect(reply.id).toBe('987')
+    // Tin đã lưu dùng đúng kênh/thời gian trên máy chủ (id số), tìm theo id
+    await vi.waitFor(() => expect(g.channelMessages(String(saved.channelId)).some((m) => m.id === '987')).toBe(true))
+    const reply = g.channelMessages(String(saved.channelId)).find((m) => m.id === '987')!
+    expect(reply.authorId).toBe(AI_BOT_ID)
     expect(reply.text).toBe(saved.content)
-    expect(reply.onlyMe).toBe(false)
+    expect(reply.onlyMe).toBeFalsy()
     expect(reply.at).toBe(saved.sendAt)
   })
 

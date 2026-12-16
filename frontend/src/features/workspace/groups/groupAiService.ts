@@ -35,6 +35,9 @@ export interface GroupAiRequest {
   /** Nhóm/kênh trên máy chủ: có thì backend lưu câu trả lời vào kênh dưới tên bot AI TaskFlow */
   projectId?: number
   channelId?: number
+  /** Tin bot trả lời vào (hỏi AI về một tin) và luồng chứa câu hỏi */
+  replyToId?: number
+  threadParentId?: number
 }
 
 export interface GroupAiReply {
