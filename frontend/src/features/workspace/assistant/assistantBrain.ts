@@ -229,6 +229,8 @@ export interface ContextOptions {
   /** Gửi chi tiết việc của người khác (mặc định có) */
   includeTeam?: boolean
   today?: string
+  /** Tên người phụ trách theo id: thiếu tên thì AI không trả lời được "ai làm việc này" và hay đoán bừa */
+  nameOf?: (id: string) => string
 }
 
 /**
@@ -236,7 +238,7 @@ export interface ContextOptions {
  * số liệu tổng đã được đếm sẵn để AI khỏi phải tự đếm.
  */
 export function buildContext(all: Task[], projects: Project[], me: string, opts: ContextOptions = {}): string {
-  const { includeTeam = true, today = todayISO() } = opts
+  const { includeTeam = true, today = todayISO(), nameOf } = opts
   const open = all.filter(isOpen).sort(byDueThenPriority)
   const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? 'không rõ'
   const line = (t: Task) => {
@@ -244,7 +246,8 @@ export function buildContext(all: Task[], projects: Project[], me: string, opts:
     // Ghi rõ bằng chữ để model nhỏ khỏi phải tự so ngày
     const when = d < 0 ? `ĐÃ TRỄ ${-d} ngày` : d === 0 ? 'HẠN HÔM NAY' : `còn ${d} ngày`
     const subs = t.subtasks.length ? ` | việc con ${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}` : ''
-    return `- TF-${t.key} | ${t.title.slice(0, 120)} | ${when} (hạn ${shortDate(t.due)}) | ${STATUS_LABELS[t.status]} | ${PRIORITY_LABELS[t.priority]} | ${projectName(t.projectId)}${subs}`
+    const who = !nameOf ? '' : ` | người làm: ${!t.assigneeId ? 'chưa giao' : t.assigneeId === me ? 'tôi' : nameOf(t.assigneeId)}`
+    return `- TF-${t.key} | ${t.title.slice(0, 120)} | ${when} (hạn ${shortDate(t.due)}) | ${STATUS_LABELS[t.status]} | ${PRIORITY_LABELS[t.priority]} | ${projectName(t.projectId)}${who}${subs}`
   }
 
   // Tách riêng việc của tôi: model 4B hay lẫn việc người khác vào câu trả lời "tôi nên làm gì"
@@ -256,7 +259,7 @@ export function buildContext(all: Task[], projects: Project[], me: string, opts:
   const hiddenOthers = others.length - shownOthers.length
 
   const head =
-    `Tổng: ${all.length} việc, ${open.length} đang mở, ${open.filter(isOverdue).length} quá hạn, ` +
+    `Tổng: ${all.length} việc, ${all.length - open.length} đã hoàn tất, ${open.length} đang mở, ${open.filter(isOverdue).length} quá hạn, ` +
     `${open.filter((t) => isDueWithin(t, SOON_DAYS)).length} đến hạn trong ${SOON_DAYS} ngày. ` +
     `Việc của tôi đang mở: ${own.length}.`
   const section = (title: string, list: Task[], empty: string) =>

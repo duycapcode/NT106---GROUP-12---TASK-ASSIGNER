@@ -2,6 +2,8 @@ import { ref, shallowRef, watch } from 'vue'
 import { useProfile } from '../composables/useProfile'
 import { useTasks } from '../tasks/taskStore'
 import { QUICK_LABELS, buildContext, greet, needsTeam, quickAnswer, type QuickKind, type TaskRef } from './assistantBrain'
+import { useGroups } from '../groups/useGroups'
+import { factAnswer } from './assistantFacts'
 import { describeAssistantError, streamChat, warmUp as requestWarmUp, type ChatTurn } from './assistantService'
 
 /* =============================================================
@@ -93,7 +95,15 @@ export function useAssistant() {
   const store = useTasks()
   const { user, profile, firstName } = useProfile()
 
+  const groups = useGroups()
   load(user.value?.id ?? 'guest')
+
+  const nameOf = (id: string) => groups.person(id).name
+  /** Những người có việc trong danh sách, để nhận ra tên trong câu hỏi ("Huy đang làm gì?") */
+  const peopleInTasks = () =>
+    [...new Set(store.tasks.value.map((t) => t.assigneeId).filter((x): x is string => !!x))].map((id) => ({ id, name: nameOf(id) }))
+  const contextFor = (includeTeam: boolean) =>
+    buildContext(store.tasks.value, store.projects, store.meId.value, { includeTeam, nameOf })
 
   const greeting = () => greet(store.tasks.value, store.meId.value, firstName.value)
 
@@ -113,7 +123,7 @@ export function useAssistant() {
     lastWarmUp = Date.now()
     // Cùng dữ liệu sẽ gửi khi hỏi (thường chỉ việc của tôi) để model đọc quen trước
     void requestWarmUp(
-      buildContext(store.tasks.value, store.projects, store.meId.value, { includeTeam: false }),
+      contextFor(false),
       profile.value.displayName,
     )
   }
@@ -123,6 +133,15 @@ export function useAssistant() {
     if (!q || busy.value) return
     const quick = matchQuick(q)
     if (quick) return askQuick(quick)
+    // Hỏi dữ kiện (hạn, ai làm, đếm, danh sách): trả lời bằng code từ dữ liệu thật, không để AI đoán
+    const fact = factAnswer({
+      question: q, tasks: store.tasks.value, projects: store.projects, me: store.meId.value, nameOf, people: peopleInTasks(),
+    })
+    if (fact) {
+      push({ role: 'user', kind: 'user', text: q })
+      push({ role: 'bot', kind: 'quick', text: fact.text, tasks: fact.tasks })
+      return
+    }
     push({ role: 'user', kind: 'user', text: q })
     const turns = toTurns(messages.value)
     // Chỉ gửi việc của người khác khi câu hỏi (hoặc câu hỏi ngay trước) nhắc tới nhóm
@@ -137,7 +156,7 @@ export function useAssistant() {
     try {
       await streamChat({
         messages: turns,
-        context: buildContext(store.tasks.value, store.projects, store.meId.value, { includeTeam }),
+        context: contextFor(includeTeam),
         userName: profile.value.displayName,
         signal: ac.signal,
         onChunk: (t) => {
