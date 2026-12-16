@@ -24,6 +24,9 @@ const deleteOpen = computed({
   },
 })
 const newCategory = ref('')
+const savingId = ref<string | null>(null)
+const deletingId = ref<string | null>(null)
+const addingCategory = ref(false)
 
 const canManage = computed(() => store.can(props.group.id, 'MANAGE_CHANNELS'))
 const sections = computed(() => [
@@ -41,19 +44,31 @@ function edit(c: Channel): void {
   draft.value = { name: c.name, topic: c.topic, private: c.private, allowedRoleIds: [...c.allowedRoleIds] }
 }
 
-function save(c: Channel): void {
-  const r = store.updateChannel(props.group.id, c.id, { ...draft.value })
-  if (!r.ok) {
-    toast.show(r.error, 'error')
-    return
+async function save(c: Channel): Promise<void> {
+  if (savingId.value) return
+  savingId.value = c.id
+  try {
+    const r = await store.updateChannelFromForm(props.group.id, c.id, { ...draft.value })
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return
+    }
+    toast.show('Đã lưu kênh.')
+    editing.value = null
+  } finally {
+    savingId.value = null
   }
-  toast.show('Đã lưu kênh.')
-  editing.value = null
 }
 
-function toggleAI(c: Channel, on: boolean): void {
-  const r = store.updateChannel(props.group.id, c.id, { aiAccess: on })
-  if (!r.ok) toast.show(r.error, 'error')
+async function toggleAI(c: Channel, on: boolean): Promise<void> {
+  if (savingId.value) return
+  savingId.value = c.id
+  try {
+    const r = await store.updateChannelFromForm(props.group.id, c.id, { aiAccess: on })
+    if (!r.ok) toast.show(r.error, 'error')
+  } finally {
+    savingId.value = null
+  }
 }
 
 function toggleDraftRole(id: string): void {
@@ -61,22 +76,33 @@ function toggleDraftRole(id: string): void {
   draft.value.allowedRoleIds = list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
 }
 
-function remove(): void {
+async function remove(): Promise<void> {
   const c = deleting.value
-  if (!c) return
-  const r = store.deleteChannel(props.group.id, c.id)
-  if (r.ok) toast.show('Đã xoá kênh.')
-  else toast.show(r.error, 'error')
+  if (!c || deletingId.value) return
+  deletingId.value = c.id
+  try {
+    const r = await store.deleteChannelFromForm(props.group.id, c.id)
+    if (r.ok) toast.show('Đã xoá kênh.')
+    else toast.show(r.error, 'error')
+  } finally {
+    deletingId.value = null
+  }
 }
 
-function addCategory(): void {
-  const r = store.createCategory(props.group.id, newCategory.value)
-  if (!r.ok) {
-    toast.show(r.error, 'error')
-    return
+async function addCategory(): Promise<void> {
+  if (addingCategory.value) return
+  addingCategory.value = true
+  try {
+    const r = await store.createCategoryFromForm(props.group.id, newCategory.value)
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return
+    }
+    newCategory.value = ''
+    toast.show('Đã tạo danh mục.')
+  } finally {
+    addingCategory.value = false
   }
-  newCategory.value = ''
-  toast.show('Đã tạo danh mục.')
 }
 
 function openCreate(categoryId: string | null): void {
@@ -173,8 +199,8 @@ function openCreate(categoryId: string | null): void {
               </button>
             </div>
             <div class="edit__actions">
-              <button type="button" class="gs-btn gs-btn--sm" @click="editing = null">Huỷ</button>
-              <button type="submit" class="gs-btn gs-btn--primary gs-btn--sm">Lưu</button>
+              <button type="button" class="gs-btn gs-btn--sm" :disabled="savingId === c.id" @click="editing = null">Huỷ</button>
+              <button type="submit" class="gs-btn gs-btn--primary gs-btn--sm" :disabled="savingId === c.id">{{ savingId === c.id ? 'Đang lưu…' : 'Lưu' }}</button>
             </div>
           </form>
         </li>
@@ -186,7 +212,7 @@ function openCreate(categoryId: string | null): void {
       <label class="ws-label" for="newcat">Tạo danh mục mới</label>
       <div class="newcat__row">
         <input id="newcat" v-model="newCategory" class="ws-input" maxlength="30" placeholder="VD: Tài nguyên" @keydown.enter.prevent="addCategory" />
-        <button type="submit" class="gs-btn" :disabled="!newCategory.trim()">Tạo danh mục</button>
+        <button type="submit" class="gs-btn" :disabled="!newCategory.trim() || addingCategory">{{ addingCategory ? 'Đang tạo…' : 'Tạo danh mục' }}</button>
       </div>
     </form>
 

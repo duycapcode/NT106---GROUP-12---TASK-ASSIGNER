@@ -23,9 +23,8 @@ const loadingInvites = ref(false)
 const invitesError = ref('')
 let inviteAbort: AbortController | null = null
 
-const canManageInvites = computed(() =>
-  isGuest.value ? store.can(props.group.id, 'MANAGE_MEMBERS') : props.group.ownerId === store.meId.value,
-)
+const canManageInvites = computed(() => store.can(props.group.id, 'MANAGE_MEMBERS'))
+const canManageBans = computed(() => store.can(props.group.id, 'MANAGE_MEMBERS'))
 
 async function refreshInvites(): Promise<void> {
   inviteAbort?.abort()
@@ -102,28 +101,124 @@ function expiry(iso: string | null): string {
 /* ----- Kiểm duyệt ----- */
 const isAdmin = computed(() => store.can(props.group.id, 'ADMINISTRATOR'))
 const word = ref('')
+const savingAutomod = ref(false)
 
-function patch(p: Partial<Group['automod']>): void {
-  const r = store.updateAutomod(props.group.id, p)
-  if (!r.ok) toast.show(r.error, 'error')
+async function patch(p: Partial<Group['automod']>): Promise<boolean> {
+  if (savingAutomod.value) return false
+  savingAutomod.value = true
+  try {
+    const r = await store.updateAutomodFromForm(props.group.id, p)
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return false
+    }
+    return true
+  } finally {
+    savingAutomod.value = false
+  }
 }
 
-function addWord(): void {
+async function addWord(): Promise<void> {
   const w = word.value.trim().toLocaleLowerCase('vi')
   if (!w || props.group.automod.blockedWords.includes(w)) return
-  patch({ blockedWords: [...props.group.automod.blockedWords, w] })
-  word.value = ''
+  if (await patch({ blockedWords: [...props.group.automod.blockedWords, w] })) {
+    word.value = ''
+  }
 }
 
 /* ----- Cấm ----- */
-function unban(userId: string): void {
-  const r = store.unban(props.group.id, userId)
-  if (r.ok) toast.show(`Đã gỡ cấm ${store.person(userId).name}.`)
-  else toast.show(r.error, 'error')
+const loadingBans = ref(false)
+const bansError = ref('')
+const unbanningId = ref<string | null>(null)
+let banAbort: AbortController | null = null
+
+async function refreshBans(): Promise<void> {
+  banAbort?.abort()
+  banAbort = null
+  bansError.value = ''
+
+  if (props.section !== 'bans' || isGuest.value || !canManageBans.value) {
+    loadingBans.value = false
+    return
+  }
+
+  const controller = new AbortController()
+  banAbort = controller
+  loadingBans.value = true
+  try {
+    const r = await store.loadGroupBans(props.group.id, controller.signal)
+    if (controller.signal.aborted || banAbort !== controller) return
+    if (!r.ok) bansError.value = r.error
+  } finally {
+    if (banAbort === controller) {
+      loadingBans.value = false
+      banAbort = null
+    }
+  }
+}
+
+watch(
+  () => [props.section, props.group.id, isGuest.value, canManageBans.value] as const,
+  () => void refreshBans(),
+  { immediate: true },
+)
+
+async function unban(userId: string): Promise<void> {
+  if (unbanningId.value) return
+  unbanningId.value = userId
+  try {
+    const r = await store.unbanFromForm(props.group.id, userId)
+    if (r.ok) toast.show(`Đã gỡ cấm ${store.person(userId).name}.`)
+    else toast.show(r.error, 'error')
+  } finally {
+    unbanningId.value = null
+  }
 }
 
 /* ----- Nhật ký ----- */
 const auditQuery = ref('')
+const loadingAudit = ref(false)
+const auditError = ref('')
+let auditAbort: AbortController | null = null
+
+async function refreshAuditLogs(): Promise<void> {
+  auditAbort?.abort()
+  auditAbort = null
+  auditError.value = ''
+
+  if (props.section !== 'audit' || isGuest.value || !isAdmin.value) {
+    loadingAudit.value = false
+    return
+  }
+
+  const controller = new AbortController()
+  auditAbort = controller
+  loadingAudit.value = true
+  try {
+    const r = await store.loadGroupAuditLogs(props.group.id, controller.signal)
+    if (controller.signal.aborted || auditAbort !== controller) return
+    if (!r.ok) auditError.value = r.error
+  } finally {
+    if (auditAbort === controller) {
+      loadingAudit.value = false
+      auditAbort = null
+    }
+  }
+}
+
+watch(
+  () => [props.section, props.group.id, isGuest.value, isAdmin.value] as const,
+  () => void refreshAuditLogs(),
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  banAbort?.abort()
+  banAbort = null
+  auditAbort?.abort()
+  auditAbort = null
+})
+
 const audit = computed(() => {
   const q = auditQuery.value.trim().toLocaleLowerCase('vi')
   return props.group.auditLog.filter((a) => !q || `${store.person(a.actorId).name} ${a.action} ${a.target}`.toLocaleLowerCase('vi').includes(q))
@@ -268,15 +363,22 @@ const audit = computed(() => {
     </header>
     <section class="gs-card">
       <ul class="rows" data-test="ban-list">
+        <li v-if="bansError" class="gs-row">
+          <div class="gs-row__text"><strong>{{ bansError }}</strong></div>
+          <button type="button" class="gs-btn gs-btn--sm" @click="refreshBans">Thử lại</button>
+        </li>
         <li v-for="b in group.bans" :key="b.userId" class="gs-row">
           <PersonAvatar :person="store.person(b.userId)" :size="36" />
           <div class="gs-row__text">
             <strong>{{ store.person(b.userId).name }}</strong>
             <small>Bị cấm {{ formatDate(b.at) }} bởi {{ store.person(b.by).name }}{{ b.reason ? ` · “${b.reason}”` : '' }}</small>
           </div>
-          <button type="button" class="gs-btn gs-btn--sm" :data-test="`unban-${b.userId}`" @click="unban(b.userId)">Gỡ cấm</button>
+          <button type="button" class="gs-btn gs-btn--sm" :disabled="unbanningId === b.userId" :data-test="`unban-${b.userId}`" @click="unban(b.userId)">
+            {{ unbanningId === b.userId ? 'Đang gỡ…' : 'Gỡ cấm' }}
+          </button>
         </li>
-        <li v-if="!group.bans.length" class="gs-empty">Không có ai bị cấm. 🎉</li>
+        <li v-if="loadingBans && !group.bans.length" class="gs-empty">Đang tải danh sách cấm…</li>
+        <li v-else-if="!bansError && !group.bans.length" class="gs-empty">Không có ai bị cấm. 🎉</li>
       </ul>
     </section>
   </div>
@@ -297,6 +399,10 @@ const audit = computed(() => {
     </div>
     <section class="gs-card">
       <ol class="rows" data-test="audit-list">
+        <li v-if="auditError" class="gs-row">
+          <div class="gs-row__text"><strong>{{ auditError }}</strong></div>
+          <button type="button" class="gs-btn gs-btn--sm" @click="refreshAuditLogs">Thử lại</button>
+        </li>
         <li v-for="a in audit" :key="a.id" class="gs-row">
           <span class="audit-icon"><AppIcon :name="a.icon" :size="16" /></span>
           <div class="gs-row__text">
@@ -306,7 +412,8 @@ const audit = computed(() => {
             <small>{{ formatMessageTime(a.at) }}</small>
           </div>
         </li>
-        <li v-if="!audit.length" class="gs-empty">Chưa có hoạt động nào.</li>
+        <li v-if="loadingAudit && !audit.length" class="gs-empty">Đang tải nhật ký hoạt động…</li>
+        <li v-else-if="!auditError && !audit.length" class="gs-empty">Chưa có hoạt động nào.</li>
       </ol>
     </section>
   </div>

@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TaskFlow.Api.Data;
 using TaskFlow.Api.Models;
+using TaskFlow.Api.Services;
 
 namespace TaskFlow.Api.Controllers;
 
@@ -36,15 +37,17 @@ public class TasksController(AppDbContext db) : ControllerBase
         if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var actorId))
             return Unauthorized();
 
-        var result = await ActiveMember(projectId, actorId, false)
-            .Select(m => new
-            {
-                Tasks = m.Project.Tasks.OrderBy(t => t.TaskId).ToList()
-            })
-            .SingleOrDefaultAsync(ct);
+        var access = await ProjectAccess.LoadContextAsync(db, projectId, actorId, lockMemberForShare: false, ct);
+        if (access is null) return NotFound();
+        if (!access.Has("VIEW_TASKS")) return Forbid();
 
-        if (result is null) return NotFound();
-        return Ok(result.Tasks.Select(ToDto).ToList());
+        var tasks = await db.Tasks
+            .AsNoTracking()
+            .Where(t => t.ProjectId == projectId)
+            .OrderBy(t => t.TaskId)
+            .ToListAsync(ct);
+
+        return Ok(tasks.Select(ToDto).ToList());
     }
 
     [HttpPost]
@@ -65,13 +68,13 @@ public class TasksController(AppDbContext db) : ControllerBase
             return BadRequest("Trạng thái không hợp lệ.");
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var actor = await ActiveMember(projectId, actorId, true).SingleOrDefaultAsync(ct);
-        if (actor is null) return NotFound();
-        if (actor.Role is not ("owner" or "member")) return Forbid();
+        var access = await ProjectAccess.LoadContextAsync(db, projectId, actorId, lockMemberForShare: true, ct);
+        if (access is null) return NotFound();
+        if (!access.Has("EDIT_TASKS") && !access.Has("ASSIGN_TASKS")) return Forbid();
 
         if (request.AssigneeId is Guid assignee && assignee != actorId)
         {
-            if (actor.Role != "owner") return Forbid();
+            if (!access.Has("ASSIGN_TASKS")) return Forbid();
             if (!await ActiveMember(projectId, assignee, true).AnyAsync(ct))
                 return BadRequest("Người nhận phải là thành viên đang hoạt động trong nhóm.");
         }
@@ -111,14 +114,16 @@ public class TasksController(AppDbContext db) : ControllerBase
             return BadRequest("Trạng thái hoặc phiên bản không hợp lệ.");
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var actor = await ActiveMember(projectId, actorId, true).SingleOrDefaultAsync(ct);
-        if (actor is null) return NotFound();
+        var access = await ProjectAccess.LoadContextAsync(db, projectId, actorId, lockMemberForShare: true, ct);
+        if (access is null) return NotFound();
 
         var task = await db.Tasks.SingleOrDefaultAsync(
             t => t.ProjectId == projectId && t.TaskId == taskId, ct);
         if (task is null) return NotFound();
-        if (actor.Role != "owner" && (actor.Role != "member" ||
-            (task.AssignedToUserId != actorId && task.CreatedByUserId != actorId)))
+
+        var canEditAny = access.IsAll || access.Has("EDIT_TASKS") || access.Has("ASSIGN_TASKS");
+        var isOwnTask = access.Has("VIEW_TASKS") && (task.AssignedToUserId == actorId || task.CreatedByUserId == actorId);
+        if (!canEditAny && !isOwnTask)
             return Forbid();
 
         if (task.Version != request.Version) return StaleVersion();
@@ -158,7 +163,7 @@ public class TasksController(AppDbContext db) : ControllerBase
         // Giữ vai trò và tư cách thành viên ổn định trong giao dịch ghi.
         var member = forWrite
             ? db.ProjectMembers.FromSql($"""
-                SELECT "Project_Id", "User_Id", "Role"
+                SELECT *
                 FROM public."ProjectMembers"
                 WHERE "Project_Id" = {projectId} AND "User_Id" = {userId}
                 FOR SHARE

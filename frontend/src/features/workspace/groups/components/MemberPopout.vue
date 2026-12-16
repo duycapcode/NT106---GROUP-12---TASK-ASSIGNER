@@ -15,6 +15,7 @@ const root = ref<HTMLElement | null>(null)
 const pos = ref({ top: 0, left: 0 })
 const pickerOpen = ref(false)
 const roleQuery = ref('')
+const busyRoleId = ref<string | null>(null)
 
 const person = computed(() => store.person(props.userId))
 const member = computed(() => store.member(props.groupId, props.userId))
@@ -41,10 +42,16 @@ function place(): void {
   pos.value = { top, left: Math.max(12, left) }
 }
 
-function toggle(roleId: string): void {
-  const r = store.toggleMemberRole(props.groupId, props.userId, roleId)
-  if (!r.ok) toast.show(r.error, 'error')
-  nextTick(place)
+async function toggle(roleId: string): Promise<void> {
+  if (busyRoleId.value) return
+  busyRoleId.value = roleId
+  try {
+    const r = await store.toggleMemberRoleFromForm(props.groupId, props.userId, roleId)
+    if (!r.ok) toast.show(r.error, 'error')
+    nextTick(place)
+  } finally {
+    busyRoleId.value = null
+  }
 }
 
 function onKey(e: KeyboardEvent): void {
@@ -150,7 +157,7 @@ watch(pickerOpen, () => nextTick(place))
                   <input
                     type="checkbox"
                     :checked="member?.roleIds.includes(r.id)"
-                    :disabled="!store.canManageRole(groupId, r.id)"
+                    :disabled="!store.canManageRole(groupId, r.id) || busyRoleId === r.id"
                     :data-test="`pick-${r.name}`"
                     @change="toggle(r.id)"
                   />

@@ -33,7 +33,7 @@ const error = ref('')
 
 const people = computed(() => {
   const ids = view.peopleFor(form.projectId)
-  if (!remoteTasks.value || groups.group(form.projectId)?.ownerId === meId.value) return ids
+  if (!remoteTasks.value || groups.can(form.projectId, 'ASSIGN_TASKS')) return ids
   return ids.filter(id => id === meId.value)
 })
 

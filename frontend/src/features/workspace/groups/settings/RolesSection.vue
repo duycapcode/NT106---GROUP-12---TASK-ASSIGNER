@@ -19,6 +19,7 @@ const roleQuery = ref('')
 const permQuery = ref('')
 const addMemberId = ref('')
 const deleteOpen = ref(false)
+const busy = ref(false)
 
 const role = computed(() => props.group.roles.find((r) => r.id === selectedId.value))
 const editable = computed(() => !!role.value && store.canManageRole(props.group.id, role.value.id))
@@ -63,11 +64,20 @@ const dirty = computed(() => {
   )
 })
 
-function save(): void {
-  if (!role.value || !draft.value) return
-  const r = store.updateRole(props.group.id, role.value.id, { ...draft.value })
-  if (r.ok) toast.show(`Đã lưu vai trò “${r.value.name}”.`)
-  else toast.show(r.error, 'error')
+async function save(): Promise<void> {
+  if (!role.value || !draft.value || busy.value) return
+  busy.value = true
+  try {
+    const r = await store.updateRoleFromForm(props.group.id, role.value.id, { ...draft.value })
+    if (r.ok) {
+      resetDraft()
+      toast.show(`Đã lưu vai trò “${r.value.name}”.`)
+    } else {
+      toast.show(r.error, 'error')
+    }
+  } finally {
+    busy.value = false
+  }
 }
 
 function hasPerm(p: Permission): boolean {
@@ -91,28 +101,45 @@ const permGroups = computed(() => {
 })
 
 /* ----- Thao tác ----- */
-function create(): void {
-  const r = store.createRole(props.group.id, { name: 'Vai trò mới', color: ROLE_COLORS[props.group.roles.length % ROLE_COLORS.length] })
-  if (!r.ok) {
-    toast.show(r.error, 'error')
-    return
+async function create(): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const r = await store.createRoleFromForm(props.group.id, { name: 'Vai trò mới', color: ROLE_COLORS[props.group.roles.length % ROLE_COLORS.length] })
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return
+    }
+    selectedId.value = r.value.id
+    tab.value = 'display'
+    toast.show('Đã tạo vai trò mới.')
+  } finally {
+    busy.value = false
   }
-  selectedId.value = r.value.id
-  tab.value = 'display'
-  toast.show('Đã tạo vai trò mới.')
 }
 
-function move(roleId: string, dir: -1 | 1): void {
-  const r = store.moveRole(props.group.id, roleId, dir)
-  if (!r.ok) toast.show(r.error, 'error')
+async function move(roleId: string, dir: -1 | 1): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const r = await store.moveRoleFromForm(props.group.id, roleId, dir)
+    if (!r.ok) toast.show(r.error, 'error')
+  } finally {
+    busy.value = false
+  }
 }
 
-function remove(): void {
+async function remove(): Promise<void> {
   const r = role.value
-  if (!r) return
-  const res = store.deleteRole(props.group.id, r.id)
-  if (res.ok) toast.show(`Đã xoá vai trò “${r.name}”.`)
-  else toast.show(res.error, 'error')
+  if (!r || busy.value) return
+  busy.value = true
+  try {
+    const res = await store.deleteRoleFromForm(props.group.id, r.id)
+    if (res.ok) toast.show(`Đã xoá vai trò “${r.name}”.`)
+    else toast.show(res.error, 'error')
+  } finally {
+    busy.value = false
+  }
 }
 
 const roleMembers = computed(() => (role.value ? props.group.members.filter((m) => m.roleIds.includes(role.value!.id)) : []))
@@ -120,11 +147,16 @@ const addable = computed(() =>
   role.value && !role.value.isDefault ? props.group.members.filter((m) => !m.roleIds.includes(role.value!.id) && !store.person(m.userId).bot) : [],
 )
 
-function toggleMember(userId: string): void {
-  if (!role.value) return
-  const r = store.toggleMemberRole(props.group.id, userId, role.value.id)
-  if (!r.ok) toast.show(r.error, 'error')
-  addMemberId.value = ''
+async function toggleMember(userId: string): Promise<void> {
+  if (!role.value || busy.value) return
+  busy.value = true
+  try {
+    const r = await store.toggleMemberRoleFromForm(props.group.id, userId, role.value.id)
+    if (!r.ok) toast.show(r.error, 'error')
+    addMemberId.value = ''
+  } finally {
+    busy.value = false
+  }
 }
 </script>
 
@@ -135,7 +167,7 @@ function toggleMember(userId: string): void {
         <h1 class="gs-title">Vai trò & quyền</h1>
         <p class="gs-desc">Dùng vai trò để nhóm thành viên và cấp quyền. Vai trò ở trên cao hơn vai trò ở dưới.</p>
       </div>
-      <button type="button" class="gs-btn gs-btn--primary" :disabled="!store.can(group.id, 'MANAGE_ROLES')" data-test="role-create" @click="create">
+      <button type="button" class="gs-btn gs-btn--primary" :disabled="!store.can(group.id, 'MANAGE_ROLES') || busy" data-test="role-create" @click="create">
         <AppIcon name="plus" :size="16" /> Tạo vai trò
       </button>
     </header>
@@ -303,10 +335,10 @@ function toggleMember(userId: string): void {
         </div>
 
         <Transition name="ws-fade">
-          <div v-if="dirty" class="gs-savebar" data-test="role-savebar">
-            <p>Bạn có thay đổi chưa lưu.</p>
-            <button type="button" class="gs-btn gs-btn--sm" @click="resetDraft">Đặt lại</button>
-            <button type="button" class="gs-btn gs-btn--primary gs-btn--sm" data-test="role-save" @click="save">Lưu thay đổi</button>
+          <div v-if="dirty" class="gs-savebar" data-test="role-savebar" :aria-busy="busy">
+            <p>{{ busy ? 'Đang lưu…' : 'Bạn có thay đổi chưa lưu.' }}</p>
+            <button type="button" class="gs-btn gs-btn--sm" :disabled="busy" @click="resetDraft">Đặt lại</button>
+            <button type="button" class="gs-btn gs-btn--primary gs-btn--sm" :disabled="busy" data-test="role-save" @click="save">Lưu thay đổi</button>
           </div>
         </Transition>
       </section>

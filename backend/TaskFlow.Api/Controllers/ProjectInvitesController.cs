@@ -1,10 +1,10 @@
-
 using System.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TaskFlow.Api.Data;
 using TaskFlow.Api.Models;
+using TaskFlow.Api.Services;
 
 namespace TaskFlow.Api.Controllers;
 
@@ -16,17 +16,13 @@ public record JoinProjectInviteRequest(string? Code);
 [Route("api")]
 public class ProjectInvitesController(AppDbContext db) : ControllerBase
 {
-    private async Task<IActionResult?> AuthorizeOwnerAsync(int projectId, Guid userId, CancellationToken ct)
+    private async Task<IActionResult?> AuthorizeInviteManagerAsync(int projectId, Guid userId, CancellationToken ct)
     {
-        var member = await db.ProjectMembers
-            .Where(m => m.ProjectId == projectId && m.UserId == userId)
-            .Select(m => new { m.Role })
-            .SingleOrDefaultAsync(ct);
-
-        if (member is null || await db.ProjectBans.AnyAsync(b => b.ProjectId == projectId && b.UserId == userId, ct))
+        var access = await ProjectAccess.LoadContextAsync(db, projectId, userId, lockMemberForShare: false, ct);
+        if (access is null)
             return NotFound();
-        if (member.Role != "owner")
-            return Forbid();
+        if (!access.Has("MANAGE_MEMBERS"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền quản lý mã mời.");
 
         return null;
     }
@@ -37,7 +33,7 @@ public class ProjectInvitesController(AppDbContext db) : ControllerBase
         if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
             return Unauthorized();
 
-        if (await AuthorizeOwnerAsync(id, userId, ct) is IActionResult denied)
+        if (await AuthorizeInviteManagerAsync(id, userId, ct) is IActionResult denied)
             return denied;
 
         var invites = await (
@@ -68,25 +64,33 @@ public class ProjectInvitesController(AppDbContext db) : ControllerBase
         if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
             return Unauthorized();
 
-        if (await AuthorizeOwnerAsync(id, userId, ct) is IActionResult denied)
-            return denied;
-
         var now = DateTime.UtcNow;
         if (request.Hours is int hours && (hours < 1 || hours > (DateTime.MaxValue - now).TotalHours))
             return BadRequest("Thời hạn mã mời không hợp lệ.");
         if (request.MaxUses is <= 0)
             return BadRequest("Giới hạn lượt dùng phải lớn hơn 0.");
 
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var access = await ProjectAccess.LoadContextAsync(db, id, userId, lockMemberForShare: true, ct);
+        if (access is null)
+            return NotFound();
+        if (!access.Has("MANAGE_MEMBERS"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền tạo mã mời.");
+
         var invite = new ProjectInvite
         {
             ProjectId = id,
+            Code = Guid.NewGuid(),
             CreatedBy = userId,
             ExpiresAt = request.Hours is int duration ? now.AddHours(duration) : null,
             MaxUses = request.MaxUses
         };
 
         db.ProjectInvites.Add(invite);
+        ProjectAccess.AddAudit(db, id, userId, "đã tạo lời mời", invite.Code.ToString(), "link");
         await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         return StatusCode(StatusCodes.Status201Created, new
         {
@@ -102,8 +106,13 @@ public class ProjectInvitesController(AppDbContext db) : ControllerBase
         if (!Guid.TryParse(rawCode, out var code))
             return BadRequest("Mã mời không đúng định dạng.");
 
-        if (await AuthorizeOwnerAsync(id, userId, ct) is IActionResult denied)
-            return denied;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var access = await ProjectAccess.LoadContextAsync(db, id, userId, lockMemberForShare: true, ct);
+        if (access is null)
+            return NotFound();
+        if (!access.Has("MANAGE_MEMBERS"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền thu hồi mã mời.");
 
         var updated = await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE public."ProjectInvites"
@@ -116,6 +125,13 @@ public class ProjectInvitesController(AppDbContext db) : ControllerBase
         if (updated == 0 && !await db.ProjectInvites.AnyAsync(i => i.ProjectId == id && i.Code == code, ct))
             return NotFound("Không tìm thấy mã mời.");
 
+        if (updated > 0)
+        {
+            ProjectAccess.AddAudit(db, id, userId, "đã thu hồi lời mời", code.ToString(), "x");
+            await db.SaveChangesAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
         return NoContent();
     }
 
@@ -194,14 +210,22 @@ public class ProjectInvitesController(AppDbContext db) : ControllerBase
             return NotFound("Không tìm thấy mã mời.");
 
         var projectId = invite.ProjectId;
+        await ProjectAccess.AcquireMembershipLockAsync(db, projectId, userId, ct);
+
         if (await db.ProjectBans.AnyAsync(b => b.ProjectId == projectId && b.UserId == userId, ct))
             return Forbid();
-        if (!await db.Users.AnyAsync(u => u.UserId == userId, ct))
+
+        var username = await db.Users
+            .AsNoTracking()
+            .Where(u => u.UserId == userId)
+            .Select(u => u.Username)
+            .SingleOrDefaultAsync(ct);
+        if (username is null)
             return Conflict("Tài khoản chưa có hồ sơ trong Users.");
 
         var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
-            insert into public."ProjectMembers" ("User_Id", "Project_Id", "Role")
-            values ({userId}, {projectId}, 'member')
+            insert into public."ProjectMembers" ("User_Id", "Project_Id", "Role", "JoinedAt", "JoinedVia")
+            values ({userId}, {projectId}, 'member', clock_timestamp(), 'code')
             on conflict ("User_Id", "Project_Id") do nothing
             """, ct);
 
@@ -223,6 +247,10 @@ public class ProjectInvitesController(AppDbContext db) : ControllerBase
             await transaction.RollbackAsync(ct);
             return Conflict("Mã mời đã hết hạn, bị thu hồi hoặc hết lượt.");
         }
+
+        await ProjectAccess.AssignDefaultMemberRoleAsync(db, projectId, userId, ct);
+        ProjectAccess.AddAudit(db, projectId, userId, "đã tham gia nhóm bằng mã", username, "link");
+        await db.SaveChangesAsync(ct);
 
         await transaction.CommitAsync(ct);
         return Ok(new { projectId, alreadyMember = false });
