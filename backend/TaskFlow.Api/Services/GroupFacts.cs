@@ -1,0 +1,315 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace TaskFlow.Api.Services;
+
+/// <summary>Một việc của nhóm, lấy từ DB (không lấy từ client).</summary>
+public record FactTask(int Code, string Title, string Status, string Priority, DateOnly? Due,
+    Guid? Assignee, Guid? Reviewer, int SubDone = 0, int SubTotal = 0);
+
+public record FactPerson(Guid Id, string Name);
+
+/// <summary>
+/// Trả lời câu hỏi DỮ KIỆN trong kênh nhóm (hạn, ai làm, trạng thái, đếm, danh sách) bằng code, từ dữ liệu
+/// trong DB: model 4B hay đếm sai, nhầm ngày, bịa người. Trả về null nếu câu cần AI (gợi ý, giải thích...).
+/// Tính ở máy chủ để bot chỉ đăng điều máy chủ tự kiểm được: client không gửi được nội dung cho bot đăng.
+/// Cùng cách hiểu câu hỏi với frontend: features/workspace/assistant/assistantFacts.ts (trợ lý cá nhân).
+/// </summary>
+public static class GroupFacts
+{
+    public const int SoonDays = 3;
+    private const int Max = 8;
+
+    private static readonly Dictionary<string, string> StatusLabel = new()
+    {
+        ["todo"] = "Cần làm", ["doing"] = "Đang làm", ["review"] = "Chờ duyệt", ["done"] = "Hoàn tất",
+    };
+    private static readonly Dictionary<string, string> PriorityLabel = new()
+    {
+        ["high"] = "Ưu tiên cao", ["medium"] = "Trung bình", ["low"] = "Thấp",
+    };
+    private static readonly Dictionary<string, int> PriorityRank = new() { ["high"] = 0, ["medium"] = 1, ["low"] = 2 };
+
+    /// <summary>Câu xin gợi ý / giải thích: để AI trả lời.</summary>
+    private static readonly Regex Advice = new(
+        @"\b(tai sao|vi sao|lam sao|lam the nao|the nao de|cach|goi y|de xuat|ke hoach|chia nho|chia viec|phan cong|viet|soan|nhan xet|danh gia|tom tat|giai thich|nen lam the nao|co nen)\b");
+
+    public static string StatusText(string status) => StatusLabel.GetValueOrDefault(status, status);
+
+    public static string? Answer(string question, IReadOnlyList<FactTask> tasks, IReadOnlyList<FactPerson> people,
+        Guid me, DateOnly today)
+    {
+        var q = Regex.Replace(Regex.Replace(AnswerCheck.Norm(question), @"[^\p{L}\p{N}\s-]+", " "), @"\s+", " ").Trim();
+        if (q.Length == 0) return null;
+        var c = new Ctx(tasks, people, me, today, question);
+
+        var code = Regex.Match(q, @"\btf-?\s?(\d+)\b");
+        if (code.Success) return c.AboutTask(q, int.Parse(code.Groups[1].Value, CultureInfo.InvariantCulture));
+        // "Tóm tắt tình hình các việc" là câu dữ kiện; "tóm tắt" khác (cuộc trò chuyện...) vẫn để AI
+        if (Has(q, @"\b(tom tat|tinh hinh)\b") && Has(q, @"\bviec\b") && !Has(q, @"\b(goi y|nen|de xuat|cach)\b"))
+            return c.Overview(q);
+        if (Advice.IsMatch(q)) return null;
+        if (Has(q, @"\bcho duyet\b") || Has(q, @"\bai (can |se |dang )?duyet\b")) return c.ReviewList();
+        return c.Count(q) ?? c.PersonTasks(q) ?? c.Rest(q);
+    }
+
+    private static bool Has(string q, string pattern) => Regex.IsMatch(q, pattern);
+
+    private sealed class Ctx(IReadOnlyList<FactTask> tasks, IReadOnlyList<FactPerson> people, Guid me, DateOnly today, string raw)
+    {
+        private string NameOf(Guid? id) =>
+            id is Guid g ? people.FirstOrDefault(p => p.Id == g)?.Name ?? "thành viên đã rời nhóm" : "chưa giao";
+
+        private string MeName => NameOf(me);
+
+        private int Days(FactTask t) => t.Due is DateOnly d ? d.DayNumber - today.DayNumber : int.MaxValue;
+        private static bool Open(FactTask t) => t.Status != "done";
+        private bool Overdue(FactTask t) => Open(t) && Days(t) < 0;
+        private bool DueWithin(FactTask t, int n) => Open(t) && Days(t) >= 0 && Days(t) <= n;
+
+        private List<FactTask> ByDue(IEnumerable<FactTask> list) =>
+            list.OrderBy(t => t.Due ?? DateOnly.MaxValue).ThenBy(t => PriorityRank.GetValueOrDefault(t.Priority, 1))
+                .ThenBy(t => t.Code).ToList();
+
+        private static string Short(DateOnly? d) =>
+            d is DateOnly x ? x.ToString("dd/MM", CultureInfo.InvariantCulture) : "chưa đặt hạn";
+
+        private string DueText(FactTask t)
+        {
+            if (t.Due is null) return "chưa đặt hạn";
+            var d = Days(t);
+            var when = d < 0 ? $"đã trễ {-d} ngày" : d == 0 ? "hạn hôm nay" : $"còn {d} ngày";
+            return $"hạn {Short(t.Due)} ({when})";
+        }
+
+        private string Line(FactTask t) =>
+            $"- TF-{t.Code} {t.Title} ({(t.Due is null ? "chưa đặt hạn" : $"hạn {Short(t.Due)}")})" + (t.Assignee is null ? "" : $" – {NameOf(t.Assignee)}");
+
+        private string List(string head, List<FactTask> items, string empty)
+        {
+            if (items.Count == 0) return empty;
+            var more = items.Count > Max ? $" Mình hiện {Max} việc gấp nhất." : "";
+            return string.Join('\n', new[] { head + more }.Concat(items.Take(Max).Select(Line)));
+        }
+
+        /// <summary>Người hỏi tự nói về mình ("tôi", "của mình"): xét có dấu, để "mình" không thành "Minh".</summary>
+        private bool MineOnly => Regex.IsMatch(raw.ToLowerInvariant(), @"(^|[^\p{L}])(tôi|mình|tớ|em)([^\p{L}]|$)");
+
+        /// <summary>Người được nhắc tên trong câu hỏi (không tính người hỏi).</summary>
+        private FactPerson? Person()
+        {
+            var others = people.Where(p => p.Id != me && p.Name.Trim().Length > 0).ToList();
+            var hit = AnswerCheck.PeopleIn(raw, others.Select(p => p.Name).ToList());
+            return hit.Count == 1 ? others.FirstOrDefault(p => p.Name == hit[0]) : null;
+        }
+
+        public string? AboutTask(string q, int code)
+        {
+            var t = tasks.FirstOrDefault(x => x.Code == code);
+            if (t is null) return $"Nhóm không có công việc nào mã TF-{code}. Bạn kiểm tra lại mã giúp mình nhé.";
+            var who = t.Assignee is null ? "chưa giao cho ai" : NameOf(t.Assignee);
+            var subs = t.SubTotal > 0 ? $", việc con xong {t.SubDone}/{t.SubTotal}" : "";
+            var dueText = t.Status == "done" ? $"đã hoàn tất (hạn {Short(t.Due)})" : DueText(t);
+            var parts = new List<string>();
+            if (Has(q, @"\b(han|deadline|khi nao|bao gio|ngay nao|may gio|tre|qua han)\b")) parts.Add(dueText);
+            if (Has(q, @"\b(ai|nguoi|phu trach|duoc giao|giao cho|cua ai)\b")) parts.Add($"người phụ trách: {who}");
+            if (Has(q, @"\b(duyet)\b")) parts.Add($"người duyệt: {(t.Reviewer is null ? "chưa chỉ định" : NameOf(t.Reviewer))}");
+            if (Has(q, @"\b(trang thai|tinh trang|tien do|xong chua|den dau|dang o)\b")) parts.Add(StatusText(t.Status) + subs);
+            if (Has(q, @"\b(uu tien)\b")) parts.Add(PriorityLabel.GetValueOrDefault(t.Priority, t.Priority));
+            if (parts.Count == 0)
+            {
+                // Hỏi chung về việc đó ("TF-157 là gì?"): thông tin cơ bản; còn hỏi cách làm thì để AI
+                if (Advice.IsMatch(q)) return null;
+                parts.AddRange([StatusText(t.Status) + subs, t.Status == "done" ? $"hạn {Short(t.Due)}" : DueText(t),
+                    $"người phụ trách: {who}", PriorityLabel.GetValueOrDefault(t.Priority, t.Priority)]);
+            }
+            return $"TF-{t.Code} «{t.Title}»: {string.Join("; ", parts)}.";
+        }
+
+        public string Overview(string q)
+        {
+            var whose = MineOnly ? $" của {MeName}" : "";
+            var open = ByDue(tasks.Where(t => Open(t) && (!MineOnly || t.Assignee == me)));
+            List<FactTask> Of(string s) => open.Where(t => t.Status == s).ToList();
+            if (Has(q, @"\bdang lam\b"))
+            {
+                var doing = Of("doing");
+                return List($"Có {doing.Count} việc{whose} đang làm:", doing, $"Không có việc{whose} nào đang làm.");
+            }
+            var late = open.Count(t => Days(t) < 0);
+            var head = $"Còn {open.Count} việc{whose} chưa xong: {Of("doing").Count} đang làm, {Of("review").Count} chờ duyệt, " +
+                       $"{Of("todo").Count} cần làm{(late > 0 ? $"; {late} việc đã trễ hạn" : "")}.";
+            return List(head, open, $"Không còn việc{whose} nào chưa xong.");
+        }
+
+        public string ReviewList()
+        {
+            var pool = ByDue(tasks.Where(t => t.Status == "review"));
+            var who = string.Join("; ", pool.Select(t => $"TF-{t.Code}: {(t.Reviewer is null ? "chưa chỉ định" : NameOf(t.Reviewer))}"));
+            return List($"Có {pool.Count} việc chờ duyệt. Người duyệt: {who}.", pool, "Không có việc nào đang chờ duyệt.");
+        }
+
+        public string? Count(string q)
+        {
+            if (!Has(q, @"\b(bao nhieu|may viec|may cong viec|so viec|so luong|dem)\b")) return null;
+            var person = Person();
+            var pool = person is not null ? tasks.Where(t => t.Assignee == person.Id).ToList()
+                : MineOnly ? tasks.Where(t => t.Assignee == me).ToList() : tasks.ToList();
+            var whose = person is not null ? $" của {person.Name}" : MineOnly ? $" của {MeName}" : "";
+            if (Has(q, @"\b(qua han|tre han|bi tre|da tre)\b"))
+            {
+                var late = ByDue(pool.Where(Overdue));
+                return List($"Có {late.Count} việc{whose} đã quá hạn.", late, $"Không có việc{whose} nào quá hạn.");
+            }
+            if (Has(q, @"\b(xong|hoan tat|hoan thanh|da lam)\b") && !Has(q, @"\b(chua xong|chua hoan)\b"))
+                return $"Đã hoàn tất {pool.Count(t => t.Status == "done")}/{pool.Count} việc{whose}.";
+            if (Has(q, @"\b(den han|sap den han|sap het han)\b"))
+            {
+                var soon = ByDue(pool.Where(t => DueWithin(t, SoonDays)));
+                return List($"Có {soon.Count} việc{whose} đến hạn trong {SoonDays} ngày tới.", soon,
+                    $"Không có việc{whose} nào đến hạn trong {SoonDays} ngày tới.");
+            }
+            var open = ByDue(pool.Where(Open));
+            if (Has(q, @"\b(chua xong|dang mo|con lai|con|chua lam|dang lam)\b") || person is not null || MineOnly)
+            {
+                var doingOnly = Has(q, @"\bdang lam\b");
+                var list = doingOnly ? open.Where(t => t.Status == "doing").ToList() : open;
+                var label = doingOnly ? "đang làm" : "chưa xong";
+                return List($"Có {list.Count} việc{whose} {label}:", list, $"Không còn việc{whose} nào {label}.");
+            }
+            return Progress();
+        }
+
+        public string? PersonTasks(string q)
+        {
+            var p = Person();
+            if (p is null) return null;
+            var own = ByDue(tasks.Where(t => t.Assignee == p.Id && Open(t)));
+            if (Has(q, @"\b(qua han|tre)\b"))
+            {
+                var late = own.Where(t => Days(t) < 0).ToList();
+                return List($"{p.Name} có {late.Count} việc đã quá hạn:", late, $"{p.Name} không có việc nào quá hạn.");
+            }
+            if (Has(q, @"\b(sap den han|den han|sap toi han|gan han|han)\b"))
+            {
+                var soon = own.Where(t => Days(t) <= SoonDays).ToList();
+                return List($"{p.Name} có {soon.Count} việc đến hạn trong {SoonDays} ngày tới (tính cả việc đã trễ):", soon,
+                    $"{p.Name} không có việc nào đến hạn trong {SoonDays} ngày tới.");
+            }
+            if (Has(q, @"\bdang lam\b") && !Has(q, @"\b(nhung viec|viec gi|lam gi)\b"))
+            {
+                var doing = own.Where(t => t.Status == "doing").ToList();
+                return List($"{p.Name} đang làm {doing.Count} việc:", doing, $"{p.Name} chưa có việc nào ở trạng thái Đang làm.");
+            }
+            return List($"{p.Name} đang phụ trách {own.Count} việc chưa xong:", own, $"{p.Name} không có việc nào chưa xong.");
+        }
+
+        public string? Rest(string q)
+        {
+            var whose = MineOnly ? $" của {MeName}" : "";
+            if (Has(q, @"\buu tien cao\b"))
+            {
+                var pool = ByDue(tasks.Where(t => Open(t) && t.Priority == "high" && (!MineOnly || t.Assignee == me)));
+                return List($"Có {pool.Count} việc{whose} ưu tiên cao chưa xong:", pool, $"Không có việc{whose} ưu tiên cao nào chưa xong.");
+            }
+            if (Has(q, @"\bhom nay\b") && Has(q, @"\b(den han|het han|han)\b") && !Has(q, @"\b(nen|lam gi truoc)\b"))
+            {
+                var due = ByDue(tasks.Where(t => Open(t) && Days(t) == 0 && (!MineOnly || t.Assignee == me)));
+                return List($"Có {due.Count} việc{whose} hạn hôm nay:", due, $"Không có việc{whose} nào hạn hôm nay.");
+            }
+            var openPool = ByDue(tasks.Where(t => Open(t) && (!MineOnly || t.Assignee == me)));
+            if (Has(q, @"\b(han gan nhat|sap toi nhat|gap nhat)\b"))
+            {
+                var first = openPool.FirstOrDefault(t => t.Due is not null);
+                if (first is null) return $"Không có việc{whose} nào chưa xong có đặt hạn.";
+                return List($"Việc{whose} hạn gần nhất: {DueText(first)}.", openPool.Where(t => t.Due == first.Due).ToList(), "");
+            }
+            if (Has(q, @"\b(viec nao|nhung viec|viec gi)\b") && Has(q, @"\bdang lam\b"))
+            {
+                var doing = openPool.Where(t => t.Status == "doing").ToList();
+                return List($"Có {doing.Count} việc{whose} đang làm:", doing, $"Không có việc{whose} nào đang làm.");
+            }
+            if (Has(q, @"\b(nguy co|rui ro)\b")) return Risk();
+            if (Has(q, @"\b(qua han|tre han|bi tre|da tre|dang tre)\b"))
+            {
+                var late = ByDue(tasks.Where(Overdue));
+                var own = late.Count(t => t.Assignee == me);
+                return List($"Có {late.Count} việc đã quá hạn{(own > 0 ? $", trong đó {own} việc của {MeName}" : "")}:", late,
+                    "Không có việc nào quá hạn. Tốt lắm! 🎉");
+            }
+            if (Has(q, @"\b(lam gi truoc|bat dau tu|bat dau voi|nen lam gi|uu tien lam|lam viec nao truoc|viec nao truoc)\b"))
+                return First();
+            if (Has(q, @"\b(sap den han|sap het han|sap toi han|\d+ ngay toi|tuan nay)\b"))
+            {
+                var soon = ByDue(tasks.Where(t => DueWithin(t, SoonDays)));
+                return List($"Có {soon.Count} việc đến hạn trong {SoonDays} ngày tới (tính cả hôm nay):", soon,
+                    $"Không có việc nào đến hạn trong {SoonDays} ngày tới.");
+            }
+            if (Has(q, @"\bhom nay\b")) return Today();
+            if (Has(q, @"\btien do\b")) return Progress();
+            return null;
+        }
+
+        /// <summary>Việc người hỏi phải lo: được giao cho họ, hoặc đang chờ họ duyệt; gấp nhất trước.</summary>
+        private List<FactTask> MyQueue() =>
+            ByDue(tasks.Where(t => Open(t) && (t.Assignee == me || (t.Reviewer == me && t.Status == "review"))));
+
+        private string First()
+        {
+            var queue = MyQueue();
+            if (queue.Count == 0) return $"{MeName} không có việc nào đang mở hay chờ duyệt.";
+            var top = queue[0];
+            var d = Days(top);
+            var due = top.Due is null ? "chưa đặt hạn" : d < 0 ? $"đã trễ {-d} ngày" : d == 0 ? "hạn hôm nay" : d == 1 ? "hạn ngày mai" : $"còn {d} ngày";
+            return List($"{MeName} nên bắt đầu với TF-{top.Code} ({due}). Thứ tự gấp nhất trước:", queue.Take(5).ToList(), "");
+        }
+
+        private string Risk()
+        {
+            string Reason(FactTask t)
+            {
+                var d = Days(t);
+                if (t.Due is null) return "";
+                if (d < 0) return "cần xử lý ngay";
+                if (d == 0) return "hạn hôm nay, chưa xong";
+                if (d > SoonDays) return "";
+                if (t.Status == "todo") return $"còn {d} ngày mà chưa bắt đầu";
+                if (t.SubTotal > 0 && (double)t.SubDone / t.SubTotal < 0.5) return $"còn {d} ngày, việc con mới xong {t.SubDone}/{t.SubTotal}";
+                if (d == 1 && t.Status != "review") return "hạn ngày mai, vẫn đang làm";
+                return "";
+            }
+            var atRisk = MyQueue().Select(t => (t, why: Reason(t))).Where(x => x.why.Length > 0).ToList();
+            var teamLate = tasks.Count(t => Open(t) && t.Assignee != me && Days(t) <= 0);
+            var team = teamLate > 0 ? $"\nTrong nhóm còn {teamLate} việc của người khác đã trễ hoặc hạn hôm nay." : "";
+            if (atRisk.Count == 0) return $"Không có việc nào của {MeName} có nguy cơ trễ hạn trong {SoonDays} ngày tới.{team}";
+            var lines = atRisk.Take(Max).Select(x => $"{Line(x.t)} · {x.why}");
+            return string.Join('\n', new[] { $"Có {atRisk.Count} việc của {MeName} có nguy cơ trễ hạn:" }.Concat(lines)) + team;
+        }
+
+        private string Today()
+        {
+            var own = tasks.Where(t => t.Assignee == me && Open(t)).ToList();
+            if (own.Count == 0) return $"{MeName} chưa được giao việc nào đang mở.";
+            var urgent = ByDue(own.Where(t => Days(t) <= 0));
+            var doing = ByDue(own.Where(t => Days(t) > 0 && t.Status == "doing"));
+            if (urgent.Count + doing.Count == 0)
+                return List($"Hôm nay {MeName} không có việc nào gấp. Các việc gần hạn nhất:", ByDue(own).Take(3).ToList(), "");
+            var parts = new[] {
+                urgent.Count > 0 ? $"{urgent.Count} việc trễ hạn hoặc đến hạn hôm nay" : "",
+                doing.Count > 0 ? $"{doing.Count} việc đang làm" : "" }.Where(s => s.Length > 0);
+            return List($"Hôm nay {MeName} nên lo {string.Join(" và ", parts)}:", urgent.Concat(doing).ToList(), "");
+        }
+
+        private string Progress()
+        {
+            if (tasks.Count == 0) return "Nhóm chưa có công việc nào.";
+            var done = tasks.Count(t => t.Status == "done");
+            int Count(string s) => tasks.Count(t => t.Status == s);
+            var pct = (int)Math.Round(100.0 * done / tasks.Count);
+            return $"Tổng {tasks.Count} việc, đã xong {done} ({pct}%).\n" +
+                   $"• Cần làm: {Count("todo")} · Đang làm: {Count("doing")} · Chờ duyệt: {Count("review")}\n" +
+                   $"• Quá hạn: {tasks.Count(Overdue)}\n" +
+                   $"• Việc của {MeName} đang mở: {tasks.Count(t => t.Assignee == me && Open(t))}";
+        }
+    }
+}

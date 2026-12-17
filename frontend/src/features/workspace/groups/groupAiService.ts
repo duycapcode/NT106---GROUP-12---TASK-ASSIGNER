@@ -13,7 +13,7 @@ import type { PlanItem } from './types'
  * ============================================================= */
 
 /** fact: câu trả lời dữ kiện đã tính bằng code, bot chỉ đăng lại (không gọi AI) */
-export type GroupAiMode = 'summary' | 'plan' | 'ask' | 'message' | 'fact'
+export type GroupAiMode = 'summary' | 'plan' | 'ask' | 'message'
 
 export interface GroupAiLine {
   author: string
@@ -31,10 +31,8 @@ export interface GroupAiRequest {
   channelName: string
   /** Tin gần nhất trong kênh, cũ trước mới sau */
   messages: GroupAiLine[]
-  /** Công việc đang mở của nhóm, mỗi việc một dòng (chỉ gửi khi hỏi tự do) */
+  /** Công việc đang mở, mỗi việc một dòng: chỉ nhóm cục bộ gửi (nhóm trên máy chủ thì máy chủ tự đọc từ DB) */
   tasks?: string
-  /** Câu trả lời dữ kiện đã tính sẵn (mode = fact) */
-  answer?: string
   /** Nhóm/kênh trên máy chủ: có thì backend lưu câu trả lời vào kênh dưới tên bot AI TaskFlow */
   projectId?: number
   channelId?: number

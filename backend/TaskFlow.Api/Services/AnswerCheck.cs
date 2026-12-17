@@ -72,11 +72,12 @@ public static class AnswerCheck
             foreach (Match d in Date.Matches(clause))
             {
                 var dd = Dd($"{d.Groups[1].Value}/{d.Groups[2].Value}");
-                if (dd != t.Due && dd != todayDd) issues.Add($"hạn của TF-{t.Code} là {t.Due}, không phải {dd}");
+                if (t.Due.Length == 0) { if (dd != todayDd) issues.Add($"TF-{t.Code} chưa đặt hạn, không phải {dd}"); }
+                else if (dd != t.Due && dd != todayDd) issues.Add($"hạn của TF-{t.Code} là {t.Due}, không phải {dd}");
             }
             if (t.Status is not null && StatusClaim(clause, t.Status) is { } claim)
                 issues.Add($"TF-{t.Code} đang ở trạng thái {t.Status}, không phải {claim}");
-            if (TimeClaim(clause, t.Due, todayDd) is { } time)
+            if (t.Due.Length > 0 && TimeClaim(clause, t.Due, todayDd) is { } time)
                 issues.Add($"TF-{t.Code} {time}");
             if (asked.Count != 1)
                 foreach (var p in PeopleIn(clause, names))
@@ -179,7 +180,7 @@ public static class AnswerCheck
         words.Length >= 2 && Regex.IsMatch(hay, $@"(^|[^\p{{L}}\p{{N}}]){Regex.Escape(words)}([^\p{{L}}\p{{N}}]|$)");
 
     /// <summary>Bỏ dấu, chữ thường, gộp khoảng trắng (giống normalizeText ở frontend).</summary>
-    private static string Norm(string s)
+    public static string Norm(string s)
     {
         var sb = new StringBuilder();
         foreach (var ch in s.Normalize(NormalizationForm.FormD))
