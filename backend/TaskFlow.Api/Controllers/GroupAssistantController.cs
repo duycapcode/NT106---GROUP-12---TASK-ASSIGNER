@@ -144,9 +144,33 @@ public class GroupAssistantController : ControllerBase
                 .Where(m => !string.IsNullOrWhiteSpace(m.Text))
                 .Select(m => new GroupChatLine(m.Author.Trim(), m.Text, m.At))
                 .ToList();
+            var target = req.Target is null ? null : new GroupChatLine(req.Target.Author.Trim(), req.Target.Text, req.Target.At);
             // Nhóm trên máy chủ: việc, thành viên và ngày hôm nay lấy từ DB/máy chủ, không tin dữ liệu client gửi
             var data = req.ProjectId is int dataProject ? await GroupTaskData.LoadAsync(_db, dataProject, ct) : null;
             var today = data?.Today.ToDateTime(TimeOnly.MinValue) ?? req.Today ?? DateTime.UtcNow;
+            if (data is not null && req.ProjectId is int chatProject && req.ChannelId is int chatChannel)
+            {
+                // Tin nhắn cũng đọc từ DB: tên người gửi và nội dung là thật, client không chèn hay sửa được
+                if (mode == "message" && req.ReplyToId is int targetId)
+                {
+                    var t = await data.LoadMessageAsync(_db, chatProject, chatChannel, targetId, ct);
+                    if (t is null) return BadRequest(new { error = "Không tìm thấy tin nhắn cần phân tích." });
+                    if (t.Value.Author == botId) return BadRequest(new { error = "Không phân tích tin của bot." });
+                    target = t.Value.Line;
+                    lines = await data.LoadChatAsync(_db, chatProject, chatChannel, botId, targetId, null, 15, ct);
+                }
+                else
+                {
+                    lines = await data.LoadChatAsync(_db, chatProject, chatChannel, botId, null,
+                        mode == "ask" ? req.Question : null, GroupTaskData.ContextMessages, ct);
+                    // Đang trả lời một tin của bot: thêm câu trả lời trước của bot để AI nói tiếp
+                    if (req.ReplyToId is int sentId
+                        && await data.LoadMessageAsync(_db, chatProject, chatChannel, sentId, ct) is { ReplyTo: int prevId }
+                        && await data.LoadMessageAsync(_db, chatProject, chatChannel, prevId, ct) is { } prev
+                        && prev.Author == botId)
+                        lines.Add(prev.Line with { Author = GroupAssistant.BotName });
+                }
+            }
             var question = req.Question.Trim();
             // Câu hỏi dữ kiện trả lời bằng code từ DB (trừ khi đang nói tiếp với AI: câu hỏi dựa vào câu trước)
             var fact = mode == "ask" && data is not null && req.ReplyToId is null
@@ -158,8 +182,7 @@ public class GroupAssistantController : ControllerBase
                 _ when fact is not null => new GroupAiResult(fact, null),
                 "summary" => await _assistant.SummarizeAsync(channel, lines, ct),
                 "plan" => await _assistant.PlanAsync(req.Topic!.Trim(), lines, today, ct),
-                "message" => await _assistant.ExplainMessageAsync(
-                    channel, new GroupChatLine(req.Target!.Author.Trim(), req.Target.Text, req.Target.At), req.Question, lines, today, ct),
+                "message" => await _assistant.ExplainMessageAsync(channel, target!, req.Question, lines, today, ct),
                 _ => data is not null
                     ? await AskCheckedAsync(channel, question, lines, data.Context(), data.CheckFacts(),
                         data.People.Select(p => p.Name).ToList(), today, ct)
@@ -170,8 +193,8 @@ public class GroupAssistantController : ControllerBase
             if (botId is Guid bot && req.ProjectId is int projectId && req.ChannelId is int channelId)
             {
                 // Trả lời đúng vào tin được hỏi thì không cần trích lại; kế hoạch thành thẻ "plan"
-                var content = GroupAssistant.ForChannel(mode, result, req.Target?.Author,
-                    req.ReplyToId is null ? req.Target?.Text : null, req.Topic, planAsText: false);
+                var content = GroupAssistant.ForChannel(mode, result, target?.Author,
+                    req.ReplyToId is null ? target?.Text : null, req.Topic, planAsText: false);
                 // Không dùng token của người dùng (có thể đã huỷ) để khỏi mất câu trả lời đã tạo xong
                 saved = await _bot.PostAsync(bot, projectId, channelId, content,
                     AiChannelBot.PlanEmbed(req.Topic, result.Plan), req.ReplyToId, req.ThreadParentId, CancellationToken.None);

@@ -12,6 +12,10 @@ public class GroupTaskDataTests
     }
 
     [Fact]
+    public void Gio_tin_nhan_doi_sang_gio_Viet_Nam() =>
+        Assert.Equal(new DateTime(2026, 12, 17, 9, 28, 0), GroupTaskData.LocalTime(new DateTime(2026, 12, 17, 2, 28, 0, DateTimeKind.Utc)));
+
+    [Fact]
     public void Danh_sach_cho_AI_doc_lai_duoc_va_khop_du_lieu_soat()
     {
         var data = new GroupTaskData(Sample.Tasks, Sample.People, Sample.Today);

@@ -15,9 +15,11 @@ public sealed record GroupTaskData(List<FactTask> Tasks, List<FactPerson> People
 
     private static readonly TimeZoneInfo Zone = DailyScanner.ResolveZone("Asia/Ho_Chi_Minh");
 
-    public static DateOnly LocalDay(DateTime utc) =>
-        DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
-            utc.Kind == DateTimeKind.Local ? utc.ToUniversalTime() : DateTime.SpecifyKind(utc, DateTimeKind.Utc), Zone));
+    public static DateOnly LocalDay(DateTime utc) => DateOnly.FromDateTime(LocalTime(utc));
+
+    /// <summary>Giờ Việt Nam của một thời điểm lưu UTC trong DB.</summary>
+    public static DateTime LocalTime(DateTime utc) => TimeZoneInfo.ConvertTimeFromUtc(
+        utc.Kind == DateTimeKind.Local ? utc.ToUniversalTime() : DateTime.SpecifyKind(utc, DateTimeKind.Utc), Zone);
 
     public static async Task<GroupTaskData> LoadAsync(AppDbContext db, int projectId, CancellationToken ct)
     {
@@ -42,6 +44,49 @@ public sealed record GroupTaskData(List<FactTask> Tasks, List<FactPerson> People
             people.Select(p => new FactPerson(p.UserId, string.IsNullOrWhiteSpace(p.Nickname) ? p.Username : p.Nickname.Trim()))
                 .ToList(),
             LocalDay(DateTime.UtcNow));
+    }
+
+    /// <summary>Số tin gần nhất đưa cho AI (như frontend: CONTEXT_MESSAGES).</summary>
+    public const int ContextMessages = 40;
+
+    private static readonly System.Text.RegularExpressions.Regex Mention =
+        new(@"@(ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Tin nhắn của kênh đọc từ DB (tên người gửi thật, client không khai được), cũ trước mới sau.
+    /// Bỏ tin của bot và các câu gọi bot. <paramref name="before"/>: chỉ lấy tin trước tin này (mode = message).
+    /// <paramref name="question"/>: bỏ tin vừa gửi chứa đúng câu hỏi (kênh AI không cần gắn @AI).
+    /// </summary>
+    public async Task<List<GroupChatLine>> LoadChatAsync(AppDbContext db, int projectId, int channelId, Guid? botId,
+        int? before, string? question, int take, CancellationToken ct)
+    {
+        var q = db.ProjectMessages.AsNoTracking().Where(m => m.ProjectId == projectId && m.ChannelId == channelId);
+        if (before is int b) q = q.Where(m => m.MessageId < b);
+        var rows = await q.OrderByDescending(m => m.SendAt).ThenByDescending(m => m.MessageId)
+            .Take(take + 10)
+            .Select(m => new { m.SentByUserId, m.Content, m.SendAt, Username = m.SentByUser.Username })
+            .ToListAsync(ct);
+        var asked = question is null ? null : AnswerCheck.Norm(Mention.Replace(question, " "));
+        return rows
+            .Where(m => m.SentByUserId != botId && !string.IsNullOrWhiteSpace(m.Content) && !Mention.IsMatch(m.Content))
+            .Where(m => asked is null || AnswerCheck.Norm(m.Content) != asked)
+            .Take(take)
+            .Reverse()
+            .Select(m => new GroupChatLine(People.FirstOrDefault(p => p.Id == m.SentByUserId)?.Name ?? m.Username, m.Content, LocalTime(m.SendAt)))
+            .ToList();
+    }
+
+    /// <summary>Một tin theo id trong đúng kênh: (người gửi, nội dung, thời điểm, tin nó trả lời).</summary>
+    public async Task<(GroupChatLine Line, Guid Author, int? ReplyTo)?> LoadMessageAsync(
+        AppDbContext db, int projectId, int channelId, int messageId, CancellationToken ct)
+    {
+        var m = await db.ProjectMessages.AsNoTracking()
+            .Where(x => x.MessageId == messageId && x.ProjectId == projectId && x.ChannelId == channelId)
+            .Select(x => new { x.SentByUserId, x.Content, x.SendAt, x.ReplyToMessageId, Username = x.SentByUser.Username })
+            .SingleOrDefaultAsync(ct);
+        if (m is null) return null;
+        var name = People.FirstOrDefault(p => p.Id == m.SentByUserId)?.Name ?? m.Username;
+        return (new GroupChatLine(name, m.Content, LocalTime(m.SendAt)), m.SentByUserId, m.ReplyToMessageId);
     }
 
     public string NameOf(Guid? id) =>
