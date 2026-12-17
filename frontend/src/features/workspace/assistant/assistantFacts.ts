@@ -147,6 +147,31 @@ function quickKindOf(q: string): QuickKind | null {
 /**
  * Trả lời câu hỏi dữ kiện bằng code; null nếu câu này cần AI (gợi ý, giải thích, viết...).
  */
+/** "Tóm tắt tình hình các việc": đếm theo trạng thái; hỏi riêng việc đang làm thì liệt kê việc đang làm. */
+function overview(q: string, inp: FactInput, today: string): QuickAnswer {
+  const mineOnly = has(q, /\b(toi|cua toi|minh)\b/)
+  const open = inp.tasks.filter((t) => isOpen(t) && (!mineOnly || t.assigneeId === inp.me)).sort(byDue)
+  const whose = mineOnly ? ' của bạn' : ''
+  const of = (s: Task['status']) => open.filter((t) => t.status === s)
+  if (has(q, /\bdang lam\b/)) {
+    const doing = of('doing')
+    const who = doing.map((t) => `TF-${t.key} (${t.assigneeId ? inp.nameOf(t.assigneeId) : 'chưa giao'})`).join(', ')
+    return list(`Có ${doing.length} việc${whose} đang làm: ${who}.`, doing, `Không có việc${whose} nào đang làm.`)
+  }
+  const late = open.filter((t) => daysUntil(t.due, today) < 0).length
+  const head =
+    `Còn ${open.length} việc${whose} chưa xong: ${of('doing').length} đang làm, ${of('review').length} chờ duyệt, ` +
+    `${of('todo').length} cần làm${late ? `; ${late} việc đã trễ hạn` : ''}.`
+  return list(head, open, `Không còn việc${whose} nào chưa xong.`)
+}
+
+/** Việc chờ duyệt kèm người duyệt (AI không có thông tin người duyệt nên hay đoán bừa). */
+function reviewList(inp: FactInput): QuickAnswer {
+  const pool = inp.tasks.filter((t) => t.status === 'review').sort(byDue)
+  const who = pool.map((t) => `TF-${t.key}: ${t.reviewerId ? inp.nameOf(t.reviewerId) : 'chưa chỉ định'}`).join('; ')
+  return list(`Có ${pool.length} việc chờ duyệt. Người duyệt: ${who}.`, pool, 'Không có việc nào đang chờ duyệt.')
+}
+
 export function factAnswer(inp: FactInput): QuickAnswer | null {
   const today = inp.today ?? todayISO()
   const q = normalizeText(inp.question).replace(/[^\p{L}\p{N}\s-]+/gu, ' ').replace(/\s+/g, ' ').trim()
@@ -154,7 +179,12 @@ export function factAnswer(inp: FactInput): QuickAnswer | null {
 
   const code = /\btf-?\s?(\d+)\b/.exec(q)
   if (code) return aboutTask(q, Number(code[1]), inp, today)
+  // "Tóm tắt tình hình các việc" là câu dữ kiện; "tóm tắt" khác (cuộc trò chuyện, cách viết...) vẫn để AI
+  if (has(q, /\b(tom tat|tinh hinh)\b/) && has(q, /\bviec\b/) && !has(q, /\b(goi y|nen|de xuat|cach)\b/)) {
+    return overview(q, inp, today)
+  }
   if (ADVICE.test(q)) return null
+  if (has(q, /\bcho duyet\b/) || has(q, /\bai (can |se |dang )?duyet\b/)) return reviewList(inp)
 
   const counted = count(q, inp)
   if (counted) return counted

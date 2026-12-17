@@ -303,7 +303,7 @@ onBeforeUnmount(() => {
           v-for="m in messages"
           :key="m.id"
           class="asst-msg"
-          :class="[`asst-msg--${m.role}`, { 'is-error': m.kind === 'error' }]"
+          :class="[`asst-msg--${m.role}`, { 'is-error': m.kind === 'error', 'is-checking': m.checking && !!m.text }]"
           :data-test="`assistant-msg-${m.kind}`"
         >
           <div class="asst-msg__bubble">
@@ -318,6 +318,7 @@ onBeforeUnmount(() => {
                 <template v-else>{{ s.text }}</template>
               </template>
               <span v-if="m.streaming" class="asst-caret" aria-hidden="true" />
+              <small v-if="m.checking && m.text" class="asst-msg__hint" data-test="assistant-checking">Đang soát với dữ liệu…</small>
             </template>
             <template v-else>{{ m.text }}</template>
 
@@ -623,6 +624,9 @@ onBeforeUnmount(() => {
   color: var(--ws-warning);
 }
 
+.asst-msg.is-checking .asst-msg__bubble {
+  opacity: 0.6;
+}
 .asst-typing {
   display: inline-flex;
   gap: 4px;

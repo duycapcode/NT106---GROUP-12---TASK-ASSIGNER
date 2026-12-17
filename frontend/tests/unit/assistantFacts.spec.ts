@@ -14,6 +14,23 @@ const open = tasks.filter((t) => t.status !== 'done')
 const tf = (list: typeof tasks) => list.map((t) => `TF-${t.key}`).sort()
 
 describe('Trợ lý: câu hỏi dữ kiện trả lời bằng code', () => {
+  it('tóm tắt tình hình: đếm đúng theo trạng thái (trước đây đi qua AI và bị gọi sai trạng thái)', () => {
+    const n = (st: string) => open.filter((t) => t.status === st).length
+    const text = ask('Tóm tắt tình hình các việc')!.text
+    expect(text).toContain(`Còn ${open.length} việc chưa xong: ${n('doing')} đang làm, ${n('review')} chờ duyệt, ${n('todo')} cần làm`)
+    expect(codes('Tóm tắt tình hình các việc đang làm')).toEqual(tf(open.filter((t) => t.status === 'doing')))
+    // "tóm tắt" không nói về việc, hoặc xin gợi ý: vẫn để AI
+    expect(ask('Tóm tắt cuộc trò chuyện')).toBeNull()
+    expect(ask('Gợi ý cách tóm tắt tình hình công việc')).toBeNull()
+  })
+
+  it('việc chờ duyệt kèm người duyệt thật (AI không có thông tin này nên hay đoán)', () => {
+    const review = tasks.filter((t) => t.status === 'review')
+    const a = ask('Việc nào đang chờ duyệt và ai cần duyệt?')!
+    expect(a.tasks.map((t) => t.code).sort()).toEqual(tf(review))
+    for (const t of review) expect(a.text).toContain(`TF-${t.key}: ${t.reviewerId ? nameOf(t.reviewerId) : 'chưa chỉ định'}`)
+  })
+
   it('việc trễ hạn chỉ gồm việc đã quá hạn (không lẫn việc hạn hôm nay)', () => {
     expect(codes('Việc nào đang trễ hạn?')).toEqual(tf(open.filter((t) => daysUntil(t.due) < 0)))
   })
