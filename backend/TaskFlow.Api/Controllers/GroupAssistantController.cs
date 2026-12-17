@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using TaskFlow.Api.Data;
 using TaskFlow.Api.Services;
 
 namespace TaskFlow.Api.Controllers;
@@ -32,12 +33,9 @@ public class GroupAiRequest
     /// <summary>Các tin gần nhất trong kênh, cũ trước mới sau.</summary>
     [MaxLength(60)] public List<GroupAiMessageDto> Messages { get; set; } = new();
 
-    /// <summary>Danh sách công việc của nhóm do frontend dựng (mode = ask).</summary>
+    /// <summary>Danh sách công việc do frontend dựng (mode = ask), CHỈ dùng cho nhóm cục bộ (không có ProjectId):
+    /// nhóm trên máy chủ thì máy chủ tự đọc việc từ DB, bỏ qua trường này.</summary>
     [StringLength(8000)] public string? Tasks { get; set; }
-
-    /// <summary>Câu trả lời đã tính sẵn từ dữ liệu công việc (mode = fact): hạn, ai làm, đếm, danh sách.
-    /// Model 4B hay đếm/lọc sai nên những câu này không qua AI; bot chỉ đăng lại vào kênh.</summary>
-    [StringLength(1500)] public string? Answer { get; set; }
 
     /// <summary>Hôm nay theo giờ máy người dùng.</summary>
     public DateTime? Today { get; set; }
@@ -71,22 +69,22 @@ public class GroupAssistantController : ControllerBase
     private readonly AiClient _ai;
     private readonly AiChannelBot _bot;
     private readonly ILogger<GroupAssistantController> _log;
+    private readonly AppDbContext _db;
 
-    public GroupAssistantController(GroupAssistant assistant, AiClient ai, AiChannelBot bot, ILogger<GroupAssistantController> log)
+    public GroupAssistantController(GroupAssistant assistant, AiClient ai, AiChannelBot bot, ILogger<GroupAssistantController> log, AppDbContext db)
     {
         _assistant = assistant;
         _ai = ai;
         _bot = bot;
         _log = log;
+        _db = db;
     }
 
     /// <summary>Hỏi AI rồi soát câu trả lời với danh sách việc đã gửi (AnswerCheck): sai thì hỏi lại một lần
     /// kèm chỉ chỗ sai; vẫn sai thì trả câu báo "chưa chắc" thay vì để bot đăng câu bịa cho cả nhóm.</summary>
-    private async Task<GroupAiResult> AskCheckedAsync(
-        string channel, string question, List<GroupChatLine> lines, string? tasks, DateTime today, CancellationToken ct)
+    private async Task<GroupAiResult> AskCheckedAsync(string channel, string question, List<GroupChatLine> lines,
+        string? tasks, List<AnswerCheck.TaskFact> facts, List<string> people, DateTime today, CancellationToken ct)
     {
-        var facts = AnswerCheck.ParseTasks(tasks);
-        var people = lines.Select(l => l.Author).Distinct().ToList();
         var result = await _assistant.AskAsync(channel, question, lines, tasks, today, ct);
         var issues = AnswerCheck.Check(result.Text, question, facts, people, today);
         if (issues.Count == 0) return result;
@@ -111,10 +109,9 @@ public class GroupAssistantController : ControllerBase
         if (string.IsNullOrEmpty(user)) return Unauthorized();
 
         var mode = req.Mode.Trim().ToLowerInvariant();
-        if (mode is not ("summary" or "plan" or "ask" or "message" or "fact"))
-            return BadRequest(new { error = "Mode phải là summary, plan, ask, message hoặc fact." });
-        if (mode == "fact" && string.IsNullOrWhiteSpace(req.Answer))
-            return BadRequest(new { error = "Thiếu câu trả lời." });
+        // Không có mode nào cho client gửi sẵn nội dung để bot đăng: bot chỉ đăng thứ máy chủ tự tạo ra
+        if (mode is not ("summary" or "plan" or "ask" or "message"))
+            return BadRequest(new { error = "Mode phải là summary, plan, ask hoặc message." });
         if (mode == "plan" && string.IsNullOrWhiteSpace(req.Topic))
             return BadRequest(new { error = "Hãy cho biết cần lập kế hoạch cho việc gì." });
         if (mode == "ask" && string.IsNullOrWhiteSpace(req.Question))
@@ -147,16 +144,27 @@ public class GroupAssistantController : ControllerBase
                 .Where(m => !string.IsNullOrWhiteSpace(m.Text))
                 .Select(m => new GroupChatLine(m.Author.Trim(), m.Text, m.At))
                 .ToList();
-            var today = req.Today ?? DateTime.UtcNow;
+            // Nhóm trên máy chủ: việc, thành viên và ngày hôm nay lấy từ DB/máy chủ, không tin dữ liệu client gửi
+            var data = req.ProjectId is int dataProject ? await GroupTaskData.LoadAsync(_db, dataProject, ct) : null;
+            var today = data?.Today.ToDateTime(TimeOnly.MinValue) ?? req.Today ?? DateTime.UtcNow;
+            var question = req.Question.Trim();
+            // Câu hỏi dữ kiện trả lời bằng code từ DB (trừ khi đang nói tiếp với AI: câu hỏi dựa vào câu trước)
+            var fact = mode == "ask" && data is not null && req.ReplyToId is null
+                ? GroupFacts.Answer(question, data.Tasks, data.People, userId, data.Today)
+                : null;
 
             var result = mode switch
             {
-                "fact" => new GroupAiResult(req.Answer!.Trim(), null),
+                _ when fact is not null => new GroupAiResult(fact, null),
                 "summary" => await _assistant.SummarizeAsync(channel, lines, ct),
                 "plan" => await _assistant.PlanAsync(req.Topic!.Trim(), lines, today, ct),
                 "message" => await _assistant.ExplainMessageAsync(
                     channel, new GroupChatLine(req.Target!.Author.Trim(), req.Target.Text, req.Target.At), req.Question, lines, today, ct),
-                _ => await AskCheckedAsync(channel, req.Question.Trim(), lines, req.Tasks, today, ct),
+                _ => data is not null
+                    ? await AskCheckedAsync(channel, question, lines, data.Context(), data.CheckFacts(),
+                        data.People.Select(p => p.Name).ToList(), today, ct)
+                    : await AskCheckedAsync(channel, question, lines, req.Tasks, AnswerCheck.ParseTasks(req.Tasks),
+                        lines.Select(l => l.Author).Distinct().ToList(), today, ct),
             };
             ChannelMessageDto? saved = null;
             if (botId is Guid bot && req.ProjectId is int projectId && req.ChannelId is int channelId)

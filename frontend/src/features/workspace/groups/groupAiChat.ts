@@ -121,8 +121,10 @@ export function createGroupAi(host: GroupAiHost) {
       .map((m) => ({ author: host.personOf(m.authorId).name, text: m.text, at: m.at }))
     if (previous) lines.push({ author: AI_TAG, text: previous.text, at: previous.at })
 
+    const ids = serverIds(group, channel)
     let tasks: string | undefined
-    if (mode === 'ask') {
+    // Nhóm trên máy chủ: máy chủ tự đọc việc từ DB (và tự trả lời câu dữ kiện), không cần gửi
+    if (mode === 'ask' && !ids.channelId) {
       const project = projects.find((p) => p.groupId === group.id)
       if (project) {
         const { tasks: all } = useWorkspace()
@@ -133,7 +135,6 @@ export function createGroupAi(host: GroupAiHost) {
       }
     }
 
-    const ids = serverIds(group, channel)
     return {
       mode,
       question: text.replace(AI_MENTION, '').trim() || text.trim(),
@@ -149,8 +150,9 @@ export function createGroupAi(host: GroupAiHost) {
   }
 
   /**
-   * Câu hỏi dữ kiện về việc của nhóm (hạn, ai làm, đếm, danh sách): tính bằng code từ dữ liệu thật,
-   * vì model 4B hay đếm/lọc sai và bịa người. null = câu cần AI (gợi ý, giải thích...).
+   * Câu hỏi dữ kiện về việc của nhóm CỤC BỘ (hạn, ai làm, đếm, danh sách): tính bằng code từ dữ liệu trên máy,
+   * vì model 4B hay đếm/lọc sai và bịa người. null = câu cần AI. Nhóm trên máy chủ thì máy chủ tự tính từ DB
+   * (Services/GroupFacts.cs) để bot chỉ đăng điều máy chủ kiểm được.
    */
   function groupFact(group: Group, text: string): string | null {
     const project = projects.find((p) => p.groupId === group.id)
@@ -187,9 +189,10 @@ export function createGroupAi(host: GroupAiHost) {
   function reply(group: Group, channel: Channel, text: string, threadParentId: string | null, sent?: Message): void {
     const channelId = channel.id
     const replyToId = repliedBotMessage(sent) ? sent!.id : null
-    // Hỏi dữ kiện (không phải đang nói tiếp với AI): trả lời bằng code, đúng và tức thì
-    const fact = detectMode(normalizeText(text)) === 'ask' && !replyToId ? groupFact(group, text) : null
-    if (fact) return postFact(group, channel, fact, threadParentId, sent)
+    // Nhóm cục bộ, hỏi dữ kiện (không phải đang nói tiếp với AI): trả lời bằng code tại chỗ
+    const local = !serverIds(group, channel).channelId
+    const fact = local && detectMode(normalizeText(text)) === 'ask' && !replyToId ? groupFact(group, text) : null
+    if (fact) return postReply(channelId, { saved: null }, fact, { threadParentId, replyToId: null })
     if (!responder) return host.localSchedule(group, channel, text, threadParentId)
 
     const ownerKey = host.owner()
@@ -213,26 +216,6 @@ export function createGroupAi(host: GroupAiHost) {
         // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá thì bỏ câu trả lời
         if (ownerKey !== host.owner() || !host.findGroup(group.id)) return
         postReply(channelId, r, r.text, { embed: r.embed, threadParentId, replyToId })
-      })
-  }
-
-  /** Đăng câu trả lời dữ kiện: nhóm trên máy chủ thì nhờ bot lưu vào kênh (cả nhóm thấy), lỗi thì hiện tại chỗ. */
-  function postFact(group: Group, channel: Channel, answer: string, threadParentId: string | null, sent?: Message): void {
-    const ids = serverIds(group, channel)
-    const extra = { threadParentId, replyToId: null }
-    if (!responder || !ids.channelId) return postReply(channel.id, { saved: null }, answer, extra)
-    const ownerKey = host.owner()
-    setTyping(channel.id, true)
-    responder({
-      mode: 'fact', question: (sent?.text ?? answer).replace(AI_MENTION, '').trim() || answer, answer,
-      channelName: channel.name, messages: [], ...ids,
-      ...(numericId(threadParentId) ? { threadParentId: numericId(threadParentId) } : {}),
-    })
-      .then((r) => r.saved ?? null, () => null)
-      .then((saved) => {
-        setTyping(channel.id, false)
-        if (ownerKey !== host.owner() || !host.findGroup(group.id)) return
-        postReply(channel.id, { saved }, answer, extra)
       })
   }
 
