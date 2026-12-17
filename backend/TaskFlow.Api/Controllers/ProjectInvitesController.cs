@@ -157,6 +157,7 @@ public class ProjectInvitesController(AppDbContext db) : ControllerBase
                 Name = p.ProjectName,
                 Description = p.Description ?? "",
                 p.Color,
+                p.AvatarPath,
                 MemberCount = p.Members.Count(),
                 AlreadyMember = p.Members.Any(m => m.UserId == userId),
                 IsBanned = db.ProjectBans.Any(b => b.ProjectId == p.ProjectId && b.UserId == userId)
@@ -185,6 +186,7 @@ public class ProjectInvitesController(AppDbContext db) : ControllerBase
             info.Name,
             info.Description,
             info.Color,
+            AvatarUrl = ProjectsController.ToAvatarUrl(info.AvatarPath),
             info.MemberCount,
             info.AlreadyMember,
             info.ExpiresAt

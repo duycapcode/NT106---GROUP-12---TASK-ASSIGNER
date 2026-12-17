@@ -64,30 +64,34 @@ function saveSession(next: AuthSession, remember: boolean): void {
 /** Gọi một lần khi khởi động app, trước khi router chạy guard. */
 export async function restoreSession(): Promise<void> {
   const storedSession = readSession(localStorage) ?? readSession(sessionStorage)
+  if (storedSession?.isGuest) {
+    clearStoredSession()
+  }
   if (!authService.restoreSession) {
-    session.value = storedSession
+    session.value = storedSession?.isGuest ? null : storedSession
     return
   }
 
   unsubscribeFromAuthService?.()
   try {
     unsubscribeFromAuthService = authService.subscribe?.((next) => {
-      if (next) {
+      if (next && !next.isGuest) {
         session.value = next
-      } else if (!session.value?.isGuest) {
+      } else {
         clearStoredSession()
         session.value = null
       }
     })
-    session.value = (await authService.restoreSession()) ?? (storedSession?.isGuest ? storedSession : null)
+    const restored = await authService.restoreSession()
+    session.value = restored && !restored.isGuest ? restored : null
   } catch {
-    session.value = storedSession?.isGuest ? storedSession : null
+    session.value = null
   }
 }
 
 export function useAuth() {
   const user = computed(() => session.value?.user ?? null)
-  const isAuthenticated = computed(() => session.value !== null)
+  const isAuthenticated = computed(() => session.value !== null && !session.value.isGuest)
   const isGuest = computed(() => session.value?.isGuest ?? false)
 
   async function login(payload: LoginPayload): Promise<void> {
@@ -96,7 +100,7 @@ export function useAuth() {
   }
 
   async function loginAsGuest(): Promise<void> {
-    saveSession(await authService.loginAsGuest(), false)
+    throw new Error('Chế độ Khách đã bị tắt. Vui lòng đăng nhập hoặc đăng kí tài khoản.')
   }
 
   async function register(payload: RegisterPayload): Promise<RegisterResult> {

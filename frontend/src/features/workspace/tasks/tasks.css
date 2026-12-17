@@ -187,7 +187,7 @@
   border-color: transparent;
   background: var(--ws-accent-grad);
   box-shadow: 0 8px 18px -10px color-mix(in srgb, var(--ws-accent) 85%, transparent);
-  color: #fff;
+  color: var(--ws-on-accent, #fff);
 }
 
 .tk-btn--primary:hover:not(:disabled) {

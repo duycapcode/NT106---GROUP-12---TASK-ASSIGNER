@@ -4,6 +4,8 @@ import AppIcon from '@/shared/components/AppIcon.vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import BaseModal from '../../components/BaseModal.vue'
 import ToggleSwitch from '../../components/ToggleSwitch.vue'
+import { useToast } from '../../composables/useToast'
+import { toAvatarBlob, validateAvatar } from '../../utils/image'
 import { DISCOVER_GROUPS, GROUP_COLORS, GROUP_TEMPLATES} from '../data'
 import { useGroups } from '../useGroups'
 import type { Group, GroupTemplate } from '../types'
@@ -29,12 +31,16 @@ const emit = defineEmits<{
 }>()
 
 const store = useGroups()
+const toast = useToast()
 
 const tab = ref<'create' | 'join'>(props.initialTab)
 const template = ref<GroupTemplate>('project')
 const name = ref('')
 const description = ref('')
 const color = ref(GROUP_COLORS[0])
+const pendingAvatarBlob = ref<Blob | null>(null)
+const pendingAvatarPreview = ref<string | null>(null)
+const avatarInput = ref<HTMLInputElement | null>(null)
 const isPublic = ref(false)
 const members = ref<string[]>([])
 const code = ref('')
@@ -53,6 +59,8 @@ watch(open, (isOpen) => {
   name.value = ''
   description.value = ''
   color.value = GROUP_COLORS[store.groups.value.length % GROUP_COLORS.length]
+  pendingAvatarBlob.value = null
+  pendingAvatarPreview.value = null
   isPublic.value = false
   members.value = []
   code.value = ''
@@ -101,6 +109,31 @@ const filteredPublicGroups = computed(() => {
   )
 })
 
+async function onAvatarPick(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const err = validateAvatar(file)
+  if (err) {
+    error.value = err
+    return
+  }
+  error.value = ''
+  try {
+    const processed = await toAvatarBlob(file)
+    pendingAvatarBlob.value = processed.blob
+    pendingAvatarPreview.value = processed.dataUrl
+  } catch {
+    error.value = 'Không đọc được ảnh này. Hãy thử ảnh khác.'
+  }
+}
+
+function clearAvatar(): void {
+  pendingAvatarBlob.value = null
+  pendingAvatarPreview.value = null
+}
+
 async function submit() {
   if (submitting.value) return
 
@@ -124,6 +157,13 @@ async function submit() {
     if (!r.ok) {
       error.value = r.error
       return
+    }
+
+    if (pendingAvatarBlob.value) {
+      const av = await store.saveGroupAvatar(r.value.id, pendingAvatarBlob.value, pendingAvatarPreview.value)
+      if (!av.ok) {
+        toast.show(`Đã tạo nhóm nhưng chưa lưu được ảnh đại diện: ${av.error}`, 'error')
+      }
     }
 
     emit('created', r.value)
@@ -227,7 +267,14 @@ async function joinPublic(projectId: number): Promise<void> {
         </fieldset>
 
         <div class="row">
-          <GroupIcon :group="{ name: name || 'Nhóm', color, icon: null }" :size="56" />
+          <div class="row__avatar">
+            <GroupIcon :group="{ name: name || 'Nhóm', color, icon: null, avatarUrl: pendingAvatarPreview }" :size="56" />
+            <div class="row__avatar-actions">
+              <button type="button" class="row__avatar-btn" @click="avatarInput?.click()">Chọn ảnh</button>
+              <button v-if="pendingAvatarPreview" type="button" class="row__avatar-btn row__avatar-btn--rm" @click="clearAvatar">Gỡ</button>
+              <input ref="avatarInput" type="file" accept="image/jpeg,image/png" class="visually-hidden" tabindex="-1" @change="onAvatarPick" />
+            </div>
+          </div>
           <div class="row__field">
             <label class="ws-label" for="g-name">Tên nhóm</label>
             <input id="g-name" v-model="name" class="ws-input" maxlength="60" placeholder="VD: Đồ án NT106" autofocus data-test="group-name" />
@@ -315,7 +362,7 @@ async function joinPublic(projectId: number): Promise<void> {
           </p>
           <ul v-else class="discover">
             <li v-for="d in filteredPublicGroups" :key="d.projectId" class="discover__item">
-              <GroupIcon :group="{ name: d.name, color: d.color, icon: null }" :size="44" />
+              <GroupIcon :group="{ name: d.name, color: d.color, icon: null, avatarUrl: d.avatarUrl }" :size="44" />
               <span class="discover__text">
                 <strong>{{ d.name }}</strong>
                 <small>{{ d.description ? `${d.description} · ` : '' }}{{ d.memberCount }} thành viên</small>
@@ -462,6 +509,38 @@ async function joinPublic(projectId: number): Promise<void> {
   display: flex;
   align-items: flex-end;
   gap: 1rem;
+}
+
+.row__avatar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.row__avatar-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.row__avatar-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ws-accent-text);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.row__avatar-btn--rm {
+  color: var(--ws-text-3);
+}
+
+.row__avatar-btn--rm:hover {
+  color: var(--ws-danger);
 }
 
 .row__field {

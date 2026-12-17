@@ -35,7 +35,7 @@ const COLUMNS: { key: SortKey | null; label: string; cls: string }[] = [
 ]
 
 /** Các việc đang hiển thị (để chọn tất cả). */
-const visibleIds = computed(() => view.lanes.value.flatMap((lane) => (view.prefs.collapsed.includes(lane.key) ? [] : view.rows(lane).visible.map((t) => t.id))))
+const visibleIds = computed(() => view.lanes.value.flatMap((lane) => (view.prefs.collapsed.includes(lane.key) ? [] : view.rows(lane, true).visible.map((t) => t.id))))
 const allChecked = computed(() => visibleIds.value.length > 0 && visibleIds.value.every((id) => selected.value.includes(id)))
 const someChecked = computed(() => !allChecked.value && visibleIds.value.some((id) => selected.value.includes(id)))
 
@@ -182,7 +182,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
 
         <template v-if="!laneCollapsed(lane)">
           <tr
-            v-for="task in view.rows(lane).visible"
+            v-for="task in view.rows(lane, true).visible"
             :key="task.id"
             class="row"
             :class="{ 'is-selected': selected.includes(task.id), 'is-active': task.id === activeId, 'is-done': task.status === 'done' }"
@@ -282,6 +282,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
             </td>
           </tr>
 
+          <!-- Đã gỡ liên kết nút ẩn/hiện việc đã hoàn tất; luôn hiện tất cả công việc đã hoàn tất.
           <tr v-if="view.rows(lane).hiddenDone" class="done-row">
             <td colspan="8">
               <button type="button" class="done-row__btn" :data-test="`show-done-${lane.key}`" @click="view.toggleShowDone(lane.key)">
@@ -298,6 +299,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
               </button>
             </td>
           </tr>
+          -->
           <tr v-if="!lane.tasks.length" class="empty-row">
             <td colspan="8">Chưa có công việc nào trong nhóm này.</td>
           </tr>
