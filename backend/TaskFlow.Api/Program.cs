@@ -130,6 +130,8 @@ builder.Services.AddSwaggerGen();
     });
 });*/
 
+builder.AddTaskFlowAi(); // Trợ lý AI + quét buổi sáng: Services/AiSetup.cs
+
 var app = builder.Build();
 
 if(app.Environment.IsDevelopment())

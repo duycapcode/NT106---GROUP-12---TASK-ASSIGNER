@@ -14,6 +14,7 @@ import DuePicker from './DuePicker.vue'
 import PersonPicker from './PersonPicker.vue'
 import PriorityMenu from './PriorityMenu.vue'
 import StatusMenu from './StatusMenu.vue'
+import TaskAiPanel from './TaskAiPanel.vue'
 import TaskAvatar from './TaskAvatar.vue'
 import TaskMenu from './TaskMenu.vue'
 
@@ -765,6 +766,8 @@ watch(task, (t) => !t && emit('close'))
             @keydown.esc="cancelEdit($event, 'desc')"
           />
         </section>
+
+        <TaskAiPanel :task-id="task.id" />
 
         <section class="sec" data-test="subtasks">
           <h3 class="sec__title">

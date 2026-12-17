@@ -8,6 +8,7 @@ import { useProfile } from '../composables/useProfile'
 import WsSidebar from '../components/WsSidebar.vue'
 import WsTopbar from '../components/WsTopbar.vue'
 import ToastHost from '../components/ToastHost.vue'
+import AssistantWidget from '../assistant/AssistantWidget.vue'
 import '../workspace.css'
 
 const route = useRoute()
@@ -54,6 +55,7 @@ watch(() => route.fullPath, () => (menuOpen.value = false))
       </main>
     </div>
     <ToastHost />
+    <AssistantWidget />
   </div>
 </template>
 

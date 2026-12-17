@@ -9,6 +9,8 @@ import { ensureProject, releaseProject, syncProject, syncTaskProjects } from '..
 import { ApiError } from '@/features/auth/services/api'
 import { chatRealtime } from '@/services/ChatRealtimeService'
 import { resolveAvatarUrl } from '@/services/UserService'
+import { AI_TAG, createGroupAi } from './groupAiChat' // Trợ lý AI thật + bot AI TaskFlow
+import type { GroupAiResponder } from './groupAiService'
 import {
   addProjectMembers,
   assignMemberRole,
@@ -184,7 +186,7 @@ function toApiMessage(row: ChannelMessageDto): Message {
   return {
     id: String(row.messageId),
     channelId: String(row.channelId),
-    authorId: row.authorId,
+    authorId: groupAi.authorOf(row.authorId),
     at: row.sendAt,
     text: row.content,
     replyToId: row.replyToId ? String(row.replyToId) : null,
@@ -431,6 +433,14 @@ function replaceGroup(detail: ProjectDetail): Group {
   return next
 }
 
+// Trợ lý AI (groupAiChat.ts): gọi AI thật, bot AI TaskFlow lưu câu trả lời vào kênh.
+// Phải tạo trước load(): watch(meId, load, { immediate: true }) gọi load() ngay khi nạp file.
+const groupAi = createGroupAi({
+  state, typing, owner: () => loadedFor, isLocal: () => localOnly, me: () => meId.value,
+  commit, newMessage, upsert: upsertChannelMessage, fromRow: toApiMessage, findGroup, findMember, hasPerm, personOf,
+  isAIChannel, localReply: buildAIReply, localSchedule: scheduleAIReply,
+})
+
 async function load(id: string, demo = false) {
   if (loadedFor === id) return
   loadedFor = id
@@ -470,6 +480,7 @@ async function load(id: string, demo = false) {
 
   chatRealtime.connect()
   groupNotice.value = loadingGroups
+  groupAi.loadBot()
 
   try {
     const list = await getMyProjects()
@@ -2145,6 +2156,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
         if (pendingTexts.get(channelId) === request) pendingTexts.delete(channelId)
         const saved = toApiMessage(row)
         upsertChannelMessage(saved)
+        groupAi.onSent(checked.value.g, checked.value.c, content, saved)
         if (!saved.threadParentId && saved.at > (state.value.readState[channelId] ?? '')) {
           state.value.readState[channelId] = saved.at
         }
@@ -2177,8 +2189,8 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     commit()
 
     const aiMember = findMember(g, AI_BOT_ID)
-    if (opts.autoReply !== false && aiMember && c.aiAccess && hasPerm(g, meId.value, 'USE_AI') && (AI_MENTION.test(text) || isAIChannel(c))) {
-      scheduleAIReply(g, c, text, opts.threadParentId ?? null)
+    if (opts.autoReply !== false && aiMember && c.aiAccess && hasPerm(g, meId.value, 'USE_AI') && (AI_MENTION.test(text) || isAIChannel(c) || groupAi.repliesToBot(message))) {
+      groupAi.reply(g, c, text, opts.threadParentId ?? null, message)
     }
     return ok(message)
   }
@@ -3136,7 +3148,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
   function splitMentions(groupId: string, text: string): { text: string; mention: boolean; me: boolean }[] {
     const g = findGroup(groupId)
     if (!g) return [{ text, mention: false, me: false }]
-    const names = new Set<string>(['everyone', 'Trợ lý AI'])
+    const names = new Set<string>(['everyone', 'Trợ lý AI', AI_TAG])
     for (const m of g.members) {
       names.add(personOf(m.userId).name)
       if (m.nickname) names.add(m.nickname)
@@ -3231,6 +3243,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     fetchAttachmentBlob,
     downloadAttachment,
     createPlanTasks,
+    ...groupAi.api,
     postEventCard,
     postTaskCard,
     canManageRole,
@@ -3277,8 +3290,9 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
 }
 
 /** Chỉ dùng cho kiểm thử: nạp lại dữ liệu mẫu và chỉnh độ trễ của AI. */
-export function __resetGroups(options: { aiDelay?: number } = {}): void {
+export function __resetGroups(options: { aiDelay?: number; aiResponder?: GroupAiResponder | null } = {}): void {
   loadedFor = null
+  groupAi.setResponder(options.aiResponder ?? null)
   if (options.aiDelay !== undefined) aiDelay = options.aiDelay
   try {
     localStorage.removeItem(storageKey(meId.value))

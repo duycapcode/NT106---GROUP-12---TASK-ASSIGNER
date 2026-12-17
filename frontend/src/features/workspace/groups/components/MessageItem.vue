@@ -8,6 +8,7 @@ import { PRIORITY_LABELS } from '../../data/constants'
 import { formatBytes, formatClock, formatMessageTime, shortDay } from '../format'
 import { useGroups } from '../useGroups'
 import type { Attachment, Message } from '../types'
+import ImageLightbox from './ImageLightbox.vue'
 import PersonAvatar from './PersonAvatar.vue'
 
 const props = withDefaults(defineProps<{ message: Message; groupId: string; compact?: boolean; inThread?: boolean }>(), {
@@ -36,6 +37,8 @@ const editText = ref('')
 const editInput = ref<HTMLTextAreaElement | null>(null)
 const savingEdit = ref(false)
 const imageUrls = ref<Record<string, string>>({})
+/** Ảnh đang xem cỡ lớn (bấm vào ảnh để mở, có nút tải riêng) */
+const viewing = ref<Attachment | null>(null)
 let previewAbort: AbortController | null = null
 
 const author = computed(() => store.person(props.message.authorId))
@@ -48,6 +51,13 @@ const mentioned = computed(() => store.mentionsMe(props.groupId, props.message))
 const canModerate = computed(() => store.canModerateMessage(props.message))
 const canSend = computed(() => store.canPost(props.groupId, props.message.channelId).ok)
 const isMine = computed(() => props.message.authorId === store.meId.value)
+const canAskAI = computed(() => store.canAskAI(props.message))
+
+/** Hỏi AI về tin này (kiểu Meta AI): AI trả lời ngay dưới tin, chỉ mình bạn thấy. */
+function askAI(): void {
+  const r = store.askAIAboutMessage(props.message.id)
+  if (!r.ok) toast.show(r.error, 'error')
+}
 
 function fileKey(file: Attachment): string {
   return file.id || file.name
@@ -193,6 +203,7 @@ function profile(event: MouseEvent): void {
           <button type="button" class="msg__author ws-role-name" :style="color ? { '--name': color } : undefined" @click="profile">{{ name }}</button>
           <span v-if="author.bot" class="msg__bot">AI</span>
           <time class="msg__time" :datetime="message.at">{{ formatMessageTime(message.at) }}</time>
+          <span v-if="message.onlyMe" class="msg__only-me" data-test="msg-only-me">Chỉ bạn nhìn thấy</span>
           <AppIcon v-if="message.pinned" name="pin" :size="13" class="msg__pin" />
         </header>
 
@@ -224,19 +235,31 @@ function profile(event: MouseEvent): void {
 
         <ul v-if="message.attachments.length" class="msg__files">
           <li v-for="file in message.attachments" :key="file.id ?? file.name" class="msg__file-item">
-            <button
-              v-if="file.kind === 'image' && imageUrl(file)"
-              type="button"
-              class="msg__file msg__file--image"
-              :title="`Tải xuống ${file.name}`"
-              @click="download(file)"
-            >
-              <img :src="imageUrl(file)" :alt="file.name" class="msg__image" />
+            <div v-if="file.kind === 'image' && imageUrl(file)" class="msg__file msg__file--image">
+              <button
+                type="button"
+                class="msg__image-open"
+                :title="`Xem ${file.name}`"
+                data-test="image-open"
+                @click="viewing = file"
+              >
+                <img :src="imageUrl(file)" :alt="file.name" class="msg__image" />
+              </button>
               <span class="msg__image-meta">
                 <strong>{{ file.name }}</strong>
                 <small>{{ formatBytes(file.size) }}</small>
+                <button
+                  type="button"
+                  class="msg__image-dl"
+                  :title="`Tải xuống ${file.name}`"
+                  :aria-label="`Tải xuống ${file.name}`"
+                  data-test="image-download"
+                  @click="download(file)"
+                >
+                  <AppIcon name="download" :size="15" />
+                </button>
               </span>
-            </button>
+            </div>
             <button v-else type="button" class="msg__file" :title="`Tải xuống ${file.name}`" @click="download(file)">
               <span class="msg__file-icon"><AppIcon :name="file.kind === 'image' ? 'camera' : 'paperclip'" :size="18" /></span>
               <span class="msg__file-text">
@@ -246,6 +269,15 @@ function profile(event: MouseEvent): void {
             </button>
           </li>
         </ul>
+
+        <ImageLightbox
+          v-if="viewing && imageUrl(viewing)"
+          :src="imageUrl(viewing)"
+          :name="viewing.name"
+          :size="formatBytes(viewing.size)"
+          @close="viewing = null"
+          @download="download(viewing)"
+        />
 
         <!-- Thẻ đính kèm: công việc / kế hoạch AI / sự kiện -->
         <div v-if="message.embed?.type === 'task'" class="embed embed--task">
@@ -341,6 +373,9 @@ function profile(event: MouseEvent): void {
           <button v-for="e in QUICK_EMOJI" :key="e" type="button" :aria-label="`Thả ${e}`" @click="react(e)">{{ e }}</button>
         </div>
       </div>
+      <button v-if="canAskAI" type="button" class="msg__tool" title="Hỏi AI về tin này" data-test="tool-ask-ai" @click="askAI">
+        <AppIcon name="sparkles" :size="17" />
+      </button>
       <button v-if="canSend" type="button" class="msg__tool" title="Trả lời" data-test="tool-reply" @click="emit('reply', message)">
         <AppIcon name="reply" :size="17" />
       </button>
@@ -487,6 +522,12 @@ function profile(event: MouseEvent): void {
   font-size: 0.75rem;
 }
 
+.msg__only-me {
+  color: var(--ws-text-3);
+  font-size: 0.6875rem;
+  font-style: italic;
+}
+
 .msg__pin {
   align-self: center;
   color: var(--ws-idle);
@@ -628,6 +669,40 @@ function profile(event: MouseEvent): void {
   min-width: 0;
   max-width: 24rem;
   padding: 0.375rem;
+  cursor: default;
+}
+
+.msg__image-open {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  cursor: zoom-in;
+}
+
+.msg__image-open:focus-visible,
+.msg__image-dl:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 2px;
+}
+
+.msg__image-dl {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid var(--ws-border);
+  border-radius: 0.375rem;
+  background: var(--ws-surface);
+  color: var(--ws-text-2);
+  cursor: pointer;
+}
+
+.msg__image-dl:hover {
+  border-color: var(--ws-accent);
+  color: var(--ws-accent-text);
 }
 
 .msg__image {
@@ -642,7 +717,7 @@ function profile(event: MouseEvent): void {
 
 .msg__image-meta {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
   padding: 0 0.25rem;
@@ -658,6 +733,7 @@ function profile(event: MouseEvent): void {
 
 .msg__image-meta small {
   flex: none;
+  margin-left: auto;
   color: var(--ws-text-3);
   font-size: 0.6875rem;
 }
