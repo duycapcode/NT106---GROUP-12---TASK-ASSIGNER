@@ -24,7 +24,7 @@ import {
 } from '@/services/TaskService'
 import { loadJSON, saveJSON } from '../composables/storage'
 import type { ActionResult } from '../groups/useGroups'
-import type { Project, Subtask, Task, TaskActivityKind, TaskComment, TaskPriority, TaskStatus } from '../types'
+import type { Project, Subtask, Task, TaskActivityKind, TaskAi, TaskComment, TaskPriority, TaskStatus } from '../types'
 import { todayISO } from '../utils/format'
 import { BASE_PROJECTS, createTaskSeed, SEED_NEXT_KEY } from './seed'
 
@@ -980,6 +980,17 @@ export function removeSubtask(id: string, subId: string): void {
   commit()
 }
 
+/* ---------------- AI phân tích ---------------- */
+
+/** Lưu (hoặc xoá, nếu truyền null) kết quả AI phân tích của một việc. */
+export function setAiAnalysis(id: string, ai: TaskAi | null): ActionResult<Task> {
+  const t = find(id)
+  if (!t) return fail('Không tìm thấy công việc.')
+  t.ai = ai
+  commit()
+  return ok(t)
+}
+
 /* ---------------- Bình luận ---------------- */
 
 export function addComment(id: string, text: string): ActionResult<TaskComment> {
@@ -1108,6 +1119,7 @@ export function useTasks() {
     addComment,
     addCommentRemote,
     shareTaskRemote,
+    setAiAnalysis,
     ensureProject,
   }
 }
