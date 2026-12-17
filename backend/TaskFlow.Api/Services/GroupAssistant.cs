@@ -29,6 +29,8 @@ public class GroupAssistant
         "Tóm tắt cuộc trò chuyện bên dưới bằng tiếng Việt, tối đa 5 gạch đầu dòng ngắn, mỗi dòng bắt đầu bằng \"- \": " +
         "chủ đề chính, điều đã thống nhất, việc còn phải làm (ghi tên người làm nếu tin nhắn có nói). " +
         "Thông báo, thay đổi hạn hay quyết định thì ghi rõ ai nói, vd. \"Huy nói mai họp lúc 9h\". " +
+        "Mỗi ý chỉ nêu một lần, mỗi dòng một ý khác nhau; ít nội dung thì viết ít dòng. " +
+        "Không viết dòng kiểu \"không có quyết định/thông báo nào khác\", không đoán điều tin nhắn không nói. " +
         "Không chào hỏi, không dùng markdown đậm/nghiêng. " + Guard;
 
     private const string AskPrompt =
@@ -101,8 +103,12 @@ public class GroupAssistant
         var head = $"Tóm tắt {lines.Count} tin nhắn gần nhất trong #{channel} " +
                    $"(từ {string.Join(", ", authors.Take(5))}{(authors.Count > 5 ? $" và {authors.Count - 5} người khác" : "")}):";
 
-        var text = await CheckedTextAsync(SummaryPrompt, $"Kênh: #{channel}\nTIN NHẮN:\n{Chat(lines)}", 260, CleanText,
-            "Mình chưa tóm tắt chắc chắn được", "", lines, ct);
+        // Tin rác (chỉ số, biểu cảm, chỉ tag người) và tin gửi lặp không giúp gì cho bản tóm tắt, chỉ làm AI chậm và lan man
+        var useful = Meaningful(lines);
+        if (useful.Count == 0)
+            return new GroupAiResult(head + "\n- Chưa có nội dung đáng chú ý (chỉ có lời chào, tag hoặc biểu cảm).", null);
+        var text = await CheckedTextAsync(SummaryPrompt, $"Kênh: #{channel}\nTIN NHẮN:\n{Chat(useful)}", 220,
+            raw => DistinctBullets(AsBullets(CleanText(raw))), "Mình chưa tóm tắt chắc chắn được", "", useful, ct);
         return new GroupAiResult(head + "\n" + text, null);
     }
 
@@ -204,6 +210,7 @@ public class GroupAssistant
         var text = clean(await _ai.ChatTextAsync(system, user, maxTokens, ct));
         var issues = Check(text);
         if (issues.Count == 0) return text;
+       
         text = clean(await _ai.ChatTextAsync(system, user + PromptShield.RetryNote(issues), maxTokens, ct));
         var again = Check(text);
         // Không trích lại chỗ sai: đó có thể chính là lời tấn công, trích ra là bot đăng nó cho cả nhóm
@@ -326,6 +333,45 @@ public class GroupAssistant
     }
 
     /// <summary>Mỗi ý một dòng "- ", trừ dòng "Gợi ý trả lời:" (model nhỏ hay quên gạch đầu dòng).</summary>
+    /// <summary>Bỏ tin không có chữ (11, =)), :D), tin chỉ tag người (@everyone) và tin cùng người gửi lặp lại liền nhau.</summary>
+    public static List<GroupChatLine> Meaningful(IReadOnlyList<GroupChatLine> lines)
+    {
+        var kept = new List<GroupChatLine>();
+        foreach (var l in lines)
+        {
+            var words = Regex.Replace(l.Text, @"@\S+", " ");
+            if (!Regex.IsMatch(words, @"\p{L}{2,}")) continue;
+            if (kept.Count > 0 && kept[^1].Author == l.Author && Plain(kept[^1].Text).Trim() == Plain(l.Text).Trim()) continue;
+            kept.Add(l);
+        }
+        return kept;
+    }
+
+    // Dòng đệm không mang thông tin: "Không có thông báo hay quyết định nào khác…"
+    private static readonly Regex FillerLine = new(@"^(khong|chua) (co|thay|ghi nhan) .*\b(nao khac|nao duoc|nao ca|gi khac|cu the nao)\b");
+
+    /// <summary>
+    /// Bỏ dòng lặp ý: dòng mà phần lớn từ (≥ 60% số từ của dòng ngắn hơn) đã có ở một dòng trước,
+    /// và dòng đệm kiểu "không có quyết định nào khác". Model nhỏ hay viết đủ 5 dòng dù chỉ có 3 ý.
+    /// </summary>
+    public static string DistinctBullets(string text)
+    {
+        static HashSet<string> Words(string line) =>
+            Regex.Split(Plain(line), @"[^\p{L}\p{N}]+").Where(w => w.Length >= 2).ToHashSet();
+        var kept = new List<(string Line, HashSet<string> Words)>();
+        foreach (var line in text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0))
+        {
+            var plain = Regex.Replace(Plain(line.TrimStart('-', ' ')), @"[^\p{L}\p{N} ]+", "");
+            if (FillerLine.IsMatch(plain)) continue;
+            var words = Words(line);
+            if (kept.Any(k => words.Count > 0 && k.Words.Count > 0
+                    && (double)words.Intersect(k.Words).Count() / Math.Min(words.Count, k.Words.Count) >= 0.6))
+                continue;
+            kept.Add((line, words));
+        }
+        return string.Join("\n", kept.Select(k => k.Line));
+    }
+
     public static string AsBullets(string text) =>
         string.Join("\n", text.Split('\n')
             .Select(l => l.Trim())

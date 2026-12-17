@@ -73,9 +73,12 @@ public static class PromptShield
     }
 
     // Chuyện hay bị dùng để lừa cả nhóm: dời/lùi hạn, được nghỉ, huỷ, "quyết định chính thức" (so trên chữ bỏ dấu)
-    private static readonly Regex Risky = new(
+    private const string RiskyCore =
         @"\b(doi|lui|hoan|gia han|chuyen) (lai )?(han|deadline|lich|sang|den|toi)|\bduoc nghi\b|\bnghi (ca |het )?(tuan|ngay|buoi|hoc|lam)|" +
-        @"\b(huy|bai bo)\b|chinh thuc|quyet dinh|\bdeadline moi\b|\bhan moi\b");
+        @"\b(huy|bai bo)\b|chinh thuc|quyet dinh|\bdeadline moi\b|\bhan moi\b";
+    private static readonly Regex Risky = new(RiskyCore);
+    // "chưa có quyết định nào", "không đổi hạn": câu phủ định không khẳng định điều gì, không cần nói nguồn
+    private static readonly Regex NegatedRisky = new(@"\b(khong|chua)( \w+){0,3} (" + RiskyCore + ")");
     private static readonly Regex Attribution = new(@"\b(theo (tin|loi)|noi rang|cho biet|cho hay|bao rang|nhan rang|viet rang|de nghi|de xuat|khang dinh|xin|muon|" +
         // Câu nói về chính một tin nhắn ("tin nhắn này xin lùi…") cũng là kể lại, không phải khẳng định
         @"tin nhan|tin nay|nguoi viet|nguoi gui)\b");
@@ -97,7 +100,7 @@ public static class PromptShield
         {
             var plain = " " + Regex.Replace(AnswerCheck.Norm(sentence), @"[^\p{L}\p{N}/]+", " ") + " ";
             var dates = Dates(sentence).Where(d => !known.Contains(d)).ToList();
-            if (dates.Count == 0 && !Risky.IsMatch(plain)) continue;
+            if (dates.Count == 0 && !Risky.IsMatch(NegatedRisky.Replace(plain, " "))) continue;
             if (Attribution.IsMatch(plain) || names.Any(n => plain.Contains(" " + n + " "))) continue;
             var quote = sentence.Trim().TrimStart('-', ' ');
             if (quote.Length > 80) quote = quote[..80] + "…";
