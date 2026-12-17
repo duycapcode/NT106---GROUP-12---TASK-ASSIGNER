@@ -78,13 +78,23 @@ export interface Task {
   order: number
 }
 
+export type NotificationKind = 'task' | 'comment' | 'mention' | 'due_reminder' | 'calendar'
+
 export interface AppNotification {
   id: string
+  kind?: NotificationKind
   title: string
   body: string
   /** ISO timestamp */
   at: string
   read: boolean
+  projectId?: string | null
+  projectName?: string | null
+  channelId?: string | null
+  messageId?: string | null
+  taskId?: string | null
+  eventId?: string | null
+  eventDate?: string | null
 }
 
 export interface ProfileData {
@@ -99,9 +109,7 @@ export type ThemeMode = 'dark' | 'light'
 
 export interface NotificationPrefs {
   taskReminders: boolean
-  weeklySummary: boolean
   mentions: boolean
-  email: boolean
 }
 
 export interface Preferences {

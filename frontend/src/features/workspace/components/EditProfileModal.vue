@@ -7,35 +7,32 @@ import BaseModal from './BaseModal.vue'
 const open = defineModel<boolean>('open', { required: true })
 
 const { profile, save } = useProfile()
-const form = reactive({ displayName: '', jobTitle: '', timezone: '' })
+const form = reactive({ displayName: '', jobTitle: '' })
 const error = ref('')
 const saving = ref(false)
-
-const timezones = (() => {
-  try {
-    // Intl.supportedValuesOf (ES2022) chưa có trong lib của tsconfig
-    const intl = Intl as typeof Intl & { supportedValuesOf?: (key: 'timeZone') => string[] }
-    const zones = intl.supportedValuesOf?.('timeZone') ?? []
-    return zones.includes(profile.value.timezone) ? zones : [profile.value.timezone, ...zones]
-  } catch {
-    return [profile.value.timezone]
-  }
-})()
 
 watch(open, (isOpen) => {
   if (!isOpen) return
   form.displayName = profile.value.displayName
   form.jobTitle = profile.value.jobTitle
-  form.timezone = profile.value.timezone
   error.value = ''
 })
 
 async function submit() {
   if (saving.value) return
   const displayName = form.displayName.trim()
+  const jobTitle = form.jobTitle.trim()
 
   if (!displayName) {
     error.value = 'Nhập họ và tên.'
+    return
+  }
+  if (displayName.length > 60) {
+    error.value = 'Họ và tên tối đa 60 ký tự.'
+    return
+  }
+  if (jobTitle.length > 80) {
+    error.value = 'Chức danh tối đa 80 ký tự.'
     return
   }
 
@@ -45,8 +42,7 @@ async function submit() {
   try {
     await save({
       displayName,
-      jobTitle: form.jobTitle.trim(),
-      timezone: form.timezone,
+      jobTitle,
     })
 
     open.value = false
@@ -58,8 +54,6 @@ async function submit() {
     saving.value = false
   }
 }
-  
-
 </script>
 
 <template>
@@ -71,6 +65,7 @@ async function submit() {
           id="pf-name"
           v-model="form.displayName"
           class="ws-input"
+          maxlength="60"
           autocomplete="name"
           autofocus
           :aria-invalid="error ? 'true' : undefined"
@@ -80,13 +75,13 @@ async function submit() {
       </div>
       <div>
         <label class="ws-label" for="pf-title">Chức danh</label>
-        <input id="pf-title" v-model="form.jobTitle" class="ws-input" placeholder="Ví dụ: Thiết kế và phát triển phần mềm" />
-      </div>
-      <div>
-        <label class="ws-label" for="pf-tz">Múi giờ</label>
-        <select id="pf-tz" v-model="form.timezone" class="ws-input">
-          <option v-for="tz in timezones" :key="tz" :value="tz">{{ tz }}</option>
-        </select>
+        <input
+          id="pf-title"
+          v-model="form.jobTitle"
+          class="ws-input"
+          maxlength="80"
+          placeholder="Ví dụ: Thiết kế và phát triển phần mềm"
+        />
       </div>
     </form>
     <template #footer>

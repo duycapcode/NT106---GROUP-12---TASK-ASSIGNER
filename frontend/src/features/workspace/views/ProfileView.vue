@@ -9,7 +9,7 @@ import StatCard from '../components/StatCard.vue'
 import UserAvatar from '../components/UserAvatar.vue'
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
-import { formatMonthYear, formatNumber, formatPercent, formatTimezone } from '../utils/format'
+import { formatMonthYear } from '../utils/format'
 
 const { user, isGuest, profile, initials, refresh } = useProfile()
 const loadingProfile = ref(!isGuest.value)
@@ -21,14 +21,14 @@ onMounted(async() => {
   catch (error){
     console.error('Lỗi đọc về hồ sơ',error)
     const detail = error && typeof error === 'object' && 'message' in error ? String(error.message) : 'Hãy thử tải lại trang.'
-    profileError.value = `Không đọc được hồ sơ từ Supabase: ${detail}`
+    profileError.value = `Không đọc được hồ sơ: ${detail}`
   } finally {
     loadingProfile.value = false
   }
 
 } )
 
-const { statusCounts, weeklyFocus, activity } = useWorkspace()
+const { statusCounts } = useWorkspace()
 
 const editingAvatar = ref(false)
 const editingProfile = ref(false)
@@ -38,7 +38,6 @@ const info = computed(() => [
   { label: 'Tên người dùng', value: user.value?.username ?? '—' },
   { label: 'Email', value: user.value?.email || '—' },
   { label: 'Chức danh', value: profile.value.jobTitle || 'Chưa cập nhật' },
-  { label: 'Múi giờ', value: formatTimezone(profile.value.timezone) },
 ])
 </script>
 
@@ -96,22 +95,12 @@ const info = computed(() => [
         </dl>
       </PanelCard>
 
-      <PanelCard title="Tổng quan hoạt động" subtitle="Năng suất và các thành tích gần đây.">
+      <PanelCard title="Tổng quan hoạt động" subtitle="Tình trạng công việc hiện tại của bạn.">
         <div class="activity">
           <StatCard label="Đã hoàn thành" :value="String(statusCounts.done)" hint="công việc" icon="check-square" />
-          <StatCard
-            label="Tập trung tuần này"
-            :value="`${formatNumber(weeklyFocus)} h`"
-            hint="7 ngày gần nhất"
-            icon="clock"
-          />
-          <StatCard
-            label="Chuỗi ngày liên tiếp"
-            :value="`${activity.streakDays} ngày`"
-            :hint="`kỷ lục ${activity.bestStreakDays} ngày`"
-            icon="flame"
-          />
-          <StatCard label="Đúng hạn" :value="formatPercent(activity.onTimeRate)" hint="trong 30 ngày qua" icon="target" />
+          <StatCard label="Đang làm" :value="String(statusCounts.doing)" hint="công việc" icon="clock" />
+          <StatCard label="Chờ duyệt" :value="String(statusCounts.review)" hint="công việc" icon="eye" />
+          <StatCard label="Cần làm" :value="String(statusCounts.todo)" hint="công việc" icon="list-checks" />
         </div>
         <p class="activity__since">Thành viên từ {{ formatMonthYear(user?.createdAt ?? '') }}</p>
       </PanelCard>

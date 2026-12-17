@@ -1,5 +1,5 @@
-import { apiFetch } from '@/features/auth/services/api'
-import type { GroupTemplate, JoinMethod, Permission } from '@/features/workspace/groups/types'
+import { apiFetch, apiFetchBlob, apiFetchForm } from '@/features/auth/services/api'
+import type { GroupTemplate, JoinMethod, MessageEmbed, Permission } from '@/features/workspace/groups/types'
 
 export interface ProjectSummary {
   projectId: number
@@ -43,6 +43,8 @@ export interface ProjectChannelDto {
 export interface ProjectMemberDto {
   userId: string
   username: string
+  jobTitle?: string
+  avatarUrl?: string | null
   role: string | null
   roleIds?: number[]
   joinedAt?: string | null
@@ -77,6 +79,12 @@ export interface ProjectAuditLogDto {
   createdAt: string
 }
 
+export interface ChannelUnreadDto {
+  channelId: number
+  count: number
+  mentions: number
+}
+
 export interface ProjectDetail {
   projectId: number
   name: string
@@ -84,7 +92,12 @@ export interface ProjectDetail {
   color: string
   isPublic?: boolean
   createdAt: string | null
+  eventId?: number | null
   ownerId?: string | null
+  muted?: boolean
+  readStates?: Record<string, string>
+  unreadCounts?: ChannelUnreadDto[]
+  onlineUserIds?: string[]
   automod?: ProjectAutomodDto
   roles?: ProjectRoleDto[]
   categories?: ChannelCategoryDto[]
@@ -92,6 +105,17 @@ export interface ProjectDetail {
   channels: ProjectChannelDto[]
   bans?: ProjectBanDto[]
   auditLog?: ProjectAuditLogDto[]
+}
+
+export function updateProjectMute(projectId: number, muted: boolean): Promise<{ projectId: number; muted: boolean }> {
+  return apiFetch(`/projects/${projectId}/mute`, {
+    method: 'PUT',
+    body: JSON.stringify({ muted }),
+  })
+}
+
+export function markProjectReadApi(projectId: number): Promise<null> {
+  return apiFetch(`/projects/${projectId}/read`, { method: 'POST' })
 }
 
 export function leaveProject(id: number, signal: AbortSignal): Promise<null> {
@@ -433,20 +457,130 @@ export interface ChannelMessageDto {
   content: string
   sendAt: string
   clientRequestId: string | null
+  replyToId?: number | null
+  threadParentId?: number | null
+  pinned?: boolean
+  edited?: boolean
+  editedAt?: string | null
+  reactions?: { emoji: string; userIds: string[] }[]
+  attachments?: {
+    attachmentId: number
+    name: string
+    size: number
+    kind: 'image' | 'file'
+    contentType: string
+  }[]
+  embed?: MessageEmbed | null
 }
 
 export function getChannelMessages(
-  projectId: number, channelId: number, signal: AbortSignal
+  projectId: number,
+  channelId: number,
+  signal: AbortSignal,
+  query?: { q?: string; pinnedOnly?: boolean; threadParentId?: number; limit?: number },
 ): Promise<ChannelMessageDto[]> {
-  return apiFetch(`/projects/${projectId}/channels/${channelId}/messages`, { signal })
+  const params = new URLSearchParams()
+  if (query?.q) params.set('q', query.q)
+  if (query?.pinnedOnly) params.set('pinnedOnly', 'true')
+  if (query?.threadParentId !== undefined) params.set('threadParentId', String(query.threadParentId))
+  if (query?.limit !== undefined) params.set('limit', String(query.limit))
+  const qs = params.toString()
+  return apiFetch(`/projects/${projectId}/channels/${channelId}/messages${qs ? `?${qs}` : ''}`, { signal })
 }
 
 export function postChannelMessage(
-  projectId: number, channelId: number,
-  data: { content: string; clientRequestId: string }
+  projectId: number,
+  channelId: number,
+  data: { content: string; clientRequestId: string; replyToId?: number | null; threadParentId?: number | null },
 ): Promise<ChannelMessageDto> {
   return apiFetch(`/projects/${projectId}/channels/${channelId}/messages`, {
     method: 'POST',
-    body: JSON.stringify(data)
+    body: JSON.stringify(data),
+  })
+}
+
+export function postChannelMessageWithFiles(
+  projectId: number,
+  channelId: number,
+  data: {
+    content: string
+    clientRequestId: string
+    replyToId?: number | null
+    threadParentId?: number | null
+    files: File[]
+  },
+): Promise<ChannelMessageDto> {
+  const form = new FormData()
+  form.append('content', data.content)
+  form.append('clientRequestId', data.clientRequestId)
+  if (data.replyToId) form.append('replyToId', String(data.replyToId))
+  if (data.threadParentId) form.append('threadParentId', String(data.threadParentId))
+  for (const file of data.files) form.append('files', file)
+  return apiFetchForm(`/projects/${projectId}/channels/${channelId}/messages/with-files`, form)
+}
+
+export function fetchChannelAttachmentBlob(
+  projectId: number,
+  channelId: number,
+  attachmentId: number,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  return apiFetchBlob(`/projects/${projectId}/channels/${channelId}/attachments/${attachmentId}`, signal)
+}
+
+export function updateChannelMessage(
+  projectId: number,
+  channelId: number,
+  messageId: number,
+  content: string,
+): Promise<ChannelMessageDto> {
+  return apiFetch(`/projects/${projectId}/channels/${channelId}/messages/${messageId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ content }),
+  })
+}
+
+export function deleteChannelMessage(
+  projectId: number,
+  channelId: number,
+  messageId: number,
+): Promise<null> {
+  return apiFetch(`/projects/${projectId}/channels/${channelId}/messages/${messageId}`, {
+    method: 'DELETE',
+  })
+}
+
+export function setChannelMessagePin(
+  projectId: number,
+  channelId: number,
+  messageId: number,
+  pinned: boolean,
+): Promise<{ messageId: number; pinned: boolean }> {
+  return apiFetch(`/projects/${projectId}/channels/${channelId}/messages/${messageId}/pin`, {
+    method: 'PUT',
+    body: JSON.stringify({ pinned }),
+  })
+}
+
+export function toggleChannelMessageReaction(
+  projectId: number,
+  channelId: number,
+  messageId: number,
+  emoji: string,
+): Promise<{ messageId: number; reactions: { emoji: string; userIds: string[] }[] }> {
+  return apiFetch(`/projects/${projectId}/channels/${channelId}/messages/${messageId}/reactions`, {
+    method: 'PUT',
+    body: JSON.stringify({ emoji }),
+  })
+}
+
+export function markChannelReadApi(
+  projectId: number,
+  channelId: number,
+  readAt?: string,
+): Promise<{ channelId: number; lastReadAt: string }> {
+  return apiFetch(`/projects/${projectId}/channels/${channelId}/read`, {
+    method: 'PUT',
+    body: JSON.stringify({ readAt: readAt ?? null }),
   })
 }

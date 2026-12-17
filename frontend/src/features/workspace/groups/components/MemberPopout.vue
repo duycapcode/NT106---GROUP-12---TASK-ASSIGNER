@@ -103,6 +103,7 @@ watch(pickerOpen, () => nextTick(place))
         <p class="pop__user">
           @{{ person.username }}
           <span v-if="member?.nickname"> · {{ person.name }}</span>
+          <span v-if="person.jobTitle"> · {{ person.jobTitle }}</span>
         </p>
         <p class="pop__status">
           <span class="pop__dot" :class="`is-${person.status}`" />{{ person.activity || STATUS[person.status] }}

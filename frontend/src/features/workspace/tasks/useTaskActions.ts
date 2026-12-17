@@ -1,7 +1,19 @@
 import { STATUS_LABELS, STATUS_ORDER } from '../data/constants'
 import { useToast } from '../composables/useToast'
 import type { Task, TaskStatus } from '../types'
-import { moveTask, remoteTasks, saveTaskStatus, restore, snapshot, taskCode, tasks, type MoveTarget } from './taskStore'
+import type { ActionResult } from '../groups/useGroups'
+import {
+  moveTask,
+  moveTaskRemote,
+  remoteTasks,
+  restore,
+  restoreRemote,
+  saveTaskStatus,
+  snapshot,
+  taskCode,
+  tasks,
+  type MoveTarget,
+} from './taskStore'
 
 /** Thao tác thay đổi công việc kèm thông báo và nút "Hoàn tác". */
 export function useTaskActions() {
@@ -13,7 +25,7 @@ export function useTaskActions() {
    */
   function undoable(message: string, mutate: () => boolean | void): boolean {
     if (remoteTasks.value) {
-      toast.show('Thao tác này chưa hỗ trợ cho công việc nhóm.', 'info')
+      toast.show('Hãy dùng thao tác đồng bộ của công việc nhóm.', 'info')
       return false
     }
     const saved = snapshot(tasks.value.map((t) => t.id))
@@ -28,12 +40,36 @@ export function useTaskActions() {
     return true
   }
 
+  async function undoableAsync<T>(
+    message: string,
+    targetIds: string[],
+    mutate: () => Promise<ActionResult<T>>,
+  ): Promise<ActionResult<T>> {
+    const saved = snapshot(targetIds)
+    const result = await mutate()
+    if (!result.ok) {
+      toast.show(result.error, 'error')
+      return result
+    }
+    toast.show(message, 'success', {
+      label: 'Hoàn tác',
+      run: () => {
+        void restoreRemote(saved).then((r) => {
+          toast.show(r.ok ? 'Đã hoàn tác.' : r.error, r.ok ? 'info' : 'error')
+        })
+      },
+    })
+    return result
+  }
+
   async function changeStatus(task: Task, status: TaskStatus): Promise<void> {
     if (task.status === status) return
     if (remoteTasks.value) {
-      const result = await saveTaskStatus(task, status)
-      if (result.ok) toast.show(`Đã chuyển ${taskCode(task)} sang ${STATUS_LABELS[status]}.`, 'success')
-      else toast.show(result.error, 'error')
+      await undoableAsync(
+        `Đã chuyển ${taskCode(task)} sang ${STATUS_LABELS[status]}.`,
+        [task.id],
+        () => saveTaskStatus(task, status),
+      )
       return
     }
     undoable(`Đã chuyển ${taskCode(task)} sang ${STATUS_LABELS[status]}.`, () => moveTask(task.id, { status }).ok)
@@ -41,12 +77,22 @@ export function useTaskActions() {
 
   /** Kéo thả: đổi trạng thái/làn/vị trí. Chỉ báo khi có thay đổi trạng thái hoặc làn. */
   function drop(task: Task, target: MoveTarget, laneChanged: boolean): void {
+    const statusChanged = !!target.status && target.status !== task.status
     if (remoteTasks.value) {
-      if (laneChanged) toast.show('Chỉ có thể đổi trạng thái trong cùng một làn.', 'info')
-      else if (target.status) void changeStatus(task, target.status)
+      if (!statusChanged && !laneChanged) {
+        void moveTaskRemote(task.id, target).then((r) => {
+          if (!r.ok) toast.show(r.error, 'error')
+        })
+        return
+      }
+      const where = statusChanged ? `sang ${STATUS_LABELS[target.status!]}` : 'sang làn mới'
+      void undoableAsync(
+        `Đã chuyển ${taskCode(task)} ${where}.`,
+        [task.id],
+        () => moveTaskRemote(task.id, target),
+      )
       return
     }
-    const statusChanged = !!target.status && target.status !== task.status
     if (!statusChanged && !laneChanged) {
       moveTask(task.id, target)
       return
@@ -61,5 +107,5 @@ export function useTaskActions() {
     if (next) await changeStatus(task, next)
   }
 
-  return { undoable, changeStatus, drop, shift }
+  return { undoable, undoableAsync, changeStatus, drop, shift }
 }

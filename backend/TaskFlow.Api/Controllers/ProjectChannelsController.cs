@@ -1,9 +1,11 @@
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using TaskFlow.Api.Data;
+using TaskFlow.Api.Hubs;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Services;
 
@@ -36,7 +38,7 @@ public record UpdateProjectChannelRequest(
 [ApiController]
 [Authorize]
 [Route("api/projects/{projectId:int}")]
-public class ProjectChannelsController(AppDbContext db) : ControllerBase
+public class ProjectChannelsController(AppDbContext db, IHubContext<ChatHub> hub) : ControllerBase
 {
     private static object ToDto(ProjectChannel c, int[] allowedRoleIds) => new
     {
@@ -85,6 +87,7 @@ public class ProjectChannelsController(AppDbContext db) : ControllerBase
         ProjectAccess.AddAudit(db, projectId, userId, "đã tạo danh mục", name, "folder");
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return StatusCode(StatusCodes.Status201Created, new
         {
@@ -186,6 +189,7 @@ public class ProjectChannelsController(AppDbContext db) : ControllerBase
         ProjectAccess.AddAudit(db, projectId, userId, "đã tạo kênh", $"#{channel.Name}", "hash");
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return StatusCode(StatusCodes.Status201Created, ToDto(channel, request.IsPrivate ? allowedIds : []));
     }
@@ -302,6 +306,7 @@ public class ProjectChannelsController(AppDbContext db) : ControllerBase
         }
 
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
         return Ok(ToDto(channel, finalAllowedIds));
     }
 
@@ -351,6 +356,7 @@ public class ProjectChannelsController(AppDbContext db) : ControllerBase
             "trash");
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return NoContent();
     }

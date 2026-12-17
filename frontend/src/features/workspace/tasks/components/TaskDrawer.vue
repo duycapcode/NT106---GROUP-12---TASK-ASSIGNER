@@ -78,10 +78,12 @@ function fit(el: HTMLTextAreaElement | null): void {
   el.style.height = `${el.scrollHeight}px`
 }
 
-function saveTitle(): void {
+async function saveTitle(): Promise<void> {
   const t = task.value
   if (!t || title.value.trim() === t.title) return
-  const r = store.updateTask(t.id, { title: title.value })
+  const r = store.remoteTasks.value
+    ? await store.updateTaskRemote(t.id, { title: title.value })
+    : store.updateTask(t.id, { title: title.value })
   if (!r.ok) {
     toast.show(r.error, 'error')
     title.value = t.title
@@ -89,9 +91,17 @@ function saveTitle(): void {
   }
 }
 
-function saveDesc(): void {
+async function saveDesc(): Promise<void> {
   const t = task.value
-  if (t && desc.value.trim() !== t.description) store.updateTask(t.id, { description: desc.value })
+  if (!t || desc.value.trim() === t.description) return
+  const r = store.remoteTasks.value
+    ? await store.updateTaskRemote(t.id, { description: desc.value })
+    : store.updateTask(t.id, { description: desc.value })
+  if (!r.ok) {
+    toast.show(r.error, 'error')
+    desc.value = t.description
+    nextTick(() => fit(descEl.value))
+  }
 }
 
 function cancelEdit(event: KeyboardEvent, kind: 'title' | 'desc'): void {
@@ -107,16 +117,25 @@ function setStatus(s: TaskStatus): void {
   if (task.value) actions.changeStatus(task.value, s)
 }
 
-function approve(): void {
+async function approve(): Promise<void> {
   const t = task.value
   if (!t) return
+  if (store.remoteTasks.value) {
+    await actions.undoableAsync(`Đã duyệt và hoàn tất ${taskCode(t)}.`, [t.id], () => store.approveTaskRemote(t.id))
+    return
+  }
   actions.undoable(`Đã duyệt và hoàn tất ${taskCode(t)}.`, () => store.approveTask(t.id).ok)
 }
 
 async function requestChanges(): Promise<void> {
   const t = task.value
   if (!t) return
-  actions.undoable(`Đã trả ${taskCode(t)} về Đang làm để sửa.`, () => store.requestChanges(t.id).ok)
+  if (store.remoteTasks.value) {
+    const r = await actions.undoableAsync(`Đã trả ${taskCode(t)} về Đang làm để sửa.`, [t.id], () => store.requestChangesRemote(t.id))
+    if (!r.ok) return
+  } else {
+    actions.undoable(`Đã trả ${taskCode(t)} về Đang làm để sửa.`, () => store.requestChanges(t.id).ok)
+  }
   // Gợi ý ghi rõ cần sửa gì cho người phụ trách
   tab.value = 'comments'
   comment.value = t.assigneeId && t.assigneeId !== me.value ? `@${groups.person(t.assigneeId).name} cần sửa: ` : 'Cần sửa: '
@@ -124,13 +143,16 @@ async function requestChanges(): Promise<void> {
   composer.value?.focus()
 }
 
-function nudgeReviewer(): void {
+async function nudgeReviewer(): Promise<void> {
   const t = task.value
   if (!t?.reviewerId) return
-  const r = store.addComment(t.id, `@${groups.person(t.reviewerId).name} nhờ bạn duyệt giúp việc này nhé.`)
+  const content = `@${groups.person(t.reviewerId).name} nhờ bạn duyệt giúp việc này nhé.`
+  const r = store.remoteTasks.value ? await store.addCommentRemote(t.id, content) : store.addComment(t.id, content)
   if (r.ok) {
     tab.value = 'comments'
     toast.show(`Đã nhắc ${groups.person(t.reviewerId).name} duyệt.`)
+  } else {
+    toast.show(r.error, 'error')
   }
 }
 
@@ -138,23 +160,53 @@ const isReviewer = computed(() => !task.value?.reviewerId || task.value.reviewer
 
 /* ---------------- Thuộc tính ---------------- */
 
-function setPerson(field: 'assigneeId' | 'reviewerId', id: string | null, close: () => void): void {
+async function setPerson(field: 'assigneeId' | 'reviewerId', id: string | null, close: () => void): Promise<void> {
   close()
   const t = task.value
   if (!t || t[field] === id) return
+  if (store.remoteTasks.value) {
+    const r = await store.updateTaskRemote(t.id, { [field]: id })
+    if (!r.ok) toast.show(r.error, 'error')
+    return
+  }
   store.updateTask(t.id, { [field]: id })
 }
 
-function setDue(iso: string, close: () => void): void {
-  close()
-  if (task.value) store.updateTask(task.value.id, { due: iso })
+async function setPriority(priority: Task['priority']): Promise<void> {
+  const t = task.value
+  if (!t || t.priority === priority) return
+  if (store.remoteTasks.value) {
+    const r = await store.updateTaskRemote(t.id, { priority })
+    if (r.ok) toast.show(`Đã đổi ưu tiên thành ${PRIORITY_SHORT[priority]}.`)
+    else toast.show(r.error, 'error')
+    return
+  }
+  store.updateTask(t.id, { priority })
+  toast.show(`Đã đổi ưu tiên thành ${PRIORITY_SHORT[priority]}.`)
 }
 
-function setProject(projectId: string, close: () => void): void {
+async function setDue(iso: string, close: () => void): Promise<void> {
+  close()
+  const t = task.value
+  if (!t) return
+  if (store.remoteTasks.value) {
+    const r = await store.updateTaskRemote(t.id, { due: iso })
+    if (!r.ok) toast.show(r.error, 'error')
+    return
+  }
+  store.updateTask(t.id, { due: iso })
+}
+
+async function setProject(projectId: string, close: () => void): Promise<void> {
   close()
   const t = task.value
   if (!t || t.projectId === projectId) return
-  actions.undoable(`Đã chuyển ${taskCode(t)} sang ${store.projectOf(projectId)?.name}.`, () => store.updateTask(t.id, { projectId }).ok)
+  const msg = `Đã chuyển ${taskCode(t)} sang ${store.projectOf(projectId)?.name}.`
+  if (store.remoteTasks.value) {
+    await actions.undoableAsync(msg, [t.id], () => store.updateTaskRemote(t.id, { projectId }))
+    return
+  }
+  actions.undoable(msg, () => store.updateTask(t.id, { projectId }).ok)
 }
 
 const labelDraft = ref('')
@@ -163,7 +215,7 @@ const labelSuggestions = computed(() => {
   return store.labelsInUse.value.filter((l) => !task.value?.labels.includes(l) && (!q || normalize(l).includes(q))).slice(0, 8)
 })
 
-function addLabel(label: string, close?: () => void): void {
+async function addLabel(label: string, close?: () => void): Promise<void> {
   const t = task.value
   const name = label.trim()
   if (!t || !name) return
@@ -171,14 +223,30 @@ function addLabel(label: string, close?: () => void): void {
     toast.show('Mỗi việc tối đa 6 nhãn.', 'error')
     return
   }
-  store.updateTask(t.id, { labels: [...t.labels, name] })
+  const labels = [...t.labels, name]
+  if (store.remoteTasks.value) {
+    const r = await store.updateTaskRemote(t.id, { labels })
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return
+    }
+  } else {
+    store.updateTask(t.id, { labels })
+  }
   labelDraft.value = ''
   close?.()
 }
 
-function removeLabel(label: string): void {
+async function removeLabel(label: string): Promise<void> {
   const t = task.value
-  if (t) store.updateTask(t.id, { labels: t.labels.filter((l) => l !== label) })
+  if (!t) return
+  const labels = t.labels.filter((l) => l !== label)
+  if (store.remoteTasks.value) {
+    const r = await store.updateTaskRemote(t.id, { labels })
+    if (!r.ok) toast.show(r.error, 'error')
+    return
+  }
+  store.updateTask(t.id, { labels })
 }
 
 /* ---------------- Việc con ---------------- */
@@ -195,16 +263,17 @@ async function startSub(): Promise<void> {
   subInput.value?.focus()
 }
 
-function submitSub(): void {
+async function submitSub(): Promise<void> {
   const t = task.value
   if (!t) return
   if (!subDraft.value.trim()) {
     addingSub.value = false
     return
   }
-  const r = store.addSubtask(t.id, subDraft.value)
-  if (!r.ok) toast.show(r.error, 'error')
+  const value = subDraft.value
   subDraft.value = ''
+  const r = store.remoteTasks.value ? await store.addSubtaskRemote(t.id, value) : store.addSubtask(t.id, value)
+  if (!r.ok) toast.show(r.error, 'error')
 }
 
 function editSub(id: string, current: string): void {
@@ -213,10 +282,37 @@ function editSub(id: string, current: string): void {
   nextTick(() => document.querySelector<HTMLInputElement>(`[data-sub-edit="${id}"]`)?.focus())
 }
 
-function saveSub(id: string): void {
+async function saveSub(id: string): Promise<void> {
   if (editingSub.value !== id || !task.value) return
-  if (subEdit.value.trim()) store.renameSubtask(task.value.id, id, subEdit.value)
+  const text = subEdit.value.trim()
   editingSub.value = null
+  if (!text) return
+  if (store.remoteTasks.value) {
+    const r = await store.renameSubtaskRemote(task.value.id, id, text)
+    if (!r.ok) toast.show(r.error, 'error')
+    return
+  }
+  store.renameSubtask(task.value.id, id, text)
+}
+
+async function toggleSub(subId: string): Promise<void> {
+  if (!task.value) return
+  if (store.remoteTasks.value) {
+    const r = await store.toggleSubtaskRemote(task.value.id, subId)
+    if (!r.ok) toast.show(r.error, 'error')
+    return
+  }
+  store.toggleSubtask(task.value.id, subId)
+}
+
+async function removeSub(subId: string): Promise<void> {
+  if (!task.value) return
+  if (store.remoteTasks.value) {
+    const r = await store.removeSubtaskRemote(task.value.id, subId)
+    if (!r.ok) toast.show(r.error, 'error')
+    return
+  }
+  store.removeSubtask(task.value.id, subId)
 }
 
 /* ---------------- Bình luận & hoạt động ---------------- */
@@ -281,10 +377,12 @@ function onComposerKey(event: KeyboardEvent): void {
   }
 }
 
-function sendComment(): void {
+async function sendComment(): Promise<void> {
   const t = task.value
   if (!t || !comment.value.trim()) return
-  const r = store.addComment(t.id, comment.value)
+  const r = store.remoteTasks.value
+    ? await store.addCommentRemote(t.id, comment.value)
+    : store.addComment(t.id, comment.value)
   if (!r.ok) {
     toast.show(r.error, 'error')
     return
@@ -331,20 +429,37 @@ async function copyLink(): Promise<void> {
   }
 }
 
-function duplicate(close: () => void): void {
+async function duplicate(close: () => void): Promise<void> {
   close()
   if (!task.value) return
-  const r = store.duplicateTask(task.value.id)
+  const r = store.remoteTasks.value
+    ? await store.duplicateTaskRemote(task.value.id)
+    : store.duplicateTask(task.value.id)
   if (r.ok) {
     toast.show(`Đã nhân bản thành ${taskCode(r.value)}.`)
     emit('open', r.value)
+  } else {
+    toast.show(r.error, 'error')
   }
 }
 
-function share(close: () => void): void {
+async function share(close: () => void): Promise<void> {
   close()
   const t = task.value
   if (!t || !channel.value) return
+  if (store.remoteTasks.value) {
+    const r = await store.shareTaskRemote(t.id)
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return
+    }
+    const target = {
+      name: 'team-channel',
+      params: { groupId: channel.value.groupId, channelId: String(r.value.channelId) },
+    }
+    toast.show(`Đã gửi vào #${r.value.channelName}.`, 'success', { label: 'Mở kênh', run: () => router.push(target) })
+    return
+  }
   const r = groups.postTaskCard(channel.value.groupId, {
     title: `${taskCode(t)} · ${t.title}`,
     status: STATUS_LABELS[t.status],
@@ -417,7 +532,7 @@ watch(task, (t) => !t && emit('close'))
           <button type="button" class="tk-icon-btn" aria-label="Sao chép liên kết" title="Sao chép liên kết" data-test="drawer-copy" @click="copyLink">
             <AppIcon name="link" :size="17" />
           </button>
-          <TaskMenu v-if="!store.remoteTasks.value" align="end" label="Thao tác khác">
+          <TaskMenu align="end" label="Thao tác khác">
             <template #trigger="{ toggle, open }">
               <button type="button" class="tk-icon-btn" :aria-expanded="open" aria-label="Thao tác khác" data-test="drawer-more" @click="toggle">
                 <AppIcon name="more" :size="18" />
@@ -457,7 +572,7 @@ watch(task, (t) => !t && emit('close'))
 
       <div class="drawer__body ws-scroll">
         <textarea
-          :readonly="store.remoteTasks.value" ref="titleEl"
+          ref="titleEl"
           v-model="title"
           class="drawer__title"
           rows="1"
@@ -492,8 +607,7 @@ watch(task, (t) => !t && emit('close'))
             </button>
           </template>
           <template v-else-if="task.status === 'review'">
-            <span v-if="store.remoteTasks.value">Chờ duyệt</span>
-            <template v-else-if="isReviewer">
+            <template v-if="isReviewer">
               <button type="button" class="tk-btn tk-btn--primary" data-test="action-approve" @click="approve">
                 <AppIcon name="check" :size="16" /> Duyệt và hoàn tất
               </button>
@@ -515,17 +629,7 @@ watch(task, (t) => !t && emit('close'))
           </button>
         </div>
 
-        <dl v-if="store.remoteTasks.value" class="props">
-          <dt>Người phụ trách</dt>
-          <dd data-test="prop-assignee">{{ view.nameOf(task.assigneeId) }}</dd>
-          <dt>Nhóm</dt>
-          <dd>{{ project?.name }}</dd>
-          <dt>Hạn chót</dt>
-          <dd>{{ fullDate(task.due) }} {{ task.time }}</dd>
-          <dt>Phiên bản</dt>
-          <dd data-test="task-version">{{ task.version }}</dd>
-        </dl>
-        <dl v-else class="props">
+        <dl class="props">
           <dt>Người phụ trách</dt>
           <dd>
             <TaskMenu label="Người phụ trách">
@@ -561,7 +665,7 @@ watch(task, (t) => !t && emit('close'))
             <PriorityMenu
               :priority="task.priority"
               test-id="prop-priority"
-              @change="store.updateTask(task.id, { priority: $event }); toast.show(`Đã đổi ưu tiên thành ${PRIORITY_SHORT[$event]}.`)"
+              @change="setPriority($event)"
             />
           </dd>
 
@@ -648,7 +752,7 @@ watch(task, (t) => !t && emit('close'))
         <section class="sec">
           <h3 class="sec__title">Mô tả</h3>
           <textarea
-            :readonly="store.remoteTasks.value" ref="descEl"
+            ref="descEl"
             v-model="desc"
             class="drawer__desc"
             rows="2"
@@ -662,7 +766,7 @@ watch(task, (t) => !t && emit('close'))
           />
         </section>
 
-        <section v-if="!store.remoteTasks.value" class="sec" data-test="subtasks">
+        <section class="sec" data-test="subtasks">
           <h3 class="sec__title">
             Việc con
             <span v-if="task.subtasks.length" class="sec__count" data-test="subtask-count">{{ subDone }}/{{ task.subtasks.length }}</span>
@@ -673,7 +777,7 @@ watch(task, (t) => !t && emit('close'))
           <ul class="subs">
             <li v-for="s in task.subtasks" :key="s.id" class="sub" :class="{ 'is-done': s.done }">
               <label class="sub__check">
-                <input type="checkbox" :checked="s.done" :aria-label="`Hoàn thành: ${s.title}`" @change="store.toggleSubtask(task.id, s.id)" />
+                <input type="checkbox" :checked="s.done" :aria-label="`Hoàn thành: ${s.title}`" @change="toggleSub(s.id)" />
                 <span class="sub__box"><AppIcon name="check" :size="13" :stroke-width="3.2" /></span>
               </label>
               <input
@@ -689,7 +793,7 @@ watch(task, (t) => !t && emit('close'))
               />
               <button v-else type="button" class="sub__title" title="Bấm để sửa" @click="editSub(s.id, s.title)">{{ s.title }}</button>
               <TaskAvatar v-if="s.assigneeId" :id="s.assigneeId" :size="22" />
-              <button type="button" class="sub__del" :aria-label="`Xoá việc con ${s.title}`" @click="store.removeSubtask(task.id, s.id)">
+              <button type="button" class="sub__del" :aria-label="`Xoá việc con ${s.title}`" @click="removeSub(s.id)">
                 <AppIcon name="x" :size="14" />
               </button>
             </li>
@@ -712,7 +816,7 @@ watch(task, (t) => !t && emit('close'))
           </button>
         </section>
 
-        <section v-if="!store.remoteTasks.value" class="sec sec--discuss">
+        <section class="sec sec--discuss">
           <div class="tabs" role="tablist">
             <button
               type="button"
@@ -770,7 +874,7 @@ watch(task, (t) => !t && emit('close'))
         </section>
       </div>
 
-      <form v-if="!store.remoteTasks.value" class="composer" @submit.prevent="sendComment">
+      <form class="composer" @submit.prevent="sendComment">
         <TaskAvatar :id="me" :size="32" />
         <div class="composer__box">
           <ul v-if="mention && mentionList.length" class="mentions" role="listbox" aria-label="Nhắc tên">

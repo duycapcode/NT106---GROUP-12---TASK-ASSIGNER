@@ -3,24 +3,29 @@ import { ref, watch } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import { useProfile } from '../composables/useProfile'
-import { toAvatarDataUrl, validateAvatar } from '../utils/image'
+import { toAvatarBlob, validateAvatar } from '../utils/image'
 import BaseModal from './BaseModal.vue'
 import UserAvatar from './UserAvatar.vue'
 
 const open = defineModel<boolean>('open', { required: true })
 
-const { profile, initials, update } = useProfile()
+const { profile, initials, saveAvatar } = useProfile()
 
 const preview = ref<string | null>(null)
+const pendingBlob = ref<Blob | null>(null)
+const removed = ref(false)
 const fileName = ref('')
 const error = ref('')
 const dragging = ref(false)
 const processing = ref(false)
+const saving = ref(false)
 const input = ref<HTMLInputElement | null>(null)
 
 watch(open, (isOpen) => {
   if (isOpen) {
     preview.value = profile.value.avatar
+    pendingBlob.value = null
+    removed.value = false
     fileName.value = ''
     error.value = ''
   }
@@ -32,7 +37,10 @@ async function handleFile(file: File | undefined): Promise<void> {
   if (error.value) return
   processing.value = true
   try {
-    preview.value = await toAvatarDataUrl(file)
+    const processed = await toAvatarBlob(file)
+    preview.value = processed.dataUrl
+    pendingBlob.value = processed.blob
+    removed.value = false
     fileName.value = file.name
   } catch {
     error.value = 'Không đọc được ảnh này. Hãy thử ảnh khác.'
@@ -52,9 +60,36 @@ function onPick(event: Event): void {
   target.value = ''
 }
 
-function save(): void {
-  update({ avatar: preview.value })
-  open.value = false
+function removeCurrent(): void {
+  preview.value = null
+  pendingBlob.value = null
+  removed.value = true
+  fileName.value = ''
+  error.value = ''
+}
+
+async function save(): Promise<void> {
+  if (saving.value || processing.value) return
+  if (!pendingBlob.value && !removed.value) {
+    open.value = false
+    return
+  }
+  saving.value = true
+  error.value = ''
+  try {
+    await saveAvatar(
+      removed.value ? null : pendingBlob.value,
+      fileName.value ? 'avatar.jpg' : 'avatar.jpg',
+      preview.value,
+    )
+    open.value = false
+  } catch (err) {
+    console.error('Lỗi lưu ảnh đại diện:', err)
+    const detail = err && typeof err === 'object' && 'message' in err ? String(err.message) : 'Hãy thử lại.'
+    error.value = `Không lưu được ảnh đại diện: ${detail}`
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
@@ -75,7 +110,7 @@ function save(): void {
         <AppIcon name="upload" :size="22" />
         <p class="drop__text">
           Kéo thả ảnh vào đây hoặc
-          <button type="button" class="drop__pick" @click="input?.click()">chọn tệp</button>
+          <button type="button" class="drop__pick" :disabled="saving" @click="input?.click()">chọn tệp</button>
         </p>
         <p v-if="processing" class="drop__hint">Đang xử lí ảnh…</p>
         <p v-else-if="error" class="drop__hint drop__hint--error" role="alert">{{ error }}</p>
@@ -83,12 +118,19 @@ function save(): void {
         <input ref="input" type="file" accept="image/jpeg,image/png" class="visually-hidden" tabindex="-1" @change="onPick" />
       </div>
 
-      <button v-if="preview" type="button" class="avatar-edit__remove" @click="preview = null">Gỡ ảnh hiện tại</button>
+      <button v-if="preview" type="button" class="avatar-edit__remove" :disabled="saving" @click="removeCurrent">
+        Gỡ ảnh hiện tại
+      </button>
     </div>
 
     <template #footer>
-      <BaseButton variant="secondary" class="ws-btn-auto" @click="open = false">Huỷ</BaseButton>
-      <BaseButton class="ws-btn-auto" :disabled="processing || preview === profile.avatar" @click="save">
+      <BaseButton variant="secondary" class="ws-btn-auto" :disabled="saving" @click="open = false">Huỷ</BaseButton>
+      <BaseButton
+        class="ws-btn-auto"
+        :loading="saving"
+        :disabled="processing || preview === profile.avatar"
+        @click="save"
+      >
         Lưu ảnh đại diện
       </BaseButton>
     </template>

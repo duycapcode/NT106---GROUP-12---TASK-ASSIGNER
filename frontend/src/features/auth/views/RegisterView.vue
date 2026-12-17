@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
+import { HOME_ROUTE } from '@/router'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import FormAlert from '@/features/auth/components/FormAlert.vue'
 import FormField from '@/features/auth/components/FormField.vue'
@@ -31,7 +32,16 @@ const { values, errors, formError, submitting, touch, handleSubmit } = useForm<R
 )
 
 const onSubmit = handleSubmit(async ({ username, email, password }) => {
-  await auth.register({ username: username.trim(), email: email.trim(), password })
+  const cleanEmail = email.trim()
+  const result = await auth.register({ username: username.trim(), email: cleanEmail, password })
+  if (result.session) {
+    await router.replace(HOME_ROUTE)
+    return
+  }
+  if (result.needsEmailConfirmation) {
+    await router.push({ name: 'login', query: { status: 'verify-email', email: cleanEmail } })
+    return
+  }
   await router.push({ name: 'login', query: { status: 'registered' } })
 })
 </script>

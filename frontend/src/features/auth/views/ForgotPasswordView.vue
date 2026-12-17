@@ -22,9 +22,11 @@ const sentTo = ref('')
 const devToken = ref<string>()
 
 const { values, errors, formError, submitting, touch, handleSubmit } = useForm<ForgotPasswordForm>(
-  { email: '' },
+  { email: !auth.isGuest.value ? (auth.user.value?.email ?? '') : '' },
   { email: [required('Nhập địa chỉ email của tài khoản.'), email()] },
 )
+
+const isLoggedInMember = computed(() => auth.isAuthenticated.value && !auth.isGuest.value)
 
 const buttonLabel = computed(() => {
   if (cooldown.remaining.value > 0) return `Gửi lại sau ${cooldown.remaining.value} giây`
@@ -75,9 +77,12 @@ const onSubmit = handleSubmit(async (data) => {
         {{ buttonLabel }}
       </BaseButton>
 
-      <RouterLink :to="{ name: 'login' }" class="auth-link auth-back">
+      <RouterLink
+        :to="isLoggedInMember ? { name: 'settings', query: { tab: 'security' } } : { name: 'login' }"
+        class="auth-link auth-back"
+      >
         <AppIcon name="arrow-left" :size="22" />
-        Quay lại đăng nhập
+        {{ isLoggedInMember ? 'Quay lại cài đặt bảo mật' : 'Quay lại đăng nhập' }}
       </RouterLink>
     </form>
   </div>

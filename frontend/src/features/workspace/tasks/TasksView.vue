@@ -29,12 +29,15 @@ const { remoteTasks, tasksLoading, taskNotice } = store
 if (!remoteTasks.value) {
   for (const g of groups.groups.value) ensureProject(g)
 }
-const canCreate = computed(() => !tasksLoading.value && store.projects.length > 0)
+const hasProjects = computed(() => !tasksLoading.value && store.projects.length > 0)
+const canCreate = computed(() =>
+  hasProjects.value && (!remoteTasks.value || store.projects.some((p) => groups.can(p.id, 'EDIT_TASKS') || groups.can(p.id, 'ASSIGN_TASKS'))),
+)
 
 const subtitle = computed(() =>
   view.prefs.view === 'board'
     ? 'Kéo thẻ sang cột khác để đổi trạng thái. Gom theo nhóm để xem việc của từng đội.'
-    : remoteTasks.value ? 'Mở công việc hoặc chọn trạng thái trong từng dòng để cập nhật.' : 'Chọn nhiều việc để đổi trạng thái, giao việc hoặc đặt hạn chót cùng lúc.',
+    : 'Chọn nhiều việc để đổi trạng thái, giao việc hoặc đặt hạn chót cùng lúc.',
 )
 
 /* ---------------- Đồng bộ với URL: ?task=TF-128 · ?view=list · ?scope=launch ---------------- */
@@ -158,9 +161,18 @@ const removeTitle = computed(() => {
   return t ? `Xoá ${taskCode(t)}?` : 'Xoá công việc?'
 })
 
-function confirmRemove(): void {
+async function confirmRemove(): Promise<void> {
   const ids = [...removing.value]
   if (activeTask.value && ids.includes(activeTask.value.id)) closeTask()
+  if (remoteTasks.value) {
+    await actions.undoableAsync(
+      ids.length === 1 ? 'Đã xoá công việc.' : `Đã xoá ${ids.length} công việc.`,
+      ids,
+      () => store.deleteTasksRemote(ids),
+    )
+    selected.value = selected.value.filter((id) => !ids.includes(id))
+    return
+  }
   actions.undoable(ids.length === 1 ? 'Đã xoá công việc.' : `Đã xoá ${ids.length} công việc.`, () => {
     store.deleteTasks(ids)
   })
@@ -203,17 +215,19 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
 
     <p v-if="tasksLoading" role="status">Đang tải công việc…</p>
     <p v-else-if="taskNotice" role="alert">{{ taskNotice }}</p>
-    <p v-else-if="!store.projects.length" role="status">Hãy tạo hoặc tham gia một nhóm để bắt đầu giao việc.</p>
+    <p v-else-if="!store.projects.length" role="status">
+      {{ groups.groups.value.length ? 'Bạn không có quyền xem công việc trong các nhóm hiện tại.' : 'Hãy tạo hoặc tham gia một nhóm để bắt đầu giao việc.' }}
+    </p>
 
-    <TaskToolbar v-if="canCreate">
+    <TaskToolbar v-if="hasProjects">
       <template v-if="view.prefs.view === 'list' && selected.length" #bulk>
         <BulkBar v-model:selected="selected" @remove="removing = $event" />
       </template>
     </TaskToolbar>
 
-    <TaskBoard v-if="canCreate && view.prefs.view === 'board'" :active-id="activeTask?.id ?? null" @open="openTask" @create="openCreate" />
+    <TaskBoard v-if="hasProjects && view.prefs.view === 'board'" :active-id="activeTask?.id ?? null" @open="openTask" @create="openCreate" />
     <TaskList
-      v-else-if="canCreate"
+      v-else-if="hasProjects"
       v-model:selected="selected"
       :active-id="activeTask?.id ?? null"
       @open="openTask"

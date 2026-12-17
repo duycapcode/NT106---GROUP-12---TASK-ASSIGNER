@@ -1,28 +1,53 @@
 import { computed, ref, watch } from 'vue'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { ApiError } from '@/features/auth/services/api'
+import {
+  createCalendarEvent,
+  createGroupForCalendarEvent,
+  deleteCalendarEvent,
+  getCalendarEvents,
+  shareCalendarEvent,
+  updateCalendarEvent,
+  type CalendarEventDto,
+} from '@/services/CalendarService'
+import { chatRealtime } from '@/services/ChatRealtimeService'
 import { loadJSON, saveJSON } from '../composables/storage'
+import { useProfile } from '../composables/useProfile'
 import { isoDay, uid } from '../groups/data'
 import { useGroups, type ActionResult } from '../groups/useGroups'
+import { eventDisplayInTimezone, safeTimezone, todayInTimezone, zonedLocalToUtcIso } from './timezone'
 
 /* =============================================================
- * Lịch: sự kiện lưu theo người dùng. Tạo sự kiện kèm thành viên
- * có thể đồng thời tạo một Nhóm (Nhóm ↔ sự kiện liên kết qua id).
+ * Lịch: tài khoản thật đồng bộ qua API /api/calendar/events và SignalR;
+ * Khách và unit test giữ dữ liệu mẫu trong localStorage.
  * ============================================================= */
 
 export interface CalendarEvent {
   id: string
   title: string
-  /** YYYY-MM-DD */
+  /** YYYY-MM-DD (theo múi giờ người xem) */
   date: string
-  /** HH:mm */
+  /** HH:mm (theo múi giờ người xem) */
   start: string
+  /** HH:mm (theo múi giờ người xem) */
   end: string
   color: string
   description: string
   location: string
   memberIds: string[]
-  /** Nhóm được tạo cùng sự kiện */
+  /** Nhóm liên kết hiển thị được với người dùng hiện tại */
   groupId: string | null
+  /** Mốc UTC ISO từ máy chủ */
+  startAt?: string
+  endAt?: string
+  /** Múi giờ gốc của sự kiện */
+  timezone?: string
+  endDate?: string
+  crossesMidnight?: boolean
+  createdBy?: string
+  createdByName?: string
+  canEdit?: boolean
+  hasLinkedGroup?: boolean
 }
 
 export interface EventInput {
@@ -30,6 +55,7 @@ export interface EventInput {
   date: string
   start: string
   end: string
+  timezone?: string
   color?: string
   description?: string
   location?: string
@@ -91,55 +117,196 @@ function seedEvents(): CalendarEvent[] {
   ]
 }
 
-const events = ref<CalendarEvent[]>([])
+const rawEvents = ref<CalendarEvent[]>([])
+const loading = ref(false)
+const notice = ref('')
 let loadedFor: string | null = null
+let localOnly = true
+let session = new AbortController()
+let loadVersion = 0
+let realtimeBound = false
+
 const meId = computed(() => useAuth().user.value?.id ?? 'guest')
 const key = (id: string) => `taskflow:calendar:${id}`
 
-function load(id: string): void {
-  if (loadedFor === id) return
+function toCalendarEvent(dto: CalendarEventDto, viewerTimezone: string): CalendarEvent {
+  const display = eventDisplayInTimezone(
+    { startAt: dto.startAt, endAt: dto.endAt, date: '', start: '', end: '' },
+    viewerTimezone,
+  )
+  return {
+    id: String(dto.eventId),
+    title: dto.title,
+    date: display.date,
+    start: display.start,
+    end: display.end,
+    endDate: display.endDate,
+    crossesMidnight: display.crossesMidnight,
+    startAt: dto.startAt,
+    endAt: dto.endAt,
+    timezone: dto.timezone,
+    color: dto.color,
+    description: dto.description ?? '',
+    location: dto.location ?? '',
+    memberIds: dto.members.map((m) => m.userId),
+    groupId: dto.projectId != null ? String(dto.projectId) : null,
+    hasLinkedGroup: dto.hasLinkedProject,
+    createdBy: dto.createdByUserId,
+    createdByName: dto.createdByUsername,
+    canEdit: dto.canEdit,
+  }
+}
+
+function registerDtoPeople(dtos: CalendarEventDto[]): void {
+  const groups = useGroups()
+  const people: { userId: string; username: string }[] = []
+  for (const dto of dtos) {
+    if (dto.createdByUserId && dto.createdByUsername) {
+      people.push({ userId: dto.createdByUserId, username: dto.createdByUsername })
+    }
+    for (const m of dto.members) {
+      people.push({ userId: m.userId, username: m.username })
+    }
+  }
+  if (people.length) groups.registerPeople(people)
+}
+
+async function fetchRemoteEvents(request: number, signal: AbortSignal): Promise<void> {
+  loading.value = true
+  notice.value = ''
+  try {
+    const dtos = await getCalendarEvents(undefined, signal)
+    if (signal.aborted || request !== loadVersion || localOnly) return
+    registerDtoPeople(dtos)
+    const tz = safeTimezone(useProfile().profile.value.timezone)
+    rawEvents.value = dtos.map((d) => toCalendarEvent(d, tz))
+  } catch (err) {
+    if (signal.aborted || request !== loadVersion || localOnly) return
+    if (err instanceof ApiError && err.status === 401) {
+      notice.value = 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.'
+    } else {
+      notice.value = 'Không tải được lịch từ máy chủ. Nhấn F5 để thử lại.'
+    }
+  } finally {
+    if (!signal.aborted && request === loadVersion) {
+      loading.value = false
+    }
+  }
+}
+
+function bindRealtime(): void {
+  if (realtimeBound) return
+  realtimeBound = true
+  chatRealtime.on((ev) => {
+    if (localOnly) return
+    if (ev.type === 'CalendarUpdated' || ev.type === 'Reconnected') {
+      void fetchRemoteEvents(loadVersion, session.signal)
+    }
+  })
+}
+
+function load(id: string, demo = false): void {
+  if (loadedFor === id && !(demo && !localOnly)) return
   loadedFor = id
-  const stored = loadJSON<CalendarEvent[] | null>(key(id), null)
-  events.value = Array.isArray(stored) ? stored : seedEvents()
+  session.abort()
+  session = new AbortController()
+  const request = ++loadVersion
+
+  localOnly = demo || id === 'guest' || useAuth().isGuest.value
+  notice.value = ''
+
+  if (localOnly) {
+    loading.value = false
+    const stored = loadJSON<CalendarEvent[] | null>(key(id), null)
+    rawEvents.value = Array.isArray(stored) ? stored : seedEvents()
+    return
+  }
+
+  bindRealtime()
+  rawEvents.value = []
+  void fetchRemoteEvents(request, session.signal)
 }
 
 function commit(): void {
-  if (loadedFor) saveJSON(key(loadedFor), events.value)
+  if (localOnly && loadedFor) saveJSON(key(loadedFor), rawEvents.value)
 }
 
-watch(meId, load, { immediate: true })
+watch(meId, (id) => load(id), { immediate: true, flush: 'sync' })
 
 function validate(input: EventInput): string | null {
   if (!input.title.trim()) return 'Vui lòng nhập tên sự kiện.'
+  if (input.title.trim().length > 60) return 'Tên sự kiện tối đa 60 ký tự.'
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) return 'Ngày không hợp lệ.'
   if (!/^\d{2}:\d{2}$/.test(input.start) || !/^\d{2}:\d{2}$/.test(input.end)) return 'Giờ không hợp lệ.'
   if (input.end <= input.start) return 'Giờ kết thúc phải sau giờ bắt đầu.'
   return null
 }
 
+function apiErrorText(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.'
+    if ([400, 403, 404, 409].includes(error.status)) return error.message || fallback
+  }
+  return fallback
+}
+
 export function useCalendar() {
   load(meId.value)
   const groups = useGroups()
+  const { profile } = useProfile()
 
-  const sorted = computed(() =>
-    [...events.value].sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start)),
-  )
+  const timezone = computed(() => safeTimezone(profile.value.timezone))
+  const today = computed(() => todayInTimezone(timezone.value))
+
+  const events = computed<CalendarEvent[]>(() => {
+    const tz = timezone.value
+    return rawEvents.value
+      .map((ev) => {
+        if (!ev.startAt || !ev.endAt) return ev
+        const display = eventDisplayInTimezone(ev, tz)
+        return {
+          ...ev,
+          date: display.date,
+          start: display.start,
+          end: display.end,
+          endDate: display.endDate,
+          crossesMidnight: display.crossesMidnight,
+        }
+      })
+      .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || a.id.localeCompare(b.id))
+  })
 
   function eventsOn(date: string): CalendarEvent[] {
-    return sorted.value.filter((e) => e.date === date)
+    return events.value.filter((e) => e.date === date)
   }
 
   /** Sự kiện sắp tới (từ hôm nay) của một nhóm. */
   function upcomingForGroup(groupId: string): CalendarEvent[] {
-    const today = isoDay(0)
-    return sorted.value.filter((e) => e.groupId === groupId && e.date >= today)
+    const t = today.value
+    return events.value.filter((e) => e.groupId === groupId && e.date >= t)
+  }
+
+  async function refreshEvents(): Promise<void> {
+    if (localOnly) return
+    await fetchRemoteEvents(loadVersion, session.signal)
+  }
+
+  function upsertEventDto(dto: CalendarEventDto): CalendarEvent {
+    registerDtoPeople([dto])
+    const mapped = toCalendarEvent(dto, timezone.value)
+    const idx = rawEvents.value.findIndex((e) => e.id === mapped.id)
+    if (idx === -1) rawEvents.value.push(mapped)
+    else rawEvents.value[idx] = mapped
+    return mapped
   }
 
   /**
-   * Tạo sự kiện. Nếu `withGroup` = true sẽ tạo luôn Nhóm cùng tên với các thành viên
-   * đã chọn, đăng thẻ sự kiện vào kênh #chung và liên kết hai bên.
+   * Tạo sự kiện (chế độ cục bộ / Khách / test).
    */
-  function createEvent(input: EventInput, withGroup: boolean): ActionResult<{ event: CalendarEvent; groupId: string | null }> {
+  function createEvent(
+    input: EventInput,
+    withGroup: boolean,
+  ): ActionResult<{ event: CalendarEvent; groupId: string | null }> {
     const error = validate(input)
     if (error) return { ok: false, error }
     const event: CalendarEvent = {
@@ -168,14 +335,48 @@ export function useCalendar() {
       event.groupId = created.value.id
       groups.postEventCard(created.value.id, event)
     }
-    events.value.push(event)
+    rawEvents.value.push(event)
     commit()
     return { ok: true, value: { event, groupId: event.groupId } }
   }
 
-  /** Cập nhật sự kiện; thành viên mới được thêm vào nhóm đã liên kết. */
+  async function createEventFromForm(
+    input: EventInput,
+    withGroup: boolean,
+  ): Promise<ActionResult<{ event: CalendarEvent; groupId: string | null }>> {
+    if (localOnly) return createEvent(input, withGroup)
+    const error = validate(input)
+    if (error) return { ok: false, error }
+
+    const tz = safeTimezone(input.timezone ?? timezone.value)
+    const request = loadVersion
+    try {
+      const res = await createCalendarEvent({
+        title: input.title.trim(),
+        startAt: zonedLocalToUtcIso(input.date, input.start, tz),
+        endAt: zonedLocalToUtcIso(input.date, input.end, tz),
+        timezone: tz,
+        color: input.color ?? EVENT_COLORS[0],
+        description: input.description?.trim() ?? '',
+        location: input.location?.trim() ?? '',
+        memberIds: [...new Set(input.memberIds)],
+        createGroup: withGroup && input.memberIds.length > 0,
+      })
+      if (request !== loadVersion) return { ok: false, error: 'Phiên đã thay đổi.' }
+      const event = upsertEventDto(res.event)
+      if (event.groupId) {
+        await groups.refreshGroup(event.groupId)
+        chatRealtime.invoke('JoinProject', Number(event.groupId))
+      }
+      return { ok: true, value: { event, groupId: event.groupId } }
+    } catch (err) {
+      return { ok: false, error: apiErrorText(err, 'Không tạo được sự kiện.') }
+    }
+  }
+
+  /** Cập nhật sự kiện (chế độ cục bộ / Khách / test). */
   function updateEvent(id: string, input: EventInput): ActionResult<CalendarEvent> {
-    const event = events.value.find((e) => e.id === id)
+    const event = rawEvents.value.find((e) => e.id === id)
     if (!event) return { ok: false, error: 'Không tìm thấy sự kiện.' }
     const error = validate(input)
     if (error) return { ok: false, error }
@@ -197,9 +398,53 @@ export function useCalendar() {
     return { ok: true, value: event }
   }
 
-  /** Tạo nhóm cho một sự kiện đã có (chưa liên kết nhóm). */
+  async function updateEventFromForm(
+    id: string,
+    input: EventInput,
+  ): Promise<ActionResult<{ event: CalendarEvent; groupSyncMessage?: string | null; addedToGroup?: number }>> {
+    if (localOnly) {
+      const r = updateEvent(id, input)
+      return r.ok ? { ok: true, value: { event: r.value } } : r
+    }
+    const existing = rawEvents.value.find((e) => e.id === id)
+    if (!existing || !/^\d+$/.test(id)) return { ok: false, error: 'Không tìm thấy sự kiện.' }
+    const error = validate(input)
+    if (error) return { ok: false, error }
+
+    const tz = safeTimezone(input.timezone ?? existing.timezone ?? timezone.value)
+    const request = loadVersion
+    try {
+      const res = await updateCalendarEvent(Number(id), {
+        title: input.title.trim(),
+        startAt: zonedLocalToUtcIso(input.date, input.start, tz),
+        endAt: zonedLocalToUtcIso(input.date, input.end, tz),
+        timezone: tz,
+        color: input.color ?? existing.color,
+        description: input.description?.trim() ?? existing.description,
+        location: input.location?.trim() ?? existing.location,
+        memberIds: [...new Set(input.memberIds)],
+      })
+      if (request !== loadVersion) return { ok: false, error: 'Phiên đã thay đổi.' }
+      const event = upsertEventDto(res.event)
+      if (res.addedToGroup > 0 && event.groupId) {
+        await groups.refreshGroup(event.groupId)
+      }
+      return {
+        ok: true,
+        value: {
+          event,
+          addedToGroup: res.addedToGroup,
+          groupSyncMessage: res.groupSyncMessage,
+        },
+      }
+    } catch (err) {
+      return { ok: false, error: apiErrorText(err, 'Không lưu được thay đổi sự kiện.') }
+    }
+  }
+
+  /** Tạo nhóm cho một sự kiện đã có (chế độ cục bộ / Khách / test). */
   function createGroupForEvent(id: string): ActionResult<string> {
-    const event = events.value.find((e) => e.id === id)
+    const event = rawEvents.value.find((e) => e.id === id)
     if (!event) return { ok: false, error: 'Không tìm thấy sự kiện.' }
     if (event.groupId && groups.group(event.groupId)) return { ok: false, error: 'Sự kiện đã có nhóm.' }
     const created = groups.createGroup({
@@ -218,12 +463,91 @@ export function useCalendar() {
     return { ok: true, value: created.value.id }
   }
 
+  async function createGroupForEventFromForm(id: string): Promise<ActionResult<string>> {
+    if (localOnly) return createGroupForEvent(id)
+    if (!/^\d+$/.test(id)) return { ok: false, error: 'Không tìm thấy sự kiện.' }
+
+    const request = loadVersion
+    try {
+      const res = await createGroupForCalendarEvent(Number(id))
+      if (request !== loadVersion) return { ok: false, error: 'Phiên đã thay đổi.' }
+      upsertEventDto(res.event)
+      const gid = String(res.projectId)
+      await groups.refreshGroup(gid)
+      chatRealtime.invoke('JoinProject', res.projectId)
+      return { ok: true, value: gid }
+    } catch (err) {
+      return { ok: false, error: apiErrorText(err, 'Không tạo được nhóm cho sự kiện.') }
+    }
+  }
+
+  async function shareEventToChatFromForm(
+    id: string,
+    channelId?: number,
+    note?: string,
+  ): Promise<ActionResult<{ channelId: number; channelName: string }>> {
+    const event = events.value.find((e) => e.id === id)
+    if (!event || !event.groupId) return { ok: false, error: 'Sự kiện chưa liên kết với nhóm.' }
+
+    if (localOnly) {
+      const g = groups.group(event.groupId)
+      if (!g) return { ok: false, error: 'Không tìm thấy nhóm liên kết.' }
+      groups.postEventCard(event.groupId, event)
+      const ch = g.channels.find((c) => c.type !== 'voice')
+      return { ok: true, value: { channelId: Number(ch?.id ?? 0), channelName: ch?.name ?? 'chung' } }
+    }
+
+    if (!/^\d+$/.test(id)) return { ok: false, error: 'Mã sự kiện không hợp lệ.' }
+    try {
+      const res = await shareCalendarEvent(Number(id), { channelId, note })
+      return { ok: true, value: { channelId: res.channelId, channelName: res.channelName } }
+    } catch (err) {
+      return { ok: false, error: apiErrorText(err, 'Không chia sẻ được sự kiện vào chat.') }
+    }
+  }
+
   function deleteEvent(id: string): void {
-    events.value = events.value.filter((e) => e.id !== id)
+    rawEvents.value = rawEvents.value.filter((e) => e.id !== id)
     commit()
   }
 
-  return { events: sorted, eventsOn, upcomingForGroup, createEvent, updateEvent, createGroupForEvent, deleteEvent }
+  async function deleteEventFromForm(id: string): Promise<ActionResult<null>> {
+    if (localOnly) {
+      deleteEvent(id)
+      return { ok: true, value: null }
+    }
+    if (!/^\d+$/.test(id)) return { ok: false, error: 'Không tìm thấy sự kiện.' }
+
+    const request = loadVersion
+    try {
+      await deleteCalendarEvent(Number(id))
+      if (request !== loadVersion) return { ok: false, error: 'Phiên đã thay đổi.' }
+      rawEvents.value = rawEvents.value.filter((e) => e.id !== id)
+      return { ok: true, value: null }
+    } catch (err) {
+      return { ok: false, error: apiErrorText(err, 'Không xoá được sự kiện.') }
+    }
+  }
+
+  return {
+    events,
+    loading,
+    notice,
+    timezone,
+    today,
+    eventsOn,
+    upcomingForGroup,
+    refreshEvents,
+    createEvent,
+    createEventFromForm,
+    updateEvent,
+    updateEventFromForm,
+    createGroupForEvent,
+    createGroupForEventFromForm,
+    shareEventToChatFromForm,
+    deleteEvent,
+    deleteEventFromForm,
+  }
 }
 
 /** Chỉ dùng cho kiểm thử. */
@@ -234,5 +558,5 @@ export function __resetCalendar(): void {
   } catch {
     /* bỏ qua */
   }
-  load(meId.value)
+  load(meId.value, true)
 }

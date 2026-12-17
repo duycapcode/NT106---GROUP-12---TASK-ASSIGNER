@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { useToast } from '../../composables/useToast'
+import { useProfile } from '../../composables/useProfile'
+import { eventDisplayInTimezone, safeTimezone } from '../../calendar/timezone'
 import { PRIORITY_LABELS } from '../../data/constants'
 import { formatBytes, formatClock, formatMessageTime, shortDay } from '../format'
 import { useGroups } from '../useGroups'
-import type { Message } from '../types'
+import type { Attachment, Message } from '../types'
 import PersonAvatar from './PersonAvatar.vue'
 
 const props = withDefaults(defineProps<{ message: Message; groupId: string; compact?: boolean; inThread?: boolean }>(), {
@@ -22,7 +24,19 @@ const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '🚀', '👀']
 
 const store = useGroups()
 const toast = useToast()
+const { profile: userProfile } = useProfile()
+const eventView = computed(() => {
+  const embed = props.message.embed
+  if (embed?.type !== 'event') return null
+  return eventDisplayInTimezone(embed, safeTimezone(userProfile.value.timezone))
+})
 const pickerOpen = ref(false)
+const editOpen = ref(false)
+const editText = ref('')
+const editInput = ref<HTMLTextAreaElement | null>(null)
+const savingEdit = ref(false)
+const imageUrls = ref<Record<string, string>>({})
+let previewAbort: AbortController | null = null
 
 const author = computed(() => store.person(props.message.authorId))
 const name = computed(() => store.displayName(props.groupId, props.message.authorId))
@@ -32,21 +46,104 @@ const replyTo = computed(() => (props.message.replyToId ? store.findMessage(prop
 const replies = computed(() => (props.inThread ? [] : store.threadReplies(props.message.id)))
 const mentioned = computed(() => store.mentionsMe(props.groupId, props.message))
 const canModerate = computed(() => store.canModerateMessage(props.message))
+const canSend = computed(() => store.canPost(props.groupId, props.message.channelId).ok)
 const isMine = computed(() => props.message.authorId === store.meId.value)
 
-function react(emoji: string): void {
-  store.toggleReaction(props.message.id, emoji)
-  pickerOpen.value = false
+function fileKey(file: Attachment): string {
+  return file.id || file.name
 }
 
-function pin(): void {
-  const r = store.togglePin(props.message.id)
+function imageUrl(file: Attachment): string {
+  return imageUrls.value[fileKey(file)] ?? ''
+}
+
+function revokeAllImages(): void {
+  previewAbort?.abort()
+  previewAbort = null
+  for (const url of Object.values(imageUrls.value)) URL.revokeObjectURL(url)
+  imageUrls.value = {}
+}
+
+watch(
+  () => [props.groupId, props.message.channelId, props.message.attachments] as const,
+  async ([groupId, channelId, attachments]) => {
+    revokeAllImages()
+    const imgs = attachments.filter((f) => f.kind === 'image')
+    if (!imgs.length) return
+    const controller = new AbortController()
+    previewAbort = controller
+    const next: Record<string, string> = {}
+    for (const file of imgs) {
+      const key = fileKey(file)
+      if (file.file instanceof File) {
+        next[key] = URL.createObjectURL(file.file)
+        continue
+      }
+      if (!file.id || !/^\d+$/.test(file.id)) continue
+      try {
+        const blob = await store.fetchAttachmentBlob(groupId, channelId, file.id, controller.signal)
+        if (controller.signal.aborted) {
+          for (const url of Object.values(next)) URL.revokeObjectURL(url)
+          return
+        }
+        if (blob) next[key] = URL.createObjectURL(blob)
+      } catch {
+        /* giữ biểu tượng mặc định nếu không tải được ảnh xem trước */
+      }
+    }
+    if (!controller.signal.aborted) imageUrls.value = next
+    else for (const url of Object.values(next)) URL.revokeObjectURL(url)
+  },
+  { immediate: true, deep: true },
+)
+
+onBeforeUnmount(revokeAllImages)
+
+async function react(emoji: string): Promise<void> {
+  pickerOpen.value = false
+  const r = await store.toggleReactionFromForm(props.groupId, props.message.channelId, props.message.id, emoji)
+  if (!r.ok) toast.show(r.error, 'error')
+}
+
+async function pin(): Promise<void> {
+  const r = await store.togglePinFromForm(props.groupId, props.message.channelId, props.message.id)
   if (r.ok) toast.show(r.value ? 'Đã ghim tin nhắn.' : 'Đã bỏ ghim tin nhắn.')
   else toast.show(r.error, 'error')
 }
 
-function remove(): void {
-  const r = store.deleteMessage(props.message.id)
+async function remove(): Promise<void> {
+  const r = await store.deleteMessageFromForm(props.groupId, props.message.channelId, props.message.id)
+  if (!r.ok) toast.show(r.error, 'error')
+}
+
+function startEdit(): void {
+  editText.value = props.message.text
+  editOpen.value = true
+  nextTick(() => editInput.value?.focus())
+}
+
+function cancelEdit(): void {
+  editOpen.value = false
+  editText.value = ''
+}
+
+async function saveEdit(): Promise<void> {
+  if (savingEdit.value) return
+  savingEdit.value = true
+  try {
+    const r = await store.editMessageFromForm(props.groupId, props.message.channelId, props.message.id, editText.value)
+    if (!r.ok) {
+      toast.show(r.error, 'error')
+      return
+    }
+    editOpen.value = false
+  } finally {
+    savingEdit.value = false
+  }
+}
+
+async function download(file: Attachment): Promise<void> {
+  const r = await store.downloadAttachment(props.groupId, props.message.channelId, file)
   if (!r.ok) toast.show(r.error, 'error')
 }
 
@@ -99,7 +196,25 @@ function profile(event: MouseEvent): void {
           <AppIcon v-if="message.pinned" name="pin" :size="13" class="msg__pin" />
         </header>
 
-        <p v-if="message.text" class="msg__text">
+        <form v-if="editOpen" class="msg__edit" @submit.prevent="saveEdit">
+          <textarea
+            ref="editInput"
+            v-model="editText"
+            rows="2"
+            class="msg__edit-input"
+            :disabled="savingEdit"
+            data-test="edit-input"
+            @keydown.enter.exact.prevent="saveEdit"
+            @keydown.escape.prevent="cancelEdit"
+          />
+          <div class="msg__edit-actions">
+            <button type="button" class="msg__edit-btn" :disabled="savingEdit" @click="cancelEdit">Huỷ</button>
+            <button type="submit" class="msg__edit-btn is-primary" :disabled="savingEdit" data-test="edit-save">
+              {{ savingEdit ? 'Đang lưu…' : 'Lưu' }}
+            </button>
+          </div>
+        </form>
+        <p v-else-if="message.text" class="msg__text">
           <template v-for="(part, i) in parts" :key="i">
             <span v-if="part.mention" class="msg__mention" :class="{ 'is-me': part.me }">{{ part.text }}</span>
             <template v-else>{{ part.text }}</template>
@@ -108,12 +223,27 @@ function profile(event: MouseEvent): void {
         </p>
 
         <ul v-if="message.attachments.length" class="msg__files">
-          <li v-for="file in message.attachments" :key="file.name" class="msg__file">
-            <span class="msg__file-icon"><AppIcon :name="file.kind === 'image' ? 'camera' : 'paperclip'" :size="18" /></span>
-            <span class="msg__file-text">
-              <strong>{{ file.name }}</strong>
-              <small>{{ formatBytes(file.size) }}</small>
-            </span>
+          <li v-for="file in message.attachments" :key="file.id ?? file.name" class="msg__file-item">
+            <button
+              v-if="file.kind === 'image' && imageUrl(file)"
+              type="button"
+              class="msg__file msg__file--image"
+              :title="`Tải xuống ${file.name}`"
+              @click="download(file)"
+            >
+              <img :src="imageUrl(file)" :alt="file.name" class="msg__image" />
+              <span class="msg__image-meta">
+                <strong>{{ file.name }}</strong>
+                <small>{{ formatBytes(file.size) }}</small>
+              </span>
+            </button>
+            <button v-else type="button" class="msg__file" :title="`Tải xuống ${file.name}`" @click="download(file)">
+              <span class="msg__file-icon"><AppIcon :name="file.kind === 'image' ? 'camera' : 'paperclip'" :size="18" /></span>
+              <span class="msg__file-text">
+                <strong>{{ file.name }}</strong>
+                <small>{{ formatBytes(file.size) }}</small>
+              </span>
+            </button>
           </li>
         </ul>
 
@@ -152,18 +282,18 @@ function profile(event: MouseEvent): void {
         </div>
 
         <RouterLink
-          v-else-if="message.embed?.type === 'event'"
-          :to="{ name: 'calendar', query: { date: message.embed.date } }"
+          v-else-if="message.embed?.type === 'event' && eventView"
+          :to="{ name: 'calendar', query: { date: eventView.date } }"
           class="embed embed--event"
           data-test="event-card"
         >
           <span class="embed__cal">
-            <small>Th{{ Number(message.embed.date.slice(5, 7)) }}</small>
-            {{ Number(message.embed.date.slice(8)) }}
+            <small>Th{{ Number(eventView.date.slice(5, 7)) }}</small>
+            {{ Number(eventView.date.slice(8)) }}
           </span>
           <div>
             <strong>{{ message.embed.title }}</strong>
-            <span>{{ message.embed.start }} – {{ message.embed.end }} · Mở trong Lịch</span>
+            <span>{{ eventView.start }} – {{ eventView.end }}<template v-if="eventView.crossesMidnight"> (+1 ngày)</template> · Mở trong Lịch</span>
           </div>
         </RouterLink>
 
@@ -211,11 +341,14 @@ function profile(event: MouseEvent): void {
           <button v-for="e in QUICK_EMOJI" :key="e" type="button" :aria-label="`Thả ${e}`" @click="react(e)">{{ e }}</button>
         </div>
       </div>
-      <button type="button" class="msg__tool" title="Trả lời" data-test="tool-reply" @click="emit('reply', message)">
+      <button v-if="canSend" type="button" class="msg__tool" title="Trả lời" data-test="tool-reply" @click="emit('reply', message)">
         <AppIcon name="reply" :size="17" />
       </button>
       <button v-if="!inThread" type="button" class="msg__tool" title="Tạo luồng" data-test="tool-thread" @click="emit('thread', message)">
         <AppIcon name="thread" :size="17" />
+      </button>
+      <button v-if="isMine && canSend" type="button" class="msg__tool" title="Sửa tin nhắn" data-test="tool-edit" @click="startEdit">
+        <AppIcon name="pencil" :size="17" />
       </button>
       <button v-if="canModerate" type="button" class="msg__tool" :title="message.pinned ? 'Bỏ ghim' : 'Ghim'" data-test="tool-pin" @click="pin">
         <AppIcon name="pin" :size="17" />
@@ -387,6 +520,49 @@ function profile(event: MouseEvent): void {
   font-size: 0.6875rem;
 }
 
+.msg__edit {
+  margin-top: 0.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  max-width: 36rem;
+}
+
+.msg__edit-input {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--ws-accent);
+  border-radius: 0.5rem;
+  background: var(--ws-surface-2);
+  color: var(--ws-text);
+  font: inherit;
+  font-size: 0.9375rem;
+  resize: vertical;
+}
+
+.msg__edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.375rem;
+}
+
+.msg__edit-btn {
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--ws-border);
+  border-radius: 0.375rem;
+  background: var(--ws-surface-2);
+  color: var(--ws-text-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.msg__edit-btn.is-primary {
+  border-color: transparent;
+  background: var(--ws-accent);
+  color: #fff;
+}
+
 .msg__reply-ref {
   display: flex;
   align-items: center;
@@ -424,6 +600,10 @@ function profile(event: MouseEvent): void {
   list-style: none;
 }
 
+.msg__file-item {
+  display: flex;
+}
+
 .msg__file {
   display: flex;
   align-items: center;
@@ -433,6 +613,53 @@ function profile(event: MouseEvent): void {
   border: 1px solid var(--ws-border);
   border-radius: 0.75rem;
   background: var(--ws-surface-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.msg__file:hover {
+  border-color: var(--ws-accent);
+}
+
+.msg__file--image {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.375rem;
+  min-width: 0;
+  max-width: 24rem;
+  padding: 0.375rem;
+}
+
+.msg__image {
+  display: block;
+  width: 100%;
+  max-width: 23.25rem;
+  max-height: 18rem;
+  border-radius: 0.5rem;
+  object-fit: contain;
+  background: var(--ws-bg);
+}
+
+.msg__image-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0.25rem;
+}
+
+.msg__image-meta strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ws-text-2);
+  font-size: 0.75rem;
+}
+
+.msg__image-meta small {
+  flex: none;
+  color: var(--ws-text-3);
+  font-size: 0.6875rem;
 }
 
 .msg__file-icon {

@@ -1,6 +1,14 @@
 import { computed, shallowRef } from 'vue'
 import { authService } from '@/features/auth/services'
-import type { AuthSession, LoginPayload, RegisterPayload, ResetPasswordPayload } from '@/features/auth/types'
+import { chatRealtime } from '@/services/ChatRealtimeService'
+import type {
+  AuthSession,
+  ChangePasswordPayload,
+  LoginPayload,
+  RegisterPayload,
+  RegisterResult,
+  ResetPasswordPayload,
+} from '@/features/auth/types'
 
 const SESSION_KEY = 'taskflow:session'
 
@@ -91,8 +99,19 @@ export function useAuth() {
     saveSession(await authService.loginAsGuest(), false)
   }
 
-  function register(payload: RegisterPayload) {
-    return authService.register(payload)
+  async function register(payload: RegisterPayload): Promise<RegisterResult> {
+    const result = await authService.register(payload)
+    if (result.session) {
+      saveSession(result.session, true)
+    }
+    return result
+  }
+
+  async function resendConfirmationEmail(email: string): Promise<void> {
+    if (!authService.resendConfirmationEmail) {
+      throw new Error('Tính năng gửi lại email xác nhận chưa khả dụng.')
+    }
+    await authService.resendConfirmationEmail(email.trim())
   }
 
   function requestPasswordReset(email: string) {
@@ -107,11 +126,19 @@ export function useAuth() {
     return authService.resetPassword(payload)
   }
 
+  async function changePassword(payload: ChangePasswordPayload): Promise<void> {
+    if (!authService.changePassword) {
+      throw new Error('Tính năng đổi mật khẩu chưa khả dụng.')
+    }
+    await authService.changePassword(payload)
+  }
+
   async function logout(): Promise<void> {
     const token = session.value?.token
+    chatRealtime.disconnect()
+    if (token) await authService.logout(token).catch(() => undefined)
     clearStoredSession()
     session.value = null
-    if (token) await authService.logout(token).catch(() => undefined)
   }
 
   return {
@@ -121,9 +148,11 @@ export function useAuth() {
     login,
     loginAsGuest,
     register,
+    resendConfirmationEmail,
     requestPasswordReset,
     verifyResetToken,
     resetPassword,
+    changePassword,
     logout,
   }
 }

@@ -9,6 +9,7 @@ public class ProjectMember
     public string JoinedVia { get; set; } = "added";
     public string? Nickname { get; set; }
     public DateTime? TimeoutUntil { get; set; }
+    public bool IsMuted { get; set; }
 
     public AppUser User { get; set; } = default!;
     public Project Project { get; set; } = default!;

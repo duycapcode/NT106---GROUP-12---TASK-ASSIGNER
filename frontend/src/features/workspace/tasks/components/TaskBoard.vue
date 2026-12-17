@@ -177,6 +177,21 @@ function onPointerUp(): void {
     target.priority = over.lane as Task['priority']
     laneChanged = true
   }
+
+  const laneObj = view.lanes.value.find((l) => l.key === over.lane)
+  if (!laneChanged && over.status === task.status && laneObj) {
+    const currentCards = view.cell(laneObj, over.status)
+    const curIdx = currentCards.findIndex((c) => c.id === task.id)
+    const currentNextId = curIdx >= 0 ? (currentCards[curIdx + 1]?.id ?? null) : null
+    if (curIdx >= 0 && currentNextId === over.beforeId) return
+  }
+
+  if (store.remoteTasks.value && laneObj) {
+    const destProjectId = target.projectId ?? task.projectId
+    const remaining = view.cell(laneObj, over.status).filter((t) => t.id !== task.id)
+    target.beforeId = remaining.slice(over.index).find((c) => c.projectId === destProjectId)?.id ?? null
+  }
+
   actions.drop(task, target, laneChanged)
 }
 
@@ -241,8 +256,10 @@ async function submitAdd(lane: Lane, status: TaskStatus): Promise<void> {
 }
 
 const isAdding = (lane: Lane, status: TaskStatus) => adding.value?.lane === lane.key && adding.value.status === status
-const showPlaceholder = (lane: Lane, status: TaskStatus, index: number) =>
-  drag.active && drag.over?.lane === lane.key && drag.over.status === status && drag.over.index === index
+const showPlaceholderBefore = (lane: Lane, status: TaskStatus, taskId: string) =>
+  drag.active && drag.over?.lane === lane.key && drag.over.status === status && drag.over.beforeId === taskId
+const showPlaceholderEnd = (lane: Lane, status: TaskStatus) =>
+  drag.active && drag.over?.lane === lane.key && drag.over.status === status && drag.over.beforeId === null
 </script>
 
 <template>
@@ -332,8 +349,8 @@ const showPlaceholder = (lane: Lane, status: TaskStatus, index: number) =>
               :data-status="s"
               :data-test="`cell-${lane.key}-${s}`"
             >
-              <template v-for="(task, i) in view.cell(lane, s)" :key="task.id">
-                <div v-if="showPlaceholder(lane, s, i)" class="drop-ph" data-test="drop-placeholder">
+              <template v-for="task in view.cell(lane, s)" :key="task.id">
+                <div v-if="showPlaceholderBefore(lane, s, task.id)" class="drop-ph" data-test="drop-placeholder">
                   <span v-if="dragTask?.status !== s">Thả vào đây để chuyển sang {{ STATUS_LABELS[s] }}</span>
                 </div>
                 <TaskCard
@@ -348,7 +365,7 @@ const showPlaceholder = (lane: Lane, status: TaskStatus, index: number) =>
                 />
               </template>
               <div
-                v-if="showPlaceholder(lane, s, view.cell(lane, s).filter((t) => t.id !== drag.id).length)"
+                v-if="showPlaceholderEnd(lane, s)"
                 class="drop-ph"
                 data-test="drop-placeholder"
               >

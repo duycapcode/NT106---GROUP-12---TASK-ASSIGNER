@@ -24,6 +24,17 @@ export interface RegisterPayload {
   password: string
 }
 
+export interface RegisterResult {
+  user: User
+  needsEmailConfirmation: boolean
+  session: AuthSession | null
+}
+
+export interface ChangePasswordPayload {
+  currentPassword: string
+  newPassword: string
+}
+
 export interface ResetPasswordPayload {
   token: string
   password: string
