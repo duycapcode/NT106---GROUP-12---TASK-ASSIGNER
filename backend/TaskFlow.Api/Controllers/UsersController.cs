@@ -152,7 +152,7 @@ public class UsersController(
         }
     }
 
-    private static string? DetectAvatarExtension(byte[] header, int read)
+    internal static string? DetectAvatarExtension(byte[] header, int read)
     {
         if (read >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF)
             return "jpg";

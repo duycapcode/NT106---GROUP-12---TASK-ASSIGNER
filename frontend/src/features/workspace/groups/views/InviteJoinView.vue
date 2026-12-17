@@ -80,7 +80,7 @@ async function accept(): Promise<void> {
     </div>
 
     <div v-else-if="preview" class="ij-card" data-test="invite-preview">
-      <GroupIcon :group="{ name: preview.name, color: preview.color, icon: null }" :size="64" />
+      <GroupIcon :group="{ name: preview.name, color: preview.color, icon: null, avatarUrl: preview.avatarUrl }" :size="64" />
       <span class="ij-eyebrow">Lời mời tham gia nhóm</span>
       <h1>{{ preview.name }}</h1>
       <p v-if="preview.description" class="ij-desc">{{ preview.description }}</p>

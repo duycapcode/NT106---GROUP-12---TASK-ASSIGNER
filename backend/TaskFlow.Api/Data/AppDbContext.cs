@@ -57,6 +57,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.ProjectId).HasColumnName("Project_Id").ValueGeneratedOnAdd();
             e.Property(x => x.ProjectName).HasColumnName("ProjectName");
             e.Property(x => x.Color).HasMaxLength(7);
+            e.Property(x => x.AvatarPath).HasColumnName("AvatarPath");
             e.Property(x => x.IsPublic).HasColumnName("IsPublic").HasDefaultValue(false);
             e.Property(x => x.AutomodEnabled).HasColumnName("AutomodEnabled").HasDefaultValue(false);
             e.Property(x => x.AutomodBlockLinks).HasColumnName("AutomodBlockLinks").HasDefaultValue(false);

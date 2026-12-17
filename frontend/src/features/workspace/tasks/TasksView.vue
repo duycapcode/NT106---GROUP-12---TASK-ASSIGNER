@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import AppIcon from '@/shared/components/AppIcon.vue'
+import BaseButton from '@/shared/components/BaseButton.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
 import CreateTaskModal from '../components/CreateTaskModal.vue'
 import { useToast } from '../composables/useToast'
@@ -99,18 +100,22 @@ watch(
   },
 )
 
-/* Liên kết từ Tổng quan / Thống kê: ?status=review · ?mine=1 (áp dụng một lần rồi gỡ khỏi URL) */
+/* Liên kết từ Tổng quan / Thống kê: ?reset=1 · ?status=review · ?mine=1 (áp dụng một lần rồi gỡ khỏi URL) */
 watch(
-  () => [route.query.status, route.query.mine] as const,
-  ([status, mine]) => {
-    if (status === undefined && mine === undefined) return
+  () => [route.query.reset, route.query.status, route.query.mine] as const,
+  ([reset, status, mine]) => {
+    if (reset === undefined && status === undefined && mine === undefined) return
+    if (reset === '1') {
+      view.clearFilters()
+      view.prefs.groupBy = 'project'
+    }
     if (typeof status === 'string' && (view.STATUS_ORDER as string[]).includes(status)) {
       view.filters.status = status as Task['status']
       // Lọc một trạng thái thì danh sách dễ đọc hơn bảng 4 cột
       view.prefs.view = 'list'
     }
     if (mine !== undefined) view.filters.mine = mine === '1'
-    setQuery({ status: undefined, mine: undefined })
+    setQuery({ reset: undefined, status: undefined, mine: undefined })
   },
   { immediate: true },
 )
@@ -207,10 +212,10 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
         <h1 class="ws-title">Công việc</h1>
         <p class="ws-subtitle">{{ subtitle }}</p>
       </div>
-      <button type="button" :disabled="!canCreate" class="tk-btn tk-btn--primary tasks__create" title="Tạo công việc (phím N)" data-test="create-task" @click="openCreate()">
-        <AppIcon name="plus" :size="19" :stroke-width="2.4" />
+      <BaseButton class="ws-btn-auto tasks__create" :disabled="!canCreate" title="Tạo công việc (phím N)" data-test="create-task" @click="openCreate()">
+        <AppIcon name="plus" :size="18" :stroke-width="2.5" />
         Tạo công việc
-      </button>
+      </BaseButton>
     </header>
 
     <p v-if="tasksLoading" role="status">Đang tải công việc…</p>
@@ -250,15 +255,14 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
 </template>
 
 <style scoped>
-.tasks__create {
-  height: 3.25rem;
-  padding: 0 1.5rem;
-  border-radius: 0.875rem;
-  font-size: 1rem;
+.tasks__create :deep(.btn__label) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 @media (max-width: 40rem) {
-  .tasks__create {
+  .tasks__create.ws-btn-auto {
     width: 100%;
   }
 }

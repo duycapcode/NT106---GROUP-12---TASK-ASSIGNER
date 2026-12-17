@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import AppIcon from '@/shared/components/AppIcon.vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import BaseCheckbox from '@/features/auth/components/BaseCheckbox.vue'
 import FormAlert from '@/features/auth/components/FormAlert.vue'
@@ -42,7 +41,6 @@ const { values, errors, formError, submitting, touch, handleSubmit } = useForm<L
   },
 )
 
-const guestLoading = ref(false)
 const resending = ref(false)
 const resendNotice = ref('')
 const statusMessage = computed(() => STATUS_MESSAGES[String(route.query.status ?? '')] ?? '')
@@ -91,19 +89,6 @@ async function onResendConfirmation(): Promise<void> {
     formError.value = getErrorMessage(error)
   } finally {
     resending.value = false
-  }
-}
-
-async function onGuestLogin(): Promise<void> {
-  guestLoading.value = true
-  formError.value = ''
-  try {
-    await auth.loginAsGuest()
-    await goToApp()
-  } catch (error) {
-    formError.value = getErrorMessage(error)
-  } finally {
-    guestLoading.value = false
   }
 }
 </script>
@@ -163,27 +148,12 @@ async function onGuestLogin(): Promise<void> {
         <RouterLink :to="{ name: 'forgot-password' }" class="auth-link">Quên mật khẩu?</RouterLink>
       </div>
 
-      <BaseButton type="submit" :loading="submitting" :disabled="guestLoading">ĐĂNG NHẬP</BaseButton>
-
-      <BaseButton
-        variant="secondary"
-        class="guest-button"
-        :loading="guestLoading"
-        :disabled="submitting"
-        @click="onGuestLogin"
-      >
-        <template #icon><AppIcon name="user-circle" :size="36" :stroke-width="1.6" /></template>
-        Đăng nhập bằng Khách
-      </BaseButton>
+      <BaseButton type="submit" :loading="submitting">ĐĂNG NHẬP</BaseButton>
     </form>
   </div>
 </template>
 
 <style scoped>
-.guest-button {
-  margin-top: 0.25rem;
-}
-
 .resend-row {
   margin-top: 0.375rem;
 }

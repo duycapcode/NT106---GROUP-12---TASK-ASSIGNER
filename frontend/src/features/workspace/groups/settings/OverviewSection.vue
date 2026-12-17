@@ -5,6 +5,7 @@ import ConfirmModal from '../../components/ConfirmModal.vue'
 import ToggleSwitch from '../../components/ToggleSwitch.vue'
 import { useCalendar } from '../../calendar/useCalendar'
 import { useToast } from '../../composables/useToast'
+import { toAvatarBlob, validateAvatar } from '../../utils/image'
 import { GROUP_COLORS } from '../data'
 import { formatDate } from '../format'
 import { useGroups } from '../useGroups'
@@ -21,6 +22,8 @@ const description = ref('')
 const color = ref('')
 const isPublic = ref(false)
 const saving = ref(false)
+const avatarSaving = ref(false)
+const avatarInput = ref<HTMLInputElement | null>(null)
 const deleteOpen = ref(false)
 const leaveOpen = ref(false)
 
@@ -73,6 +76,45 @@ async function save(): Promise<void> {
   }
 }
 
+async function onAvatarPick(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !canEdit.value || avatarSaving.value) return
+  const err = validateAvatar(file)
+  if (err) {
+    toast.show(err, 'error')
+    return
+  }
+  const target = props.group
+  avatarSaving.value = true
+  try {
+    const processed = await toAvatarBlob(file)
+    const r = await store.saveGroupAvatar(target.id, processed.blob, processed.dataUrl)
+    if (props.group !== target || store.group(target.id) !== target) return
+    if (!r.ok) toast.show(r.error, 'error')
+    else toast.show('Đã cập nhật ảnh đại diện nhóm.')
+  } catch {
+    toast.show('Không đọc được ảnh này. Hãy thử ảnh khác.', 'error')
+  } finally {
+    avatarSaving.value = false
+  }
+}
+
+async function removeAvatar(): Promise<void> {
+  if (!canEdit.value || avatarSaving.value || !props.group.avatarUrl) return
+  const target = props.group
+  avatarSaving.value = true
+  try {
+    const r = await store.saveGroupAvatar(target.id, null)
+    if (props.group !== target || store.group(target.id) !== target) return
+    if (!r.ok) toast.show(r.error, 'error')
+    else toast.show('Đã gỡ ảnh đại diện nhóm.')
+  } finally {
+    avatarSaving.value = false
+  }
+}
+
 async function destroy(): Promise<void> {
   const { id, name } = props.group
   const actor = store.meId.value
@@ -115,7 +157,18 @@ async function leave(): Promise<void> {
 
     <section class="gs-card">
       <div class="ov">
-        <GroupIcon :group="{ name: name || group.name, color, icon: group.icon }" :size="88" />
+        <div class="ov__avatar">
+          <GroupIcon :group="{ name: name || group.name, color, icon: group.icon, avatarUrl: group.avatarUrl }" :size="88" />
+          <div v-if="canEdit" class="ov__avatar-actions">
+            <button type="button" class="gs-btn gs-btn--sm" :disabled="avatarSaving" @click="avatarInput?.click()">
+              {{ avatarSaving ? 'Đang lưu…' : 'Đổi ảnh' }}
+            </button>
+            <button v-if="group.avatarUrl" type="button" class="ov__avatar-rm" :disabled="avatarSaving" @click="removeAvatar">
+              Gỡ ảnh
+            </button>
+            <input ref="avatarInput" type="file" accept="image/jpeg,image/png" class="visually-hidden" tabindex="-1" @change="onAvatarPick" />
+          </div>
+        </div>
         <fieldset class="ov__fields" :disabled="!canEdit || saving">
           <div>
             <label class="ws-label" for="ov-name">Tên nhóm</label>
@@ -226,6 +279,40 @@ async function leave(): Promise<void> {
   display: flex;
   align-items: flex-start;
   gap: 1.5rem;
+}
+
+.ov__avatar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.ov__avatar-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.ov__avatar-rm {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ws-text-3);
+  font: inherit;
+  font-size: 0.78125rem;
+  cursor: pointer;
+}
+
+.ov__avatar-rm:hover:not(:disabled) {
+  color: var(--ws-danger);
+}
+
+.ov__avatar-rm:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .ov__fields {

@@ -176,6 +176,7 @@ export interface Group {
   /** Màu biểu tượng nhóm */
   color: string
   icon?: IconName | null
+  avatarUrl?: string | null
   description: string
   ownerId: string
   createdAt: string

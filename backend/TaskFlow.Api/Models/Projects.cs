@@ -9,6 +9,7 @@ public class Project
     public DateTime StartDate { get; set; }      
     public DateTime? DueDate { get; set; }
     public string Color { get; set; } = "#7060fa";
+    public string? AvatarPath { get; set; }
     public bool IsPublic { get; set; }
     public bool AutomodEnabled { get; set; } = true;
     public bool AutomodBlockLinks { get; set; }
