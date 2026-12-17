@@ -96,3 +96,25 @@ describe('Soát câu trả lời của AI', () => {
     expect(a?.text ?? '').not.toContain('Anh Minh')
   })
 })
+
+describe('Soát tên việc ghi sau mã', () => {
+  const t11: CheckTask = { code: 11, title: '123', due: '20/12', assignee: 'Vị vua không ngai giữa thời loạn thế', status: 'Đang làm' }
+  const all = [...tasks, t11]
+  const issuesOf = (answer: string) =>
+    checkAnswer({ question: 'việc đó xong chưa?', answer, tasks: all, people, today: '17/12' }).filter((i) => i.includes('ghi sai tên việc'))
+
+  it.each([
+    'TF-11 là việc viết truyện ngắn với đề tài "Vị vua không ngai giữa thời loạn thế", đang được làm.',
+    'TF-11 «Viết báo cáo»: đang làm.',
+    'TF-157 (“Vẽ sơ đồ kiến trúc”) còn 2 ngày.',
+  ])('bắt tên sai: %s', (answer) => expect(issuesOf(answer)).not.toHaveLength(0))
+
+  it.each([
+    'TF-11 «123»: Đang làm.',
+    'TF-157 là việc server chat của Huy Nguyễn, hạn 19/12.',
+    'TF-157 là việc gấp nhất, nên làm trước.',
+    'TF-157 là việc của Huy Nguyễn.',
+    'Ưu tiên TF-157 (hạn 19/12) trước.',
+    'TF-157 «Xây dựng server chat TCP» đang làm.',
+  ])('cho qua: %s', (answer) => expect(issuesOf(answer)).toHaveLength(0))
+})

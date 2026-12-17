@@ -4,7 +4,8 @@ import { normalizeText } from '@/shared/utils/text'
  * Soát câu trả lời của AI trước khi hiện ra (model 4B hay bịa):
  * - mã TF-… không có trong dữ liệu;
  * - hỏi về một người mà câu trả lời kể việc của người khác;
- * - một câu nói về đúng một việc mà ghi ngày khác hạn thật, hoặc gắn tên người không liên quan.
+ * - một câu nói về đúng một việc mà ghi ngày khác hạn thật, hoặc gắn tên người không liên quan;
+ * - ghi tên việc ngay sau mã ("TF-11 «…»", "TF-11 là việc …") mà không khớp tên thật.
  * Không bắt được mọi lỗi (thiếu việc, nhận xét sai), chỉ những gì đối chiếu được với dữ liệu.
  * Backend có bản C# cùng quy tắc cho kênh nhóm: Services/AnswerCheck.cs.
  * ============================================================= */
@@ -112,6 +113,40 @@ export function timeClaim(clause: string, due: string, today: string): string | 
 }
 
 /** Danh sách lỗi đối chiếu được; rỗng = không thấy gì sai. */
+// "TF-157 là việc gấp nhất / của Huy / cần làm ngay": nói về việc, không phải tên việc
+const DESCRIBES = new RegExp(
+  '^(gap|quan trong|can|nen|dang|da|uu tien|co|duy nhat|cua|do|chua|sap|con|cuoi|dau|tiep|kho|de|lon|nho|moi|cu|tre|het|qua|it|nhieu|' +
+    'lien quan|chinh|phu|nay|kia|ban|minh|toi|nhom|duoc|bi|phai|se|cung|rat|hon|nhat|hien|vua|kem|thu|ma|ve|trong|cho|duoi|tren)\\b',
+)
+
+/** Phần sau tên việc: "server chat của Huy Nguyễn", "báo cáo hạn 23/12" */
+const TITLE_TAIL = /\s(?:của|do|thuộc|giao cho|hạn|đang|đã|còn|vì|nên|cần)\s/iu
+
+/** Hai tên chỉ cùng một việc: chứa nhau, hoặc ít nhất nửa số từ (của tên ngắn hơn) trùng nhau. */
+export function titleMatches(claim: string, title: string): boolean {
+  const clean = (x: string) => norm(x).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  const words = (x: string) => new Set(x.split(' ').filter((w) => w.length >= 2 || /^\d+$/.test(w)))
+  const [c, t] = [clean(claim), clean(title)]
+  if (!c || !t || c.includes(t) || t.includes(c)) return true
+  const [cw, tw] = [words(c), words(t)]
+  if (!cw.size || !tw.size) return true
+  return [...cw].filter((w) => tw.has(w)).length / Math.min(cw.size, tw.size) >= 0.5
+}
+
+/** Câu trả lời ghi tên việc ngay sau mã TF-code ("TF-11 «…»", "TF-11 là việc …") mà không khớp tên thật. */
+export function wrongTitle(answer: string, code: number, title: string): boolean {
+  const quoted = new RegExp(String.raw`\bTF-?\s?${code}\b\s*\(?\s*[«"“]([^»"”\n]{1,80})[»"”]`, 'giu')
+  const named = new RegExp(
+    String.raw`\bTF-?\s?${code}\b\s*(?:là|:|–|-)\s*(?:(?:một|1)\s+)?(?:việc|công việc|nhiệm vụ|task)\s+([^,.;:!?\n(]+)`,
+    'giu',
+  )
+  const claims = [
+    ...[...answer.matchAll(quoted)].map((m) => m[1]),
+    ...[...answer.matchAll(named)].map((m) => m[1].split(TITLE_TAIL)[0]).filter((c) => !DESCRIBES.test(norm(c))),
+  ]
+  return claims.some((c) => !titleMatches(c, title))
+}
+
 export function checkAnswer(inp: CheckInput): string[] {
   const issues: string[] = []
   const byCode = new Map(inp.tasks.map((t) => [t.code, t]))
@@ -131,6 +166,10 @@ export function checkAnswer(inp: CheckInput): string[] {
   // 1. Mã việc không có trong dữ liệu
   for (const c of codesIn(inp.answer)) {
     if (!byCode.has(c) && !codesIn(inp.question).includes(c)) issues.push(`TF-${c} không có trong dữ liệu công việc`)
+  }
+  // Tên việc ghi sau mã phải đúng (không trích lại tên AI ghi: lỗi có thể hiện ra cho người dùng)
+  for (const t of inp.tasks) {
+    if (t.title && wrongTitle(inp.answer, t.code, t.title)) issues.push(`TF-${t.code} tên là «${t.title}», AI ghi sai tên việc`)
   }
 
   // 2. Hỏi về một người (không hỏi theo mã việc): mọi việc được kể phải do người đó làm hoặc duyệt
