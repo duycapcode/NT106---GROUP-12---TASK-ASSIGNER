@@ -86,7 +86,9 @@ public class GroupAssistant
             var plain = Plain(answer);
             var parts = Regex.Split(answer.Trim(), @"(?<=[.!?])\s+").Where(p => p.Length > 0).ToList();
             // Mở đầu bằng câu hỏi ngược lại người dùng ("Bạn ấy là ai…?", "Bạn cần hỗ trợ việc gì…?") cũng là hỏi lại
-            var opensWithQuestion = parts.Count > 0 && parts[0].EndsWith('?') && Regex.IsMatch(Plain(parts[0]), @"^(ban|minh can biet)\b");
+            var opensWithQuestion = parts.Count > 0 && parts[0].EndsWith('?') && Regex.IsMatch(Plain(parts[0]), @"^(ban|minh can biet)\b")
+                // Chỉ toàn câu hỏi ("Việc đó là gì? Bạn đang hỏi TF-9 hay TF-11?"): không có gì để trả lời, là hỏi lại
+                || parts.Count > 0 && parts.All(p => p.TrimEnd().EndsWith('?'));
             if (answer.Length > 450 || !(opensWithQuestion || Unclear.IsMatch(plain) && AsksBack.IsMatch(plain))) return null;
             var kept = parts.Where(p => !MetaSentence.IsMatch(Plain(p).TrimStart('"', '“', ' '))).ToList();
             var body = string.Join(" ", kept.Count > 0 ? kept : parts).Trim();
