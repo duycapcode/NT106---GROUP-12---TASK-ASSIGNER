@@ -24,6 +24,8 @@ public class ClarifyTests
         "Không rõ \"bạn ấy\" là ai hoặc việc gì. Vui lòng chỉ rõ tên người và công việc cụ thể để mình kiểm tra lịch trình.")]
     [InlineData("Câu hỏi \"cái đó\" chưa rõ chỉ về công việc nào. Bạn muốn hỏi TF-159 hay TF-160?", "Bạn muốn hỏi TF-159 hay TF-160?")]
     [InlineData("Bạn ấy là ai và đang làm việc gì? Bạn muốn hỏi về Minh Khoa hay Huy?", "Bạn ấy là ai và đang làm việc gì? Bạn muốn hỏi về Minh Khoa hay Huy?")]
+    [InlineData("Việc đó là gì? Bạn đang hỏi TF-9, TF-11 hay việc tạo luồng báo lỗi lag vừa được nhắc đến?",
+        "Việc đó là gì? Bạn đang hỏi TF-9, TF-11 hay việc tạo luồng báo lỗi lag vừa được nhắc đến?")]
     public void Nhan_ra_hoi_lai_khong_dung_dang(string answer, string question) =>
         Assert.Equal(question, GroupAssistant.ClarifyQuestion(answer));
 

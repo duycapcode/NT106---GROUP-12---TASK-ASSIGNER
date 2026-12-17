@@ -189,8 +189,15 @@ public class GroupAssistantController : ControllerBase
             }
             var question = req.Question.Trim();
             // Câu hỏi dữ kiện trả lời bằng code từ DB (trừ khi đang nói tiếp với AI: câu hỏi dựa vào câu trước)
-            var fact = mode == "ask" && data is not null && req.ReplyToId is null && thread is not { Count: > 0 }
-                ? GroupFacts.Answer(question, data.Tasks, data.People, userId, data.Today)
+            // Vừa bổ sung cho câu bot hỏi lại ("việc đó xong chưa?" → "TF-11"): ghép thành một câu hỏi rồi thử tính bằng code,
+            // vì model nhỏ hay đoán sai nội dung việc (thử thật: lấy biệt danh người làm làm tên việc)
+            var answeringClarify = thread is { Count: > 0 } && thread[^1].Author == GroupAssistant.BotName
+                && thread[^1].Text.StartsWith(GroupAssistant.ClarifyHead, StringComparison.Ordinal);
+            var factQuestion = answeringClarify
+                ? string.Join("\n", thread!.Where(t => t.Author != GroupAssistant.BotName).Select(t => t.Text).Append(question))
+                : question;
+            var fact = mode == "ask" && data is not null && (answeringClarify || req.ReplyToId is null && thread is not { Count: > 0 })
+                ? GroupFacts.Answer(factQuestion, data.Tasks, data.People, userId, data.Today)
                 : null;
 
             var result = mode switch
