@@ -4,6 +4,7 @@ import { daysUntil, shortDate } from '../tasks/taskFormat'
 import type { Project, Task } from '../types'
 import { normalizeText } from '@/shared/utils/text'
 import { todayISO } from '../utils/format'
+import { peopleIn } from './answerCheck'
 import { quickAnswer, SOON_DAYS, toRef, type QuickAnswer, type QuickKind } from './assistantBrain'
 
 /* =============================================================
@@ -45,16 +46,11 @@ function list(head: string, items: Task[], empty: string): QuickAnswer {
 
 const byDue = (a: Task, b: Task) => a.due.localeCompare(b.due)
 
-/** Người được nhắc tên trong câu hỏi (tên đầy đủ, hoặc tên gọi nếu chỉ một người trùng). */
-function findPerson(q: string, people: FactInput['people'], me: string): { id: string; name: string } | null {
+/** Người được nhắc tên trong câu hỏi (xem peopleIn: tên một chữ phải đúng dấu, "mình" không phải "Minh"). */
+function findPerson(question: string, people: FactInput['people'], me: string): { id: string; name: string } | null {
   const others = people.filter((p) => p.id !== me && p.name.trim())
-  const full = others.find((p) => q.includes(normalizeText(p.name)))
-  if (full) return full
-  const byGiven = others.filter((p) => {
-    const given = normalizeText(p.name).split(' ').pop() ?? ''
-    return given.length >= 2 && new RegExp(`\\b${given}\\b`).test(q)
-  })
-  return byGiven.length === 1 ? byGiven[0] : null
+  const hit = peopleIn(question, others.map((p) => p.name))
+  return hit.length === 1 ? (others.find((p) => p.name === hit[0]) ?? null) : null
 }
 
 function findProject(q: string, projects: Project[]): Project | null {
@@ -118,7 +114,7 @@ function count(q: string, inp: FactInput): QuickAnswer | null {
 
 /** Danh sách việc của một người được nhắc tên. */
 function personTasks(q: string, inp: FactInput, today: string): QuickAnswer | null {
-  const p = findPerson(q, inp.people, inp.me)
+  const p = findPerson(inp.question, inp.people, inp.me)
   if (!p || ADVICE.test(q)) return null
   const own = inp.tasks.filter((t) => t.assigneeId === p.id && isOpen(t)).sort(byDue)
   if (has(q, /\b(qua han|tre)\b/)) {

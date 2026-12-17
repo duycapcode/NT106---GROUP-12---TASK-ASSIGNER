@@ -4,6 +4,9 @@ import { useTasks } from '../tasks/taskStore'
 import { QUICK_LABELS, buildContext, greet, needsTeam, quickAnswer, type QuickKind, type TaskRef } from './assistantBrain'
 import { useGroups } from '../groups/useGroups'
 import { factAnswer } from './assistantFacts'
+import { checkAnswer, retryNote, unsureText } from './answerCheck'
+import { shortDate } from '../tasks/taskFormat'
+import { todayISO } from '../utils/format'
 import { describeAssistantError, streamChat, warmUp as requestWarmUp, type ChatTurn } from './assistantService'
 
 /* =============================================================
@@ -102,6 +105,22 @@ export function useAssistant() {
   /** Những người có việc trong danh sách, để nhận ra tên trong câu hỏi ("Huy đang làm gì?") */
   const peopleInTasks = () =>
     [...new Set(store.tasks.value.map((t) => t.assigneeId).filter((x): x is string => !!x))].map((id) => ({ id, name: nameOf(id) }))
+  /** Soát câu trả lời của AI với dữ liệu thật: mã việc, hạn, người làm/duyệt (xem answerCheck.ts) */
+  const verify = (question: string, answer: string) =>
+    checkAnswer({
+      question,
+      answer,
+      tasks: store.tasks.value.map((t) => ({
+        code: t.key,
+        title: t.title,
+        due: shortDate(t.due),
+        assignee: t.assigneeId ? nameOf(t.assigneeId) : null,
+        reviewer: t.reviewerId ? nameOf(t.reviewerId) : null,
+      })),
+      // Không gồm chính người dùng: AI gọi họ là "bạn", tên họ có thể trùng đại từ
+      people: peopleInTasks().filter((p) => p.id !== store.meId.value).map((p) => p.name),
+      today: shortDate(todayISO()),
+    })
   const contextFor = (includeTeam: boolean) =>
     buildContext(store.tasks.value, store.projects, store.meId.value, { includeTeam, nameOf })
 
@@ -153,9 +172,9 @@ export function useAssistant() {
     busy.value = true
     const ac = new AbortController()
     controller.value = ac
-    try {
-      await streamChat({
-        messages: turns,
+    const run = (history: ChatTurn[]) =>
+      streamChat({
+        messages: history,
         context: contextFor(includeTeam),
         userName: profile.value.displayName,
         signal: ac.signal,
@@ -163,6 +182,17 @@ export function useAssistant() {
           reply.text += t
         },
       })
+    try {
+      await run(turns)
+      // Có chỗ không khớp dữ liệu: hỏi lại một lần, chỉ rõ chỗ sai; vẫn sai thì không hiện câu bịa
+      let issues = reply.text.trim() ? verify(q, reply.text) : []
+      if (issues.length) {
+        const first = reply.text
+        reply.text = ''
+        await run([...turns, { role: 'assistant', content: first }, { role: 'user', content: retryNote(issues) }])
+        issues = reply.text.trim() ? verify(q, reply.text) : []
+        if (issues.length) reply.text = unsureText(issues)
+      }
       if (!reply.text.trim()) {
         reply.kind = 'error'
         reply.text = 'AI không trả lời gì. Hãy hỏi lại theo cách khác.'

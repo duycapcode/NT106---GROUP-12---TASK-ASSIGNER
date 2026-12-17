@@ -70,12 +70,33 @@ public class GroupAssistantController : ControllerBase
     private readonly GroupAssistant _assistant;
     private readonly AiClient _ai;
     private readonly AiChannelBot _bot;
+    private readonly ILogger<GroupAssistantController> _log;
 
-    public GroupAssistantController(GroupAssistant assistant, AiClient ai, AiChannelBot bot)
+    public GroupAssistantController(GroupAssistant assistant, AiClient ai, AiChannelBot bot, ILogger<GroupAssistantController> log)
     {
         _assistant = assistant;
         _ai = ai;
         _bot = bot;
+        _log = log;
+    }
+
+    /// <summary>Hỏi AI rồi soát câu trả lời với danh sách việc đã gửi (AnswerCheck): sai thì hỏi lại một lần
+    /// kèm chỉ chỗ sai; vẫn sai thì trả câu báo "chưa chắc" thay vì để bot đăng câu bịa cho cả nhóm.</summary>
+    private async Task<GroupAiResult> AskCheckedAsync(
+        string channel, string question, List<GroupChatLine> lines, string? tasks, DateTime today, CancellationToken ct)
+    {
+        var facts = AnswerCheck.ParseTasks(tasks);
+        var people = lines.Select(l => l.Author).Distinct().ToList();
+        var result = await _assistant.AskAsync(channel, question, lines, tasks, today, ct);
+        var issues = AnswerCheck.Check(result.Text, question, facts, people, today);
+        if (issues.Count == 0) return result;
+
+        _log.LogInformation("Câu trả lời AI không khớp dữ liệu, hỏi lại: {Issues}", string.Join("; ", issues));
+        var retry = await _assistant.AskAsync(channel, question + "\n" + AnswerCheck.RetryNote(issues), lines, tasks, today, ct);
+        var again = AnswerCheck.Check(retry.Text, question, facts, people, today);
+        if (again.Count == 0) return retry;
+        _log.LogInformation("Hỏi lại vẫn sai, không đăng câu trả lời của AI: {Issues}", string.Join("; ", again));
+        return new GroupAiResult(AnswerCheck.UnsureText(again), null);
     }
 
     /// <summary>Thông tin bot cho frontend (để nhận ra tin của bot khi tải lịch sử kênh).</summary>
@@ -135,7 +156,7 @@ public class GroupAssistantController : ControllerBase
                 "plan" => await _assistant.PlanAsync(req.Topic!.Trim(), lines, today, ct),
                 "message" => await _assistant.ExplainMessageAsync(
                     channel, new GroupChatLine(req.Target!.Author.Trim(), req.Target.Text, req.Target.At), req.Question, lines, today, ct),
-                _ => await _assistant.AskAsync(channel, req.Question.Trim(), lines, req.Tasks, today, ct),
+                _ => await AskCheckedAsync(channel, req.Question.Trim(), lines, req.Tasks, today, ct),
             };
             ChannelMessageDto? saved = null;
             if (botId is Guid bot && req.ProjectId is int projectId && req.ChannelId is int channelId)
