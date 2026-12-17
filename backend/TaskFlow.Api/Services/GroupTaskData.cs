@@ -54,7 +54,7 @@ public sealed record GroupTaskData(List<FactTask> Tasks, List<FactPerson> People
 
     /// <summary>
     /// Tin nhắn của kênh đọc từ DB (tên người gửi thật, client không khai được), cũ trước mới sau.
-    /// Bỏ tin của bot và các câu gọi bot. <paramref name="before"/>: chỉ lấy tin trước tin này (mode = message).
+    /// Bỏ tin của bot, các câu gọi bot và tin trả lời bot. <paramref name="before"/>: chỉ lấy tin trước tin này (mode = message).
     /// <paramref name="question"/>: bỏ tin vừa gửi chứa đúng câu hỏi (kênh AI không cần gắn @AI).
     /// </summary>
     public async Task<List<GroupChatLine>> LoadChatAsync(AppDbContext db, int projectId, int channelId, Guid? botId,
@@ -64,11 +64,13 @@ public sealed record GroupTaskData(List<FactTask> Tasks, List<FactPerson> People
         if (before is int b) q = q.Where(m => m.MessageId < b);
         var rows = await q.OrderByDescending(m => m.SendAt).ThenByDescending(m => m.MessageId)
             .Take(take + 10)
-            .Select(m => new { m.SentByUserId, m.Content, m.SendAt, Username = m.SentByUser.Username })
+            .Select(m => new { m.SentByUserId, m.Content, m.SendAt, Username = m.SentByUser.Username,
+                ToBot = m.ReplyToMessage != null && m.ReplyToMessage.SentByUserId == botId })
             .ToListAsync(ct);
         var asked = question is null ? null : AnswerCheck.Norm(Mention.Replace(question, " "));
         return rows
-            .Where(m => m.SentByUserId != botId && !string.IsNullOrWhiteSpace(m.Content) && !Mention.IsMatch(m.Content))
+            // Tin trả lời bot cũng là nói chuyện với bot ("sai rồi", "giờ vn"), không phải chuyện của nhóm
+            .Where(m => m.SentByUserId != botId && !m.ToBot && !string.IsNullOrWhiteSpace(m.Content) && !Mention.IsMatch(m.Content))
             .Where(m => asked is null || AnswerCheck.Norm(m.Content) != asked)
             .Take(take)
             .Reverse()
