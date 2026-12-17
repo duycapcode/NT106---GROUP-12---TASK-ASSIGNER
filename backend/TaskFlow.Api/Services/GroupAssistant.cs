@@ -10,7 +10,8 @@ public record GroupChatLine(string Author, string Text, DateTime? At);
 
 public record GroupPlanItem(string Title, string Due, string Priority);
 
-public record GroupAiResult(string Text, IReadOnlyList<GroupPlanItem>? Plan);
+/// <param name="Clarify">true: câu hỏi chưa rõ, Text là câu bot hỏi lại người dùng (chưa phải câu trả lời).</param>
+public record GroupAiResult(string Text, IReadOnlyList<GroupPlanItem>? Plan, bool Clarify = false);
 
 /// <summary>
 /// Trợ lý AI trong kênh chat nhóm: tóm tắt kênh, lập kế hoạch thành danh sách việc, hoặc trả lời câu hỏi.
@@ -39,6 +40,63 @@ public class GroupAssistant
         "không dùng markdown đậm/nghiêng. Dựa vào tin nhắn gần đây và danh sách công việc của nhóm khi câu hỏi liên quan. " +
         "Bạn không thể tạo, sửa hay xoá công việc; nếu người dùng muốn chia việc, gợi ý họ gõ \"@AI TaskFlow lập kế hoạch ...\". " +
         Guard;
+
+    /// <summary>Thêm vào AskPrompt khi còn được hỏi lại người dùng.</summary>
+    private const string ClarifyRule =
+        " HỎI LẠI KHI CHƯA RÕ: nếu thiếu một ý mà không có thì không thể trả lời đúng — không biết đang nói về việc, người " +
+        "hay thời gian nào (\"việc đó\", \"nó\", \"bạn ấy\" mà trong câu hỏi, hội thoại và tin nhắn không rõ là gì), hoặc yêu cầu " +
+        "quá chung (\"giúp mình với\", \"làm sao đây\", \"có ổn không\") — thì KHÔNG đoán: chỉ viết đúng một dòng " +
+        "\"HỎI LẠI: <câu hỏi>\", hỏi MỘT ý quan trọng nhất còn thiếu, ngắn gọn, có thể kèm 2-3 lựa chọn. " +
+        "Câu hỏi đã đủ để trả lời (kể cả câu hỏi chung về nhóm như \"tuần này cần chú ý gì\", \"nên ưu tiên việc nào\") " +
+        "thì trả lời luôn, không hỏi lại. Các câu người hỏi trả lời trong HỘI THOẠI là phần bổ sung cho câu hỏi ban đầu: " +
+        "ghép lại, đủ ý thì trả lời. Ví dụ: câu hỏi \"việc đó xong chưa?\" mà không rõ việc nào → chỉ viết: " +
+        "\"HỎI LẠI: Bạn hỏi việc nào: TF-157, TF-159 hay việc khác?\" (không giải thích vì sao hỏi lại).";
+
+    /// <summary>Nhắc ở cuối câu hỏi: model nhỏ làm theo câu gần nhất tốt hơn luật ở đầu.</summary>
+    private const string ClarifyReminder =
+        "\n(Nếu thiếu ý quan trọng để trả lời đúng: chỉ viết một dòng \"HỎI LẠI: <câu hỏi>\". Đủ ý thì trả lời luôn.)";
+
+    /// <summary>Thêm vào AskPrompt khi đã hỏi lại đủ số lần.</summary>
+    private const string NoMoreClarify =
+        " Đã hỏi lại người dùng đủ rồi: KHÔNG hỏi lại nữa, trả lời luôn; ý nào còn thiếu thì nói rõ bạn đang hiểu là gì.";
+
+    /// <summary>Số lần tối đa bot hỏi lại trong một chuỗi hỏi–đáp.</summary>
+    public const int MaxClarify = 3;
+
+    /// <summary>Đầu câu bot hỏi lại (đăng vào kênh): nhờ nó mà đếm được đã hỏi lại mấy lần.</summary>
+    public const string ClarifyHead = "Mình cần hỏi thêm: ";
+    public const string ClarifyTail = "\n(Bấm Trả lời vào tin này để bổ sung, mình sẽ trả lời tiếp.)";
+
+    private static readonly Regex ClarifyLine = new(@"(?im)^\W*h[oỏ]i l[aạ]i\W*:?\s*(.+)$");
+
+    // AI hỏi lại mà không theo dạng "HỎI LẠI:" ("Câu hỏi … chưa rõ … Vui lòng chỉ rõ việc nào…"): so trên chữ bỏ dấu
+    private static readonly Regex Unclear = new(
+        @"\b(chua ro|khong ro|qua chung|thieu (thong tin|ro rang))\b");
+    private static readonly Regex AsksBack = new(
+        @"\b(vui long|xin|hay|ban co the|ban (muon|dang hoi|can|noi)\b.{0,40}\bnao)\b.{0,30}\b(cung cap|chi ro|chi ra|chi dinh|xac dinh|cho biet|neu|noi ro|ghi ro|nao)\b|\?\s*$");
+    // Câu kể lại câu hỏi ("Câu hỏi "giúp mình với" quá chung chung…"): bỏ khi đăng
+    private static readonly Regex MetaSentence = new(@"^(cau hoi|yeu cau)\b");
+
+    /// <summary>Câu AI hỏi lại người dùng ("HỎI LẠI: ..." hoặc nói chưa rõ rồi nhờ nói rõ), null nếu AI đã trả lời.</summary>
+    public static string? ClarifyQuestion(string answer)
+    {
+        var m = ClarifyLine.Match(answer);
+        if (!m.Success)
+        {
+            var plain = Plain(answer);
+            var parts = Regex.Split(answer.Trim(), @"(?<=[.!?])\s+").Where(p => p.Length > 0).ToList();
+            // Mở đầu bằng câu hỏi ngược lại người dùng ("Bạn ấy là ai…?", "Bạn cần hỗ trợ việc gì…?") cũng là hỏi lại
+            var opensWithQuestion = parts.Count > 0 && parts[0].EndsWith('?') && Regex.IsMatch(Plain(parts[0]), @"^(ban|minh can biet)\b");
+            if (answer.Length > 450 || !(opensWithQuestion || Unclear.IsMatch(plain) && AsksBack.IsMatch(plain))) return null;
+            var kept = parts.Where(p => !MetaSentence.IsMatch(Plain(p).TrimStart('"', '“', ' '))).ToList();
+            var body = string.Join(" ", kept.Count > 0 ? kept : parts).Trim();
+            return body.Length < 5 ? null : body.Length > 300 ? body[..300].TrimEnd() + "…" : body;
+        }
+        var q = m.Groups[1].Value.Trim().Trim('"', '“', '”').Trim();
+        if (q.Length < 5) return null;
+        if (q.Length > 300) q = q[..300].TrimEnd() + "…";
+        return q.EndsWith('?') || q.EndsWith('…') || q.EndsWith("?)") ? q : q.TrimEnd('.', '!') + "?";
+    }
 
     private const string PlanPrompt =
         "Bạn là trợ lý lập kế hoạch cho nhóm. Chia mục tiêu được giao thành các việc cụ thể. " +
@@ -112,18 +170,29 @@ public class GroupAssistant
         return new GroupAiResult(head + "\n" + text, null);
     }
 
+    /// <param name="thread">Chuỗi hỏi–đáp giữa người hỏi và bot trước câu hỏi này (cũ trước), rỗng nếu là câu hỏi mới.</param>
+    /// <param name="clarified">Bot đã hỏi lại mấy lần trong chuỗi; đủ <see cref="MaxClarify"/> thì phải trả lời.</param>
     public async Task<GroupAiResult> AskAsync(
-        string channel, string question, IReadOnlyList<GroupChatLine> lines, string? tasks, DateTime today, CancellationToken ct)
+        string channel, string question, IReadOnlyList<GroupChatLine> lines, string? tasks, DateTime today, CancellationToken ct,
+        IReadOnlyList<GroupChatLine>? thread = null, int clarified = 0)
     {
-        var user = new StringBuilder()
+        var sb = new StringBuilder()
             .Append("Hôm nay: ").Append(DayLabel(today)).Append('\n')
             .Append("Kênh: #").Append(channel).Append('\n')
             .Append("CÔNG VIỆC CỦA NHÓM:\n").Append(string.IsNullOrWhiteSpace(tasks) ? "(không có)" : tasks.Trim()).Append('\n')
-            .Append("TIN NHẮN GẦN ĐÂY:\n").Append(lines.Count == 0 ? "(không có)" : Chat(lines)).Append('\n')
-            .Append("CÂU HỎI: ").Append(question)
-            .ToString();
-        var text = await CheckedTextAsync(AskPrompt, user, 260, CleanText, "Mình chưa trả lời chắc chắn được câu này",
-            $"{DayLabel(today)}\n{tasks}\n{question}", lines, ct);
+            .Append("TIN NHẮN GẦN ĐÂY:\n").Append(lines.Count == 0 ? "(không có)" : Chat(lines)).Append('\n');
+        if (thread is { Count: > 0 })
+            sb.Append("HỘI THOẠI TRƯỚC giữa người hỏi và bạn (cũ trước):\n").Append(Transcript(thread)).Append('\n');
+        var user = sb.Append("CÂU HỎI: ").Append(question).Append(clarified < MaxClarify ? ClarifyReminder : "").ToString();
+        var system = AskPrompt + (clarified < MaxClarify ? ClarifyRule : NoMoreClarify);
+        var asked = string.Join("\n", (thread ?? []).Select(t => t.Text).Append(question));
+
+        // Câu hỏi lại không nêu dữ kiện nên không cần soát; chỉ soát khi AI thật sự trả lời
+        var raw = CleanText(await _ai.ChatTextAsync(system, user, 260, ct));
+        if (clarified < MaxClarify && ClarifyQuestion(raw) is { } q)
+            return new GroupAiResult(ClarifyHead + q + ClarifyTail, null, Clarify: true);
+        var text = await CheckedTextAsync(system + NoMoreClarify, user, 260, CleanText, "Mình chưa trả lời chắc chắn được câu này",
+            $"{DayLabel(today)}\n{tasks}\n{asked}", lines, ct, first: raw);
         return new GroupAiResult(text.Length > 0 ? text : "Mình chưa trả lời được câu này, bạn thử hỏi lại nhé.", null);
     }
 
@@ -203,11 +272,11 @@ public class GroupAssistant
     /// hoặc AI tự bịa) thì hỏi lại một lần kèm chỉ chỗ sai; vẫn sai thì trả câu báo chưa chắc.
     /// </summary>
     private async Task<string> CheckedTextAsync(string system, string user, int maxTokens, Func<string, string> clean,
-        string unsure, string trusted, IReadOnlyList<GroupChatLine> chat, CancellationToken ct)
+        string unsure, string trusted, IReadOnlyList<GroupChatLine> chat, CancellationToken ct, string? first = null)
     {
         var authors = chat.Select(l => l.Author).Distinct().ToList();
         List<string> Check(string t) => PromptShield.Unsupported(t, user).Concat(PromptShield.Unattributed(t, trusted, authors)).ToList();
-        var text = clean(await _ai.ChatTextAsync(system, user, maxTokens, ct));
+        var text = clean(first ?? await _ai.ChatTextAsync(system, user, maxTokens, ct));
         var issues = Check(text);
         if (issues.Count == 0) return text;
        

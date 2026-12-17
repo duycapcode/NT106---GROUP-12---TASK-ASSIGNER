@@ -146,6 +146,8 @@ export function createGroupAi(host: GroupAiHost) {
       ...(ids.channelId && numericId(threadParentId) ? { threadParentId: numericId(threadParentId) } : {}),
       // Trả lời lại vào tin người dùng vừa gửi khi họ đang trả lời AI
       ...(ids.channelId && previous && numericId(sent?.id) ? { replyToId: numericId(sent?.id) } : {}),
+      // Để bot hỏi lại khi câu hỏi chưa rõ rồi ghép các câu bổ sung (máy chủ đọc cả chuỗi từ DB)
+      ...(ids.channelId && mode === 'ask' && numericId(sent?.id) ? { askedId: numericId(sent?.id) } : {}),
     }
   }
 
