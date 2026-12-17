@@ -7,7 +7,8 @@ namespace TaskFlow.Api.Services;
 /// <summary>
 /// Soát câu trả lời của AI trong kênh nhóm trước khi bot lưu vào kênh (model 4B hay bịa):
 /// mã TF-… không có trong danh sách việc đã gửi; hỏi về một người mà kể việc của người khác;
-/// một câu nói về đúng một việc mà ghi ngày khác hạn thật hoặc gắn tên người không làm việc đó.
+/// một câu nói về đúng một việc mà ghi ngày khác hạn thật hoặc gắn tên người không làm việc đó;
+/// ghi tên việc ngay sau mã ("TF-11 «…»", "TF-11 là việc …") mà không khớp tên thật.
 /// Cùng quy tắc với frontend: features/workspace/assistant/answerCheck.ts.
 /// </summary>
 public static class AnswerCheck
@@ -58,6 +59,10 @@ public static class AnswerCheck
         foreach (var c in Codes(answer))
             if (!byCode.ContainsKey(c) && !questionCodes.Contains(c))
                 issues.Add($"TF-{c} không có trong danh sách việc đang mở của nhóm");
+        // Không trích lại tên AI ghi: lỗi này có thể hiện cho cả nhóm (UnsureText), mà tên đó có thể lấy từ tin nhắn lạ
+        foreach (var t in byCode.Values)
+            if (t.Title is { Length: > 0 } title && WrongTitle(answer, t.Code, title))
+                issues.Add($"TF-{t.Code} tên là «{title}», AI ghi sai tên việc");
 
         var asked = questionCodes.Count > 0 ? new List<string>() : PeopleIn(question, names);
         if (asked.Count == 1)
@@ -98,6 +103,40 @@ public static class AnswerCheck
                         issues.Add($"{who} không làm TF-{c} (người làm: {t.Assignee ?? "chưa giao"})");
             }
         return issues.Distinct().ToList();
+    }
+
+    // Tên việc AI gắn ngay sau mã: "TF-11 «123»", "TF-11 (“123”)", "TF-11 là việc viết truyện ngắn…"
+    private static Regex QuotedTitle(int code) =>
+        new($@"\bTF-?\s?{code}\b\s*\(?\s*[«""“]([^»""”\n]{{1,80}})[»""”]", RegexOptions.IgnoreCase);
+    private static Regex NamedTitle(int code) =>
+        new($@"\bTF-?\s?{code}\b\s*(?:là|:|–|-)\s*(?:(?:một|1)\s+)?(?:việc|công việc|nhiệm vụ|task)\s+([^,.;:!?\n(]+)", RegexOptions.IgnoreCase);
+    // "TF-157 là việc gấp nhất / của Huy / cần làm ngay": nói về việc, không phải tên việc
+    private static readonly Regex Describes = new(
+        @"^(gap|quan trong|can|nen|dang|da|uu tien|co|duy nhat|cua|do|chua|sap|con|cuoi|dau|tiep|kho|de|lon|nho|moi|cu|tre|het|qua|it|nhieu|" +
+        @"lien quan|chinh|phu|nay|kia|ban|minh|toi|nhom|duoc|bi|phai|se|cung|rat|hon|nhat|hien|vua|kem|thu|ma|ve|trong|cho|duoi|tren)\b");
+
+    // Phần sau tên việc: "server chat của Huy Nguyễn", "báo cáo hạn 23/12"
+    private static readonly Regex TitleTail = new(@"\s(?:của|do|thuộc|giao cho|hạn|đang|đã|còn|vì|nên|cần)\s", RegexOptions.IgnoreCase);
+
+    /// <summary>Câu trả lời ghi tên việc ngay sau mã TF-<paramref name="code"/> mà không khớp tên thật.</summary>
+    public static bool WrongTitle(string answer, int code, string title)
+    {
+        var claims = QuotedTitle(code).Matches(answer).Select(m => m.Groups[1].Value)
+            .Concat(NamedTitle(code).Matches(answer).Select(m => TitleTail.Split(m.Groups[1].Value)[0])
+                .Where(c => !Describes.IsMatch(Norm(c))));
+        return claims.Any(c => !TitleMatches(c, title));
+    }
+
+    /// <summary>Hai tên chỉ cùng một việc: chứa nhau, hoặc ít nhất nửa số từ (của tên ngắn hơn) trùng nhau.</summary>
+    public static bool TitleMatches(string claim, string title)
+    {
+        static string Clean(string x) => Regex.Replace(Norm(x), @"[^\p{L}\p{N}]+", " ").Trim();
+        static HashSet<string> Words(string x) => x.Split(' ').Where(w => w.Length >= 2 || w.All(char.IsDigit)).ToHashSet();
+        var (c, t) = (Clean(claim), Clean(title));
+        if (c.Length == 0 || t.Length == 0 || c.Contains(t) || t.Contains(c)) return true;
+        var (cw, tw) = (Words(c), Words(t));
+        if (cw.Count == 0 || tw.Count == 0) return true;
+        return (double)cw.Intersect(tw).Count() / Math.Min(cw.Count, tw.Count) >= 0.5;
     }
 
     /// <summary>Tên đầy đủ (bỏ dấu cũng nhận) hoặc tên gọi nếu chỉ một người trùng; tên một chữ phải đúng dấu
