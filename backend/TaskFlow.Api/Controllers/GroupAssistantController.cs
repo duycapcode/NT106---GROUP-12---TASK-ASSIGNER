@@ -35,6 +35,10 @@ public class GroupAiRequest
     /// <summary>Danh sách công việc của nhóm do frontend dựng (mode = ask).</summary>
     [StringLength(8000)] public string? Tasks { get; set; }
 
+    /// <summary>Câu trả lời đã tính sẵn từ dữ liệu công việc (mode = fact): hạn, ai làm, đếm, danh sách.
+    /// Model 4B hay đếm/lọc sai nên những câu này không qua AI; bot chỉ đăng lại vào kênh.</summary>
+    [StringLength(1500)] public string? Answer { get; set; }
+
     /// <summary>Hôm nay theo giờ máy người dùng.</summary>
     public DateTime? Today { get; set; }
 
@@ -86,8 +90,10 @@ public class GroupAssistantController : ControllerBase
         if (string.IsNullOrEmpty(user)) return Unauthorized();
 
         var mode = req.Mode.Trim().ToLowerInvariant();
-        if (mode is not ("summary" or "plan" or "ask" or "message"))
-            return BadRequest(new { error = "Mode phải là summary, plan, ask hoặc message." });
+        if (mode is not ("summary" or "plan" or "ask" or "message" or "fact"))
+            return BadRequest(new { error = "Mode phải là summary, plan, ask, message hoặc fact." });
+        if (mode == "fact" && string.IsNullOrWhiteSpace(req.Answer))
+            return BadRequest(new { error = "Thiếu câu trả lời." });
         if (mode == "plan" && string.IsNullOrWhiteSpace(req.Topic))
             return BadRequest(new { error = "Hãy cho biết cần lập kế hoạch cho việc gì." });
         if (mode == "ask" && string.IsNullOrWhiteSpace(req.Question))
@@ -124,6 +130,7 @@ public class GroupAssistantController : ControllerBase
 
             var result = mode switch
             {
+                "fact" => new GroupAiResult(req.Answer!.Trim(), null),
                 "summary" => await _assistant.SummarizeAsync(channel, lines, ct),
                 "plan" => await _assistant.PlanAsync(req.Topic!.Trim(), lines, today, ct),
                 "message" => await _assistant.ExplainMessageAsync(

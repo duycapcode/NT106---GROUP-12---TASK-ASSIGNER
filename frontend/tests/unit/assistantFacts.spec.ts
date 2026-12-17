@@ -50,6 +50,12 @@ describe('Trợ lý: câu hỏi dữ kiện trả lời bằng code', () => {
     )
   })
 
+  it('việc đang làm và việc hạn gần nhất', () => {
+    expect(codes('Việc nào đang làm?')).toEqual(tf(open.filter((t) => t.status === 'doing')))
+    const first = [...open].sort((x, y) => x.due.localeCompare(y.due))[0]
+    expect(codes('Việc nào hạn gần nhất?')).toEqual(tf(open.filter((t) => t.due === first.due)))
+  })
+
   it('câu xin gợi ý thì để AI trả lời', () => {
     expect(ask('Gợi ý cách chia nhỏ TF-160')).toBeNull()
     expect(ask('Làm sao để kịp hạn tuần này?')).toBeNull()
