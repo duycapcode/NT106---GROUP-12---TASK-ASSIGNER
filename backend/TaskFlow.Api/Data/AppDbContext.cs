@@ -506,5 +506,6 @@ public class AppDbContext : DbContext
             e.HasOne(x => x.User).WithMany()
                 .HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         });
+        b.ConfigureAi(); // Bảng/cột của phần AI: Data/AiModel.cs
     }
 }
