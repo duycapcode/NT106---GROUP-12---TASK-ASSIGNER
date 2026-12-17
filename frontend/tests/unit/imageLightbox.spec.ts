@@ -16,6 +16,7 @@ vi.mock('@/features/workspace/groups/useGroups', async () => {
     nameColor: () => '#888',
     splitMentions: (_g: string, text: string) => [{ text, mention: false, me: false }],
     threadReplies: () => [],
+    canPost: () => ({ ok: true, value: null }),
     downloadAttachment,
   }
   const store = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : () => null) })
