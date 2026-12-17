@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
@@ -39,6 +40,46 @@ public class ProjectsController(
     IWebHostEnvironment env) : ControllerBase
 {
     private const int MaxMembersPerRequest = 50;
+    private const long MaxAvatarBytes = 5L * 1024 * 1024;
+    private static readonly Regex AvatarFileNamePattern = new(
+        @"\A[1-9]\d*_[0-9a-fA-F]{16}\.(jpg|png)\z",
+        RegexOptions.Compiled);
+
+    private string AvatarsRoot => Path.GetFullPath(Path.Combine(env.ContentRootPath, "App_Data", "uploads", "project-avatars"));
+
+    public static string? ToAvatarUrl(string? avatarPath)
+    {
+        if (string.IsNullOrWhiteSpace(avatarPath)) return null;
+        var trimmed = avatarPath.Trim();
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+        return $"/api/projects/avatars/{trimmed}";
+    }
+
+    private void DeleteAvatarFileIfOwned(string? avatarPath)
+    {
+        if (string.IsNullOrWhiteSpace(avatarPath)) return;
+        var trimmed = avatarPath.Trim();
+        if (!AvatarFileNamePattern.IsMatch(trimmed)) return;
+        var fullPath = Path.GetFullPath(Path.Combine(AvatarsRoot, trimmed));
+        if (!fullPath.StartsWith(AvatarsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return;
+        if (System.IO.File.Exists(fullPath))
+        {
+            try
+            {
+                System.IO.File.Delete(fullPath);
+            }
+            catch
+            {
+                // Không làm hỏng thao tác cập nhật DB nếu xoá file cũ không thành công
+            }
+        }
+    }
 
     /// <summary>Chuyển danh sách ID chuỗi thành Guid khác nhau, bỏ chính người gọi. Trả null nếu có ID sai định dạng.</summary>
     private static List<Guid>? ParseUserIds(string[]? raw, Guid self)
@@ -90,6 +131,7 @@ public class ProjectsController(
                 Name = m.Project.ProjectName,
                 m.Project.Description,
                 m.Project.Color,
+                AvatarUrl = ToAvatarUrl(m.Project.AvatarPath),
                 m.Project.IsPublic,
                 m.Role
             })
@@ -126,6 +168,7 @@ public class ProjectsController(
                 Name = p.ProjectName,
                 Description = p.Description ?? "",
                 p.Color,
+                AvatarUrl = ToAvatarUrl(p.AvatarPath),
                 MemberCount = p.Members.Count(),
                 Joined = p.Members.Any(m => m.UserId == userId)
             })
@@ -487,7 +530,7 @@ public class ProjectsController(
         if (actor.Role != "owner")
             return Forbid();
 
-        var lockedId = await db.Projects
+        var lockedProject = await db.Projects
             .FromSql($"""
                 SELECT *
                 FROM public."Projects"
@@ -495,9 +538,9 @@ public class ProjectsController(
                 FOR UPDATE
                 """)
             .AsNoTracking()
-            .Select(p => p.ProjectId)
+            .Select(p => new { p.ProjectId, p.AvatarPath })
             .SingleOrDefaultAsync(ct);
-        if (lockedId == 0)
+        if (lockedProject is null)
             return NotFound();
 
         // Xoá theo thứ tự khoá ngoại trong cùng giao dịch; thông báo cũ chỉ tách khỏi việc đã xoá.
@@ -534,6 +577,8 @@ public class ProjectsController(
         await db.Projects.Where(p => p.ProjectId == id).ExecuteDeleteAsync(ct);
 
         await tx.CommitAsync(ct);
+
+        DeleteAvatarFileIfOwned(lockedProject.AvatarPath);
 
         var uploadDir = Path.Combine(env.ContentRootPath, "App_Data", "uploads", id.ToString());
         if (Directory.Exists(uploadDir))
@@ -594,6 +639,126 @@ public class ProjectsController(
         return Ok(new { ProjectId = id, Name = name, Description = description, Color = color, request.IsPublic });
     }
 
+    [HttpPost("{id:int}/avatar")]
+    [RequestSizeLimit(6_000_000)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 6_000_000)]
+    public async Task<IActionResult> UploadAvatar(int id, IFormFile? file, CancellationToken ct)
+    {
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
+            return Unauthorized();
+
+        if (file is null || file.Length == 0)
+            return BadRequest("Vui lòng chọn tệp ảnh JPG hoặc PNG.");
+        if (file.Length > MaxAvatarBytes)
+            return BadRequest("Ảnh đại diện tối đa 5 MB.");
+
+        var header = new byte[8];
+        int read;
+        await using (var peek = file.OpenReadStream())
+        {
+            read = await peek.ReadAsync(header, ct);
+        }
+
+        var ext = UsersController.DetectAvatarExtension(header, read);
+        if (ext is null)
+            return BadRequest("Chỉ nhận tệp ảnh JPG hoặc PNG hợp lệ.");
+
+        var access = await ProjectAccess.LoadContextAsync(db, id, userId, lockMemberForShare: false, ct);
+        if (access is null)
+            return NotFound();
+        if (!access.Has("ADMINISTRATOR"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền sửa ảnh đại diện nhóm.");
+
+        var project = await db.Projects.SingleOrDefaultAsync(p => p.ProjectId == id, ct);
+        if (project is null)
+            return NotFound();
+
+        Directory.CreateDirectory(AvatarsRoot);
+        var randomHex = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+        var fileName = $"{id}_{randomHex}.{ext}";
+        var fullPath = Path.GetFullPath(Path.Combine(AvatarsRoot, fileName));
+        if (!fullPath.StartsWith(AvatarsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return BadRequest("Đường dẫn tệp không hợp lệ.");
+
+        var oldAvatar = project.AvatarPath;
+
+        await using (var fs = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            await file.CopyToAsync(fs, ct);
+        }
+
+        try
+        {
+            project.AvatarPath = fileName;
+            ProjectAccess.AddAudit(db, id, userId, "đã cập nhật ảnh đại diện nhóm", project.ProjectName, "camera");
+            await db.SaveChangesAsync(ct);
+        }
+        catch
+        {
+            if (System.IO.File.Exists(fullPath))
+                System.IO.File.Delete(fullPath);
+            throw;
+        }
+
+        if (!string.Equals(oldAvatar, fileName, StringComparison.Ordinal))
+            DeleteAvatarFileIfOwned(oldAvatar);
+
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, id, ct);
+
+        return Ok(new { ProjectId = id, AvatarUrl = ToAvatarUrl(project.AvatarPath) });
+    }
+
+    [HttpDelete("{id:int}/avatar")]
+    public async Task<IActionResult> DeleteAvatar(int id, CancellationToken ct)
+    {
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
+            return Unauthorized();
+
+        var access = await ProjectAccess.LoadContextAsync(db, id, userId, lockMemberForShare: false, ct);
+        if (access is null)
+            return NotFound();
+        if (!access.Has("ADMINISTRATOR"))
+            return StatusCode(StatusCodes.Status403Forbidden, "Bạn không có quyền sửa ảnh đại diện nhóm.");
+
+        var project = await db.Projects.SingleOrDefaultAsync(p => p.ProjectId == id, ct);
+        if (project is null)
+            return NotFound();
+
+        var oldAvatar = project.AvatarPath;
+        project.AvatarPath = null;
+        ProjectAccess.AddAudit(db, id, userId, "đã gỡ ảnh đại diện nhóm", project.ProjectName, "camera");
+        await db.SaveChangesAsync(ct);
+
+        DeleteAvatarFileIfOwned(oldAvatar);
+
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, id, ct);
+
+        return Ok(new { ProjectId = id, AvatarUrl = (string?)null });
+    }
+
+    [HttpGet("avatars/{fileName}")]
+    [AllowAnonymous]
+    public IActionResult GetAvatar(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) || !AvatarFileNamePattern.IsMatch(fileName))
+            return NotFound();
+
+        var fullPath = Path.GetFullPath(Path.Combine(AvatarsRoot, fileName));
+        if (!fullPath.StartsWith(AvatarsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return NotFound();
+
+        if (!System.IO.File.Exists(fullPath))
+            return NotFound();
+
+        var contentType = fileName.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+            ? "image/png"
+            : "image/jpeg";
+
+        Response.Headers.CacheControl = "public, max-age=86400";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return PhysicalFile(fullPath, contentType);
+    }
+
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id, CancellationToken ct)
     {
@@ -613,6 +778,7 @@ public class ProjectsController(
                 Name = p.ProjectName,
                 p.Description,
                 p.Color,
+                p.AvatarPath,
                 p.IsPublic,
                 p.CreatedAt,
                 Automod = new
@@ -807,6 +973,7 @@ public class ProjectsController(
             project.Name,
             project.Description,
             project.Color,
+            AvatarUrl = ToAvatarUrl(project.AvatarPath),
             project.IsPublic,
             project.CreatedAt,
             EventId = linkedEventId,

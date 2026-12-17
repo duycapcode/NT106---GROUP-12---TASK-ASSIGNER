@@ -107,29 +107,42 @@ async function send(): Promise<void> {
   if (sending.value || !permission.value.ok) return
   const key = draftKey()
   const sentText = text.value
+  const sentFiles = [...files.value]
   const replyId = props.replyTo?.id
-  const fileCount = files.value.length
+  const targetGroupId = props.groupId
+  const targetChannelId = props.channel.id
+  const targetThreadParentId = props.threadParentId
+  if (!sentText.trim() && !sentFiles.length) return
+
+  text.value = ''
+  files.value = []
+  emojiOpen.value = false
+  mentionQuery.value = null
+  drafts.delete(key)
+  if (replyId && replyId === props.replyTo?.id) emit('cancelReply')
+  nextTick(autoGrow)
+
   sending.value = true
   try {
-    const result = await store.sendFromComposer(props.groupId, props.channel.id, sentText, {
+    const result = await store.sendFromComposer(targetGroupId, targetChannelId, sentText, {
       replyToId: replyId,
-      threadParentId: props.threadParentId,
-      attachments: files.value,
+      threadParentId: targetThreadParentId,
+      attachments: sentFiles,
     })
-    if (key !== draftKey()) {
-      if (result.ok && drafts.get(key) === sentText) drafts.delete(key)
-      return
-    }
     if (!result.ok) {
+      if (key !== draftKey()) {
+        if (!drafts.get(key)) drafts.set(key, sentText)
+      } else {
+        if (!text.value) text.value = sentText
+        if (sentFiles.length && !files.value.length) files.value = sentFiles
+        nextTick(autoGrow)
+      }
       toast.show(result.error, 'error')
       return
     }
-    if (text.value === sentText) text.value = ''
-    if (fileCount) files.value = files.value.slice(fileCount)
-    emojiOpen.value = false
-    emit('sent', result.value)
-    if (replyId === props.replyTo?.id) emit('cancelReply')
-    nextTick(autoGrow)
+    if (key === draftKey()) {
+      emit('sent', result.value)
+    }
   } finally {
     sending.value = false
   }

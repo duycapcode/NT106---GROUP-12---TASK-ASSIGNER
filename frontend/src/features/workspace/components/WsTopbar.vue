@@ -396,7 +396,6 @@ async function onLogout(): Promise<void> {
           <UserAvatar :initials="initials" :src="profile.avatar" size="2.5rem" />
           <span class="topbar__user-text">
             <strong>{{ profile.displayName }}</strong>
-            <span>{{ isGuest ? 'Khách' : 'Thành viên' }}</span>
           </span>
           <AppIcon name="chevron-down" :size="16" class="topbar__chevron" />
         </button>

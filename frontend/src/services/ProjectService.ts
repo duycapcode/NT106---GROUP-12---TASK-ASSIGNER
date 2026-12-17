@@ -6,6 +6,7 @@ export interface ProjectSummary {
   name: string
   description: string | null
   color: string
+  avatarUrl?: string | null
   isPublic?: boolean
   role: string | null
 }
@@ -90,6 +91,7 @@ export interface ProjectDetail {
   name: string
   description: string | null
   color: string
+  avatarUrl?: string | null
   isPublic?: boolean
   createdAt: string | null
   eventId?: number | null
@@ -147,6 +149,22 @@ export function saveProjectSettings(
   })
 }
 
+export function uploadProjectAvatar(
+  projectId: number,
+  file: Blob,
+  fileName = 'avatar.jpg',
+): Promise<{ projectId: number; avatarUrl: string | null }> {
+  const form = new FormData()
+  form.append('file', file, fileName)
+  return apiFetchForm(`/projects/${projectId}/avatar`, form)
+}
+
+export function deleteProjectAvatar(
+  projectId: number,
+): Promise<{ projectId: number; avatarUrl: string | null }> {
+  return apiFetch(`/projects/${projectId}/avatar`, { method: 'DELETE' })
+}
+
 export interface CreateProjectRequest {
   name: string
   description?: string
@@ -174,6 +192,7 @@ export interface PublicProjectSummary {
   name: string
   description: string
   color: string
+  avatarUrl?: string | null
   memberCount: number
   joined: boolean
 }
@@ -430,6 +449,7 @@ export interface InvitePreview {
   name: string
   description: string
   color: string
+  avatarUrl?: string | null
   memberCount: number
   alreadyMember: boolean
   expiresAt: string | null

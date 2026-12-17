@@ -247,8 +247,8 @@ export function useTaskView() {
   }
 
   /** Việc của một làn ở chế độ danh sách (đã sắp xếp; ẩn việc hoàn tất nếu chưa mở). */
-  function rows(lane: Lane): { visible: Task[]; hiddenDone: number } {
-    const showDone = prefs.showDone.includes(lane.key) || filters.mine || filters.status === 'done' || !!filters.query.trim()
+  function rows(lane: Lane, includeDone = false): { visible: Task[]; hiddenDone: number } {
+    const showDone = includeDone || prefs.showDone.includes(lane.key) || filters.mine || filters.status === 'done' || !!filters.query.trim()
     const list = [...lane.tasks].sort(compare)
     const visible = showDone ? list : list.filter((t) => t.status !== 'done')
     return { visible, hiddenDone: list.length - visible.length }

@@ -69,7 +69,6 @@ const info = computed(() => [
         <div class="hero__info">
           <div class="hero__name-row">
             <h2 class="hero__name">{{ loadingProfile ? 'Đang tải hồ sơ…' : profile.displayName }}</h2>
-            <span class="hero__badge">{{ isGuest ? 'Khách' : 'Thành viên' }}</span>
           </div>
           <p class="hero__meta">
             <span v-if="user?.email">{{ user.email }}</span>

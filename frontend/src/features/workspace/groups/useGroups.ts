@@ -20,6 +20,7 @@ import {
   createProjectRole,
   deleteChannelMessage,
   deleteProject,
+  deleteProjectAvatar,
   deleteProjectChannel,
   deleteProjectRole,
   fetchChannelAttachmentBlob,
@@ -53,6 +54,7 @@ import {
   updateProjectChannel,
   updateProjectMute,
   updateProjectRole,
+  uploadProjectAvatar,
   type ChannelMessageDto,
   type InvitePreview,
   type ProjectDetail,
@@ -303,6 +305,7 @@ function toGroup(p: ProjectDetail, previous?: Group): Group {
     id,
     name: p.name,
     color: p.color ?? '#7060fa',
+    avatarUrl: p.avatarUrl !== undefined ? resolveAvatarUrl(p.avatarUrl) : (previous?.avatarUrl ?? null),
     description: p.description ?? '',
     isPublic: !!p.isPublic,
     createdAt: p.createdAt ?? '',
@@ -1338,6 +1341,43 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
         if (error.status === 404) return fail('Không tìm thấy nhóm hoặc bạn đã mất quyền truy cập.')
       }
       return fail('Chưa xác nhận được kết quả lưu. Kiểm tra kết nối và tải lại trước khi thử lại.')
+    }
+  }
+
+  async function saveGroupAvatar(
+    groupId: string,
+    blob: Blob | null,
+    previewDataUrl?: string | null,
+  ): Promise<ActionResult<string | null>> {
+    const g = findGroup(groupId)
+    if (!g) return fail('Không tìm thấy nhóm.')
+    if (!canEditGroupInfo(groupId)) return fail('Chỉ quản trị viên mới sửa được ảnh đại diện nhóm.')
+
+    if (localOnly || !/^[1-9]\d*$/.test(groupId)) {
+      g.avatarUrl = blob ? (previewDataUrl ?? null) : null
+      commit()
+      return ok(g.avatarUrl)
+    }
+
+    const request = version
+    try {
+      const saved = blob
+        ? await uploadProjectAvatar(Number(groupId), blob, 'avatar.jpg')
+        : await deleteProjectAvatar(Number(groupId))
+      if (request !== version || findGroup(groupId) !== g || String(saved.projectId) !== groupId) {
+        return fail('Phiên hoặc nhóm đã thay đổi. Hãy tải lại trang.')
+      }
+      g.avatarUrl = resolveAvatarUrl(saved.avatarUrl)
+      return ok(g.avatarUrl)
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.status === 400) return fail(error.message || 'Chỉ nhận ảnh JPG hoặc PNG hợp lệ.')
+        if (error.status === 401) return fail('Phiên đã hết hạn. Hãy đăng nhập lại.')
+        if (error.status === 403) return fail('Bạn không có quyền sửa ảnh đại diện nhóm.')
+        if (error.status === 404) return fail('Không tìm thấy nhóm hoặc bạn đã mất quyền truy cập.')
+        if (error.status === 413) return fail('Ảnh đại diện vượt quá giới hạn 5 MB.')
+      }
+      return fail('Chưa xác nhận được kết quả lưu ảnh nhóm. Hãy thử lại.')
     }
   }
 
@@ -3154,6 +3194,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     updateGroup,
     canEditGroupInfo,
     saveGroupInfo,
+    saveGroupAvatar,
     deleteGroup,
     deleteFromForm,
     isDeleting,

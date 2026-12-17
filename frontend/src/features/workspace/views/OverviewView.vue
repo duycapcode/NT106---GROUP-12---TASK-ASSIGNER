@@ -142,7 +142,7 @@ function approve(task: Task): void {
 /* ---------------- Tiến độ theo nhóm ---------------- */
 
 const progressRows = computed(() => groupProgress(tasks.value, projects))
-const groupLink = (projectId: string) => ({ name: 'tasks', query: { scope: projectId } })
+const groupLink = (projectId: string) => ({ name: 'tasks', query: { scope: projectId, reset: '1' } })
 </script>
 
 <template>
