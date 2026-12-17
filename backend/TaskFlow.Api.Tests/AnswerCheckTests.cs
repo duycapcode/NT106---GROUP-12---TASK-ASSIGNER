@@ -51,4 +51,26 @@ public class AnswerCheckTests
         Assert.Equal(["TF-170 chưa đặt hạn, không phải 20/12"],
             AnswerCheck.Check("TF-170 hạn 20/12.", "Gợi ý?", facts, ["Khách"], new DateTime(2026, 12, 17)));
     }
+
+    private static readonly AnswerCheck.TaskFact Tf11 = new(11, "20/12", "Vị vua không ngai giữa thời loạn thế", "123", "Đang làm");
+    private static readonly AnswerCheck.TaskFact Tf157 = new(157, "19/12", "Huy Nguyễn", "Xây dựng server chat TCP", "Đang làm");
+
+    [Theory]
+    [InlineData("TF-11 là việc viết truyện ngắn với đề tài \"Vị vua không ngai giữa thời loạn thế\", đang được làm.")]
+    [InlineData("TF-11 «Viết báo cáo»: đang làm.")]
+    [InlineData("TF-157 (“Vẽ sơ đồ kiến trúc”) còn 2 ngày.")]
+    public void Ghi_sai_ten_viec_bi_bat(string answer) =>
+        Assert.Contains(AnswerCheck.Check(answer, "việc đó xong chưa?", [Tf11, Tf157], [], new DateTime(2026, 12, 17)),
+            i => i.Contains("ghi sai tên việc"));
+
+    [Theory]
+    [InlineData("TF-11 «123»: Đang làm.")]
+    [InlineData("TF-157 là việc server chat của Huy Nguyễn, hạn 19/12.")]
+    [InlineData("TF-157 là việc gấp nhất, nên làm trước.")]
+    [InlineData("TF-157 là việc của Huy Nguyễn.")]
+    [InlineData("Ưu tiên TF-157 (hạn 19/12) trước.")]
+    [InlineData("TF-157 «Xây dựng server chat» đang làm.")]
+    public void Ten_dung_hoac_khong_ghi_ten_thi_qua(string answer) =>
+        Assert.DoesNotContain(AnswerCheck.Check(answer, "việc nào gấp?", [Tf11, Tf157], [], new DateTime(2026, 12, 17)),
+            i => i.Contains("ghi sai tên việc"));
 }
