@@ -27,6 +27,7 @@ export interface Person {
   id: string
   name: string
   username: string
+  jobTitle?: string
   color: string
   status: PresenceStatus
   /** Dòng trạng thái tuỳ chỉnh, ví dụ "Đang thiết kế màn hình chat" */
@@ -89,9 +90,12 @@ export interface Reaction {
 }
 
 export interface Attachment {
+  id?: string
   name: string
   size: number
   kind: 'image' | 'file'
+  contentType?: string
+  file?: File
 }
 
 export interface PlanItem {
@@ -103,7 +107,17 @@ export interface PlanItem {
 export type MessageEmbed =
   | { type: 'task'; title: string; status: string; due: string }
   | { type: 'plan'; title: string; items: PlanItem[]; createdTaskCount?: number }
-  | { type: 'event'; eventId: string; title: string; date: string; start: string; end: string }
+  | {
+      type: 'event'
+      eventId: string
+      title: string
+      date: string
+      start: string
+      end: string
+      startAt?: string
+      endAt?: string
+      timezone?: string
+    }
 
 export interface Message {
   id: string

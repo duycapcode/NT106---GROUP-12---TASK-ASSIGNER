@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
+import type { BulkTaskActionBody } from '@/services/TaskService'
 import { PRIORITY_ORDER, PRIORITY_SHORT, STATUS_LABELS, STATUS_ORDER } from '../../data/constants'
 import type { TaskPriority, TaskStatus } from '../../types'
 import { fullDate } from '../taskFormat'
-import { moveTask, updateTask, useTasks } from '../taskStore'
+import { bulkUpdateTasksRemote, moveTask, remoteTasks, updateTask, useTasks } from '../taskStore'
 import { useTaskActions } from '../useTaskActions'
 import { useTaskView } from '../useTaskView'
 import DuePicker from './DuePicker.vue'
@@ -17,27 +18,56 @@ const selected = defineModel<string[]>('selected', { required: true })
 const emit = defineEmits<{ remove: [ids: string[]] }>()
 
 const view = useTaskView()
-const { projects } = useTasks()
+const { projects, taskById } = useTasks()
 const actions = useTaskActions()
 
 const n = computed(() => selected.value.length)
+const bulkPeople = computed(() => {
+  const projectIds = new Set(selected.value.map((id) => taskById(id)?.projectId).filter((x): x is string => !!x))
+  return projectIds.size === 1 ? view.peopleFor([...projectIds][0]) : view.everyone.value
+})
 
-function apply(message: string, run: (id: string) => void, close: () => void): void {
+function apply(
+  message: string,
+  run: (id: string) => void,
+  remoteBody: Omit<BulkTaskActionBody, 'taskIds'>,
+  close: () => void,
+): void {
   close()
   const ids = [...selected.value]
-  actions.undoable(message.replace('{n}', String(ids.length)), () => ids.forEach(run))
+  const text = message.replace('{n}', String(ids.length))
+  if (remoteTasks.value) {
+    void actions.undoableAsync(text, ids, () => bulkUpdateTasksRemote(ids, remoteBody))
+    return
+  }
+  actions.undoable(text, () => ids.forEach(run))
 }
 
 const setStatus = (s: TaskStatus, close: () => void) =>
-  apply(`Đã chuyển {n} việc sang ${STATUS_LABELS[s]}.`, (id) => moveTask(id, { status: s }), close)
+  apply(`Đã chuyển {n} việc sang ${STATUS_LABELS[s]}.`, (id) => moveTask(id, { status: s }), { action: 'status', status: s }, close)
 const setPriority = (p: TaskPriority, close: () => void) =>
-  apply(`Đã đổi ưu tiên {n} việc thành ${PRIORITY_SHORT[p]}.`, (id) => updateTask(id, { priority: p }), close)
+  apply(`Đã đổi ưu tiên {n} việc thành ${PRIORITY_SHORT[p]}.`, (id) => updateTask(id, { priority: p }), { action: 'priority', priority: p }, close)
 const setDue = (due: string, close: () => void) =>
-  apply(`Đã đặt hạn chót ${fullDate(due)} cho {n} việc.`, (id) => updateTask(id, { due }), close)
+  apply(
+    `Đã đặt hạn chót ${fullDate(due)} cho {n} việc.`,
+    (id) => updateTask(id, { due }),
+    { action: 'due', dueDate: new Date(`${due}T23:59`).toISOString() },
+    close,
+  )
 const setAssignee = (who: string | null, close: () => void) =>
-  apply(who ? `Đã giao {n} việc cho ${view.nameOf(who)}.` : 'Đã bỏ người phụ trách {n} việc.', (id) => updateTask(id, { assigneeId: who }), close)
+  apply(
+    who ? `Đã giao {n} việc cho ${view.nameOf(who)}.` : 'Đã bỏ người phụ trách {n} việc.',
+    (id) => updateTask(id, { assigneeId: who }),
+    { action: 'assignee', hasAssigneeId: true, assigneeId: who },
+    close,
+  )
 const setProject = (projectId: string, close: () => void) =>
-  apply(`Đã chuyển {n} việc sang ${projects.find((p) => p.id === projectId)?.name}.`, (id) => updateTask(id, { projectId }), close)
+  apply(
+    `Đã chuyển {n} việc sang ${projects.find((p) => p.id === projectId)?.name}.`,
+    (id) => updateTask(id, { projectId }),
+    { action: 'project', targetProjectId: Number(projectId) },
+    close,
+  )
 </script>
 
 <template>
@@ -76,7 +106,7 @@ const setProject = (projectId: string, close: () => void) =>
         </button>
       </template>
       <template #default="{ close }">
-        <PersonPicker :people="view.everyone.value" :selected="null" always-none @pick="setAssignee($event, close)" />
+        <PersonPicker :people="bulkPeople" :selected="null" always-none @pick="setAssignee($event, close)" />
       </template>
     </TaskMenu>
 

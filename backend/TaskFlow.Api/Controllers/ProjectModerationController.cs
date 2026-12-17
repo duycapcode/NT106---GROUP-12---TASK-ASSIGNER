@@ -2,8 +2,10 @@ using System.Globalization;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using TaskFlow.Api.Data;
+using TaskFlow.Api.Hubs;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Services;
 
@@ -29,7 +31,7 @@ public record UpdateAutomodRequest(
 [ApiController]
 [Authorize]
 [Route("api/projects/{projectId:int}")]
-public class ProjectModerationController(AppDbContext db) : ControllerBase
+public class ProjectModerationController(AppDbContext db, IHubContext<ChatHub> hub) : ControllerBase
 {
     private async Task<int> ComputeTargetTopPositionAsync(
         int projectId, Guid targetUserId, bool targetIsOwner, IReadOnlyList<ProjectRole> roles, CancellationToken ct)
@@ -94,6 +96,7 @@ public class ProjectModerationController(AppDbContext db) : ControllerBase
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return Ok(new { UserId = targetUserId, Nickname = clean });
     }
@@ -144,6 +147,7 @@ public class ProjectModerationController(AppDbContext db) : ControllerBase
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return Ok(new { UserId = targetUserId, target.TimeoutUntil });
     }
@@ -200,6 +204,7 @@ public class ProjectModerationController(AppDbContext db) : ControllerBase
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct, targetUserId);
 
         return NoContent();
     }
@@ -314,6 +319,7 @@ public class ProjectModerationController(AppDbContext db) : ControllerBase
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct, request.UserId);
 
         var ban = await db.ProjectBans
             .AsNoTracking()
@@ -368,6 +374,7 @@ public class ProjectModerationController(AppDbContext db) : ControllerBase
         }
 
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct, targetUserId);
         return NoContent();
     }
 
@@ -411,6 +418,7 @@ public class ProjectModerationController(AppDbContext db) : ControllerBase
         ProjectAccess.AddAudit(db, projectId, userId, "đã cập nhật kiểm duyệt tự động", project.ProjectName, "filter");
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return Ok(new
         {

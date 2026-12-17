@@ -2,8 +2,10 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using TaskFlow.Api.Data;
+using TaskFlow.Api.Hubs;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Services;
 
@@ -33,7 +35,7 @@ public record MoveProjectRoleRequest(int Direction);
 [ApiController]
 [Authorize]
 [Route("api/projects/{projectId:int}/roles")]
-public class ProjectRolesController(AppDbContext db) : ControllerBase
+public class ProjectRolesController(AppDbContext db, IHubContext<ChatHub> hub) : ControllerBase
 {
     private static object ToDto(ProjectRole r) => new
     {
@@ -114,6 +116,7 @@ public class ProjectRolesController(AppDbContext db) : ControllerBase
         ProjectAccess.AddAudit(db, projectId, userId, "đã tạo vai trò", role.Name, "shield");
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return StatusCode(StatusCodes.Status201Created, ToDto(role));
     }
@@ -165,6 +168,7 @@ public class ProjectRolesController(AppDbContext db) : ControllerBase
         ProjectAccess.AddAudit(db, projectId, userId, "đã cập nhật vai trò", role.Name, "shield");
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return Ok(ToDto(role));
     }
@@ -217,6 +221,7 @@ public class ProjectRolesController(AppDbContext db) : ControllerBase
         ProjectAccess.AddAudit(db, projectId, userId, "đã sắp xếp vai trò", current.Name, "shield");
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return Ok(roles.Select(ToDto).ToList());
     }
@@ -263,6 +268,7 @@ public class ProjectRolesController(AppDbContext db) : ControllerBase
         ProjectAccess.AddAudit(db, projectId, userId, "đã xoá vai trò", roleName, "trash");
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
 
         return NoContent();
     }
@@ -318,6 +324,7 @@ public class ProjectRolesController(AppDbContext db) : ControllerBase
         }
 
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
         return Ok(new { assigned = true });
     }
 
@@ -370,6 +377,7 @@ public class ProjectRolesController(AppDbContext db) : ControllerBase
         }
 
         await tx.CommitAsync(ct);
+        await ChatHub.BroadcastProjectUpdatedAsync(hub, projectId, ct);
         return NoContent();
     }
 }

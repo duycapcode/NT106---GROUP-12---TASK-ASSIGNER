@@ -9,6 +9,12 @@ export function validateAvatar(file: File): string {
 
 /** Cắt ảnh thành hình vuông ở giữa và thu nhỏ để lưu gọn (data URL JPEG). */
 export async function toAvatarDataUrl(file: File, size = 256): Promise<string> {
+  const { dataUrl } = await toAvatarBlob(file, size)
+  return dataUrl
+}
+
+/** Cắt ảnh thành hình vuông ở giữa và xuất cả Blob lẫn dataUrl để xem trước và tải lên API. */
+export async function toAvatarBlob(file: File, size = 256): Promise<{ blob: Blob; dataUrl: string }> {
   const bitmap = await createImageBitmap(file)
   const side = Math.min(bitmap.width, bitmap.height)
   const canvas = document.createElement('canvas')
@@ -18,5 +24,13 @@ export async function toAvatarDataUrl(file: File, size = 256): Promise<string> {
   if (!ctx) throw new Error('Trình duyệt không hỗ trợ xử lí ảnh.')
   ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size)
   bitmap.close()
-  return canvas.toDataURL('image/jpeg', 0.88)
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.88)
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Không tạo được dữ liệu ảnh.'))),
+      'image/jpeg',
+      0.88,
+    )
+  })
+  return { blob, dataUrl }
 }

@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { AuthError } from '@/features/auth/services/AuthError'
+import { getErrorMessage } from '@/features/auth/utils/errors'
+import { strongPassword } from '@/features/auth/utils/validators'
 import AppIcon, { type IconName } from '@/shared/components/AppIcon.vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import PanelCard from '../components/PanelCard.vue'
@@ -29,8 +32,6 @@ const THEMES: { value: ThemeMode; label: string; hint: string }[] = [
 const NOTIFICATION_OPTIONS: { key: keyof NotificationPrefs; label: string; hint: string }[] = [
   { key: 'taskReminders', label: 'Nhắc việc sắp đến hạn', hint: 'Nhắc trước hạn chót và lịch họp quan trọng.' },
   { key: 'mentions', label: 'Khi được nhắc tên', hint: 'Báo khi có người nhắc đến bạn trong bình luận.' },
-  { key: 'weeklySummary', label: 'Tổng kết hằng tuần', hint: 'Gửi báo cáo năng suất vào sáng thứ Hai.' },
-  { key: 'email', label: 'Gửi qua email', hint: 'Nhận thêm bản sao thông báo qua email.' },
 ]
 
 const INTEGRATIONS = [
@@ -41,8 +42,8 @@ const INTEGRATIONS = [
 
 const route = useRoute()
 const router = useRouter()
-const { logout } = useAuth()
-const { user, isGuest } = useProfile()
+const { changePassword, logout } = useAuth()
+const { user, isGuest, profile } = useProfile()
 const { prefs, save } = usePreferences()
 
 const activeTab = computed<TabKey>(() => {
@@ -54,19 +55,113 @@ const current = computed(() => TABS.find((t) => t.key === activeTab.value)!)
 /* Bản nháp: chỉ áp dụng khi bấm "Lưu thay đổi" */
 const draft = ref<Preferences>(clonePreferences(prefs.value))
 const saved = ref(false)
+const saving = ref(false)
+const saveError = ref('')
 
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(prefs.value))
-watch(dirty, (isDirty) => isDirty && (saved.value = false))
+watch(dirty, (isDirty) => {
+  if (isDirty) {
+    saved.value = false
+    saveError.value = ''
+  }
+})
+watch(
+  prefs,
+  (next) => {
+    if (!dirty.value && !saving.value) {
+      draft.value = clonePreferences(next)
+    }
+  },
+  { deep: true },
+)
 
 const hasSaveBar = computed(() => activeTab.value === 'appearance' || activeTab.value === 'notifications')
 
-function onSave(): void {
-  save(draft.value)
-  saved.value = true
+async function onSave(): Promise<void> {
+  if (saving.value) return
+  saving.value = true
+  saveError.value = ''
+  try {
+    await save(draft.value)
+    saved.value = true
+  } catch (err) {
+    console.error('Lỗi lưu cài đặt:', err)
+    saveError.value = getErrorMessage(err)
+  } finally {
+    saving.value = false
+  }
 }
 
 function onReset(): void {
+  saveError.value = ''
   draft.value = clonePreferences(prefs.value)
+}
+
+/* ----- Đổi mật khẩu ----- */
+const pwForm = reactive({
+  currentPassword: '',
+  newPassword: '',
+  confirmPassword: '',
+})
+const pwErrors = reactive({
+  currentPassword: '',
+  newPassword: '',
+  confirmPassword: '',
+})
+const pwGeneralError = ref('')
+const pwSuccess = ref('')
+const pwSubmitting = ref(false)
+
+function clearPasswordErrors(): void {
+  pwErrors.currentPassword = ''
+  pwErrors.newPassword = ''
+  pwErrors.confirmPassword = ''
+  pwGeneralError.value = ''
+}
+
+async function onChangePassword(): Promise<void> {
+  if (pwSubmitting.value || isGuest.value) return
+  clearPasswordErrors()
+  pwSuccess.value = ''
+
+  if (!pwForm.currentPassword) {
+    pwErrors.currentPassword = 'Nhập mật khẩu hiện tại.'
+  }
+  const newCheck = strongPassword('Mật khẩu mới cần ít nhất 8 kí tự, gồm cả chữ và số.')(pwForm.newPassword)
+  if (newCheck !== true) {
+    pwErrors.newPassword = newCheck
+  } else if (pwForm.newPassword === pwForm.currentPassword) {
+    pwErrors.newPassword = 'Mật khẩu mới không được trùng mật khẩu hiện tại.'
+  }
+  if (!pwForm.confirmPassword) {
+    pwErrors.confirmPassword = 'Nhập lại mật khẩu mới.'
+  } else if (pwForm.confirmPassword !== pwForm.newPassword) {
+    pwErrors.confirmPassword = 'Mật khẩu xác nhận chưa khớp.'
+  }
+
+  if (pwErrors.currentPassword || pwErrors.newPassword || pwErrors.confirmPassword) return
+
+  pwSubmitting.value = true
+  try {
+    await changePassword({
+      currentPassword: pwForm.currentPassword,
+      newPassword: pwForm.newPassword,
+    })
+    pwForm.currentPassword = ''
+    pwForm.newPassword = ''
+    pwForm.confirmPassword = ''
+    pwSuccess.value = 'Đã cập nhật mật khẩu mới thành công.'
+  } catch (err) {
+    if (err instanceof AuthError && err.field && err.field in pwErrors) {
+      pwErrors[err.field as keyof typeof pwErrors] = err.message
+    } else if (err instanceof AuthError && err.field === 'password') {
+      pwErrors.newPassword = err.message
+    } else {
+      pwGeneralError.value = getErrorMessage(err)
+    }
+  } finally {
+    pwSubmitting.value = false
+  }
 }
 
 async function onLogout(): Promise<void> {
@@ -105,14 +200,15 @@ async function onLogout(): Promise<void> {
         <!-- Tài khoản -->
         <div v-if="activeTab === 'account'" class="group">
           <dl class="kv">
-            <div><dt>Tên người dùng</dt><dd>{{ user?.username }}</dd></div>
+            <div><dt>Họ và tên</dt><dd>{{ profile.displayName || user?.username }}</dd></div>
+            <div><dt>Chức danh</dt><dd>{{ profile.jobTitle || 'Chưa cập nhật' }}</dd></div>
             <div><dt>Email</dt><dd>{{ user?.email || '—' }}</dd></div>
             <div><dt>Loại tài khoản</dt><dd>{{ isGuest ? 'Khách (dữ liệu không được lưu)' : 'Thành viên' }}</dd></div>
           </dl>
           <div class="row">
             <div>
               <h3 class="row__title">Hồ sơ cá nhân</h3>
-              <p class="row__hint">Đổi tên hiển thị, chức danh, múi giờ và ảnh đại diện.</p>
+              <p class="row__hint">Đổi họ và tên hiển thị, chức danh và ảnh đại diện.</p>
             </div>
             <RouterLink :to="{ name: 'profile' }" class="link-btn">Mở hồ sơ</RouterLink>
           </div>
@@ -173,13 +269,66 @@ async function onLogout(): Promise<void> {
 
         <!-- Bảo mật -->
         <div v-else-if="activeTab === 'security'" class="group">
-          <div class="row">
-            <div>
-              <h3 class="row__title">Đổi mật khẩu</h3>
-              <p class="row__hint">Gửi liên kết đặt lại mật khẩu tới email của bạn.</p>
+          <div class="section">
+            <div class="sec-head">
+              <div>
+                <h3 class="row__title">Đổi mật khẩu</h3>
+                <p class="row__hint">Nhập mật khẩu hiện tại để đặt mật khẩu mới ngay tại đây.</p>
+              </div>
+              <span v-if="isGuest" class="row__hint">Không khả dụng ở chế độ Khách</span>
             </div>
-            <RouterLink v-if="!isGuest" :to="{ name: 'forgot-password' }" class="link-btn">Đổi mật khẩu</RouterLink>
-            <span v-else class="row__hint">Không khả dụng ở chế độ Khách</span>
+
+            <form v-if="!isGuest" class="pw-form" novalidate @submit.prevent="onChangePassword">
+              <p v-if="pwGeneralError" class="pw-alert pw-alert--error" role="alert">{{ pwGeneralError }}</p>
+              <p v-else-if="pwSuccess" class="pw-alert pw-alert--success" role="status">{{ pwSuccess }}</p>
+
+              <div>
+                <label class="ws-label" for="pw-current">Mật khẩu hiện tại</label>
+                <input
+                  id="pw-current"
+                  v-model="pwForm.currentPassword"
+                  type="password"
+                  class="ws-input"
+                  autocomplete="current-password"
+                  :disabled="pwSubmitting"
+                />
+                <p v-if="pwErrors.currentPassword" class="pw-error">{{ pwErrors.currentPassword }}</p>
+              </div>
+
+              <div class="pw-grid">
+                <div>
+                  <label class="ws-label" for="pw-new">Mật khẩu mới</label>
+                  <input
+                    id="pw-new"
+                    v-model="pwForm.newPassword"
+                    type="password"
+                    class="ws-input"
+                    autocomplete="new-password"
+                    :disabled="pwSubmitting"
+                  />
+                  <p v-if="pwErrors.newPassword" class="pw-error">{{ pwErrors.newPassword }}</p>
+                </div>
+                <div>
+                  <label class="ws-label" for="pw-confirm">Xác nhận mật khẩu mới</label>
+                  <input
+                    id="pw-confirm"
+                    v-model="pwForm.confirmPassword"
+                    type="password"
+                    class="ws-input"
+                    autocomplete="new-password"
+                    :disabled="pwSubmitting"
+                  />
+                  <p v-if="pwErrors.confirmPassword" class="pw-error">{{ pwErrors.confirmPassword }}</p>
+                </div>
+              </div>
+
+              <div class="pw-actions">
+                <BaseButton type="submit" class="ws-btn-auto" :loading="pwSubmitting">Cập nhật mật khẩu</BaseButton>
+                <RouterLink :to="{ name: 'forgot-password' }" class="sec-forgot">
+                  Quên mật khẩu? Gửi liên kết đặt lại qua email
+                </RouterLink>
+              </div>
+            </form>
           </div>
           <div class="row">
             <div>
@@ -202,12 +351,13 @@ async function onLogout(): Promise<void> {
         </div>
 
         <footer v-if="hasSaveBar" class="savebar">
-          <p class="savebar__status" role="status">
-            <template v-if="dirty">Bạn có thay đổi chưa lưu.</template>
+          <p class="savebar__status" :class="{ 'is-error': !!saveError }" :role="saveError ? 'alert' : 'status'">
+            <template v-if="saveError">{{ saveError }}</template>
+            <template v-else-if="dirty">Bạn có thay đổi chưa lưu.</template>
             <template v-else-if="saved">Đã lưu thay đổi.</template>
           </p>
-          <BaseButton v-if="dirty" variant="secondary" class="ws-btn-auto" @click="onReset">Huỷ</BaseButton>
-          <BaseButton class="ws-btn-auto" :disabled="!dirty" @click="onSave">Lưu thay đổi</BaseButton>
+          <BaseButton v-if="dirty" variant="secondary" class="ws-btn-auto" :disabled="saving" @click="onReset">Huỷ</BaseButton>
+          <BaseButton class="ws-btn-auto" :loading="saving" :disabled="!dirty" @click="onSave">Lưu thay đổi</BaseButton>
         </footer>
       </PanelCard>
     </div>
@@ -525,6 +675,80 @@ async function onLogout(): Promise<void> {
   margin: 0 auto 0 0;
   color: var(--ws-text-2);
   font-size: 0.875rem;
+}
+
+.savebar__status.is-error {
+  color: var(--ws-danger);
+}
+
+.sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.pw-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.pw-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem;
+}
+
+.pw-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  margin-top: 0.25rem;
+}
+
+.sec-forgot {
+  color: var(--ws-accent-text);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.sec-forgot:hover {
+  text-decoration: underline;
+}
+
+.pw-error {
+  margin: 0.375rem 0 0;
+  color: var(--ws-danger);
+  font-size: 0.8125rem;
+}
+
+.pw-alert {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border-radius: var(--ws-radius-sm);
+  font-size: 0.875rem;
+}
+
+.pw-alert--error {
+  border: 1px solid color-mix(in srgb, var(--ws-danger) 40%, transparent);
+  background: color-mix(in srgb, var(--ws-danger) 12%, transparent);
+  color: var(--ws-danger);
+}
+
+.pw-alert--success {
+  border: 1px solid color-mix(in srgb, var(--ws-accent) 40%, transparent);
+  background: var(--ws-accent-soft);
+  color: var(--ws-text);
+}
+
+@media (max-width: 36rem) {
+  .pw-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 64rem) {

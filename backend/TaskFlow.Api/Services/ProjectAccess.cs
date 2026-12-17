@@ -241,15 +241,70 @@ public static class ProjectAccess
             .ToListAsync(ct);
 
         var assignedSet = assignedIds.ToHashSet();
+        return BuildContext(member, roles, assignedSet);
+    }
+
+    public static async Task<Dictionary<int, ProjectAccessContext>> LoadAllContextsAsync(
+        AppDbContext db,
+        Guid userId,
+        CancellationToken ct)
+    {
+        var members = await db.ProjectMembers
+            .AsNoTracking()
+            .Where(m => m.UserId == userId &&
+                !db.ProjectBans.Any(b => b.ProjectId == m.ProjectId && b.UserId == userId))
+            .ToListAsync(ct);
+
+        if (members.Count == 0)
+            return new Dictionary<int, ProjectAccessContext>();
+
+        var projectIds = members.Select(m => m.ProjectId).Distinct().ToArray();
+
+        var roles = await db.ProjectRoles
+            .AsNoTracking()
+            .Where(r => projectIds.Contains(r.ProjectId))
+            .OrderBy(r => r.Position)
+            .ThenBy(r => r.RoleId)
+            .ToListAsync(ct);
+
+        var assignedPairs = await db.ProjectMemberRoles
+            .AsNoTracking()
+            .Where(mr => projectIds.Contains(mr.ProjectId) && mr.UserId == userId)
+            .Select(mr => new { mr.ProjectId, mr.RoleId })
+            .ToListAsync(ct);
+
+        var rolesByProject = roles.GroupBy(r => r.ProjectId).ToDictionary(g => g.Key, g => g.ToList());
+        var assignedByProject = assignedPairs
+            .GroupBy(x => x.ProjectId)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.RoleId).ToHashSet());
+
+        var result = new Dictionary<int, ProjectAccessContext>(members.Count);
+        foreach (var member in members)
+        {
+            var projRoles = rolesByProject.GetValueOrDefault(member.ProjectId) ?? [];
+            var assignedSet = assignedByProject.GetValueOrDefault(member.ProjectId) ?? [];
+            result[member.ProjectId] = BuildContext(member, projRoles, assignedSet);
+        }
+
+        return result;
+    }
+
+    private static ProjectAccessContext BuildContext(
+        ProjectMember member,
+        List<ProjectRole> roles,
+        HashSet<int> assignedSet)
+    {
         var rolesById = roles.ToDictionary(r => r.RoleId);
         var defaultRole = roles.FirstOrDefault(r => r.IsDefault);
         var defaultPos = defaultRole?.Position ?? int.MaxValue;
         var isOwner = member.Role == "owner";
 
         var perms = new HashSet<string>(StringComparer.Ordinal);
+        var hasAssigned = roles.Any(r => !r.IsDefault && assignedSet.Contains(r.RoleId));
         foreach (var role in roles)
         {
-            if (!role.IsDefault && !assignedSet.Contains(role.RoleId)) continue;
+            if (hasAssigned ? (role.IsDefault || !assignedSet.Contains(role.RoleId)) : !role.IsDefault)
+                continue;
             foreach (var p in role.Permissions) perms.Add(p);
         }
 

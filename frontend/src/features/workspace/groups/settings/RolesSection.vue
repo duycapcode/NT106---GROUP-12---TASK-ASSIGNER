@@ -281,7 +281,12 @@ async function toggleMember(userId: string): Promise<void> {
               <AppIcon name="search" :size="16" />
               <input v-model="permQuery" class="ws-input" type="search" placeholder="Tìm quyền" aria-label="Tìm quyền" />
             </div>
-            <p v-if="hasPerm('ADMINISTRATOR')" class="gs-notice"><AppIcon name="shield" :size="16" /> Vai trò có quyền Quản trị viên được bỏ qua mọi giới hạn bên dưới.</p>
+            <p v-if="role.isDefault" class="gs-notice">
+              <AppIcon name="alert" :size="16" /> @everyone chỉ áp dụng mặc định cho thành viên chưa được gán vai trò nào khác. Khi thành viên có vai trò riêng (như Thành viên), quyền của họ được tính theo các vai trò được gán đó.
+            </p>
+            <p v-else-if="hasPerm('ADMINISTRATOR')" class="gs-notice">
+              <AppIcon name="shield" :size="16" /> Vai trò có quyền Quản trị viên được bỏ qua mọi giới hạn bên dưới.
+            </p>
             <section v-for="[title, perms] in permGroups" :key="title" class="perm-group">
               <h3>{{ title }}</h3>
               <div v-for="p in perms" :key="p" class="gs-row">
@@ -311,8 +316,13 @@ async function toggleMember(userId: string): Promise<void> {
             <ul class="rm">
               <li v-for="m in roleMembers" :key="m.userId" class="rm__item">
                 <PersonAvatar :person="store.person(m.userId)" :size="32" />
-                <span class="rm__name">{{ store.displayName(group.id, m.userId) }}</span>
-                <small>@{{ store.person(m.userId).username }}</small>
+                <div class="rm__info">
+                  <span class="rm__name">{{ store.displayName(group.id, m.userId) }}</span>
+                  <small>@{{ store.person(m.userId).username }}</small>
+                  <span v-if="m.roleIds.some((id) => id !== role?.id)" class="rm__other">
+                    · Vai trò khác: {{ group.roles.filter((r) => !r.isDefault && r.id !== role?.id && m.roleIds.includes(r.id)).map((r) => r.name).join(', ') }}
+                  </span>
+                </div>
                 <button
                   v-if="!role.managed"
                   type="button"
@@ -547,14 +557,24 @@ async function toggleMember(userId: string): Promise<void> {
   background: var(--ws-surface-2);
 }
 
+.rm__info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.375rem;
+}
+
 .rm__name {
   font-size: 0.9375rem;
   font-weight: 600;
 }
 
-.rm__item small {
-  flex: 1;
+.rm__item small,
+.rm__other {
   color: var(--ws-text-3);
+  font-size: 0.8125rem;
 }
 
 .editor__danger {

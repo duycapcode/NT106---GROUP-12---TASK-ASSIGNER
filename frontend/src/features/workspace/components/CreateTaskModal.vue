@@ -124,7 +124,7 @@ async function submit(): Promise<void> {
           <option v-for="id in people" :key="id" :value="id">{{ view.nameOf(id) }}{{ id === meId ? ' (bạn)' : '' }}</option>
         </select>
       </div>
-      <fieldset v-if="!remoteTasks" class="prio">
+      <fieldset class="prio">
         <legend class="ws-label">Mức ưu tiên</legend>
         <div class="prio__group">
           <label v-for="p in PRIORITY_ORDER" :key="p" class="prio__opt" :class="[`is-${p}`, { 'is-on': form.priority === p }]">
@@ -143,17 +143,17 @@ async function submit(): Promise<void> {
         <input id="task-time" v-model="form.time" type="time" class="ws-input" />
       </div>
 
-      <p v-if="remoteTasks" class="form__full" role="status">
-        {{ tasksLoading ? 'Đang tải công việc…' : !projects.length ? (taskNotice || 'Hãy tạo hoặc tham gia nhóm trước.') :
-          'Chỉ chủ nhóm có thể giao việc cho người khác. Nếu chỉ chọn ngày, hạn chót là 23:59.' }}
-      </p>
-      <div v-else class="form__full">
+      <div class="form__full">
         <label class="ws-label" for="task-labels">Nhãn (phân cách bằng dấu phẩy)</label>
         <input id="task-labels" v-model="form.labels" class="ws-input" list="task-label-list" placeholder="VD: Backend, Báo cáo" data-test="create-labels" />
         <datalist id="task-label-list">
           <option v-for="l in labelsInUse" :key="l" :value="l" />
         </datalist>
       </div>
+      <p v-if="remoteTasks" class="form__full" role="status">
+        {{ tasksLoading ? 'Đang tải công việc…' : !projects.length ? (taskNotice || 'Hãy tạo hoặc tham gia nhóm trước.') :
+          'Người có quyền giao việc có thể chọn người phụ trách. Nếu chỉ chọn ngày, hạn chót là 23:59.' }}
+      </p>
     </form>
     <template #footer>
       <BaseButton variant="secondary" class="ws-btn-auto" @click="open = false">Huỷ</BaseButton>

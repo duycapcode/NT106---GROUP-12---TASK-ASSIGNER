@@ -78,9 +78,14 @@ function toSession(session: Session | null): AuthSession | null {
 function throwAuthError(error: { message: string; code?: string }, field?: string): never {
   const messages: Record<string, { message: string; field?: string }> = {
 	invalid_credentials: { message: 'Email hoặc mật khẩu không đúng.' },
-	email_not_confirmed: { message: 'Email chưa được xác nhận. Hãy kiểm tra hộp thư của bạn.', field: 'email' },
+	email_not_confirmed: { message: 'Email chưa được xác nhận. Hãy kiểm tra hộp thư của bạn hoặc gửi lại email xác nhận.', field: 'email' },
 	user_already_exists: { message: 'Email này đã được đăng kí. Hãy đăng nhập hoặc khôi phục mật khẩu.', field: 'email' },
 	weak_password: { message: 'Mật khẩu chưa đủ mạnh.', field: 'password' },
+	same_password: { message: 'Mật khẩu mới không được trùng mật khẩu hiện tại.', field: 'password' },
+	over_email_send_rate_limit: { message: 'Bạn vừa gửi yêu cầu email quá nhanh. Hãy thử lại sau ít phút.' },
+	email_address_invalid: { message: 'Địa chỉ email không hợp lệ.', field: 'email' },
+	otp_expired: { message: 'Liên kết xác nhận đã hết hạn hoặc đã được sử dụng.' },
+	signup_disabled: { message: 'Hệ thống đang tạm khóa đăng kí tài khoản mới.' },
   }
   const mapped = error.code ? messages[error.code] : undefined
   throw new AuthError(mapped?.message ?? error.message, mapped?.field ?? field)
@@ -96,8 +101,9 @@ function setRecoveryActive(active: boolean): void {
   else sessionStorage.removeItem(RECOVERY_KEY)
 }
 const initialHash = new URLSearchParams(window.location.hash.slice(1))
-if (initialHash.get('type') === 'recovery') setRecoveryActive(true)
-export const initialUrlError: string | null = initialHash.get('error_code')
+const initialSearch = new URLSearchParams(window.location.search)
+if (initialHash.get('type') === 'recovery' || initialSearch.get('type') === 'recovery') setRecoveryActive(true)
+export const initialUrlError: string | null = initialHash.get('error_code') ?? initialSearch.get('error_code')
 
 function createId(): string {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -137,12 +143,31 @@ export const supabaseAuthService: AuthService = {
 	  password: payload.password,
 	  options: {
 		data: { username: payload.username.trim() },
-		emailRedirectTo: `${window.location.origin}/login?status=registered`,
+		emailRedirectTo: `${window.location.origin}/login?status=email-confirmed`,
 	  },
 	})
 	if (error) throwAuthError(error, 'email')
 	if (!data.user) throw new AuthError('Không tạo được tài khoản. Hãy thử lại.')
-	return toUser(data.user)
+	if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+	  throw new AuthError('Email này đã được đăng kí. Hãy đăng nhập hoặc khôi phục mật khẩu.', 'email')
+	}
+	const session = toSession(data.session)
+	return {
+	  user: toUser(data.user),
+	  needsEmailConfirmation: !session,
+	  session,
+	}
+  },
+
+  async resendConfirmationEmail(email) {
+	const { error } = await getClient().auth.resend({
+	  type: 'signup',
+	  email: email.trim(),
+	  options: {
+		emailRedirectTo: `${window.location.origin}/login?status=email-confirmed`,
+	  },
+	})
+	if (error) throwAuthError(error)
   },
 
   async requestPasswordReset(email) {
@@ -161,9 +186,9 @@ export const supabaseAuthService: AuthService = {
 	  return true
 	}
 
-	if (!isRecoveryActive()) return false
 	const { data, error } = await getClient().auth.getSession()
-	return !error && data.session !== null
+	if (error || !data.session) return false
+	return isRecoveryActive()
   },
 
   async resetPassword({ password }) {
@@ -178,7 +203,32 @@ export const supabaseAuthService: AuthService = {
 	if (signOutError) throwAuthError(signOutError)
   },
 
+  async changePassword({ currentPassword, newPassword }) {
+	const supabase = getClient()
+	const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+	if (sessionError) throwAuthError(sessionError)
+	const email = sessionData.session?.user.email
+	if (!email) {
+	  throw new AuthError('Không xác định được email của tài khoản đang đăng nhập.')
+	}
+
+	const { error: verifyError } = await supabase.auth.signInWithPassword({
+	  email,
+	  password: currentPassword,
+	})
+	if (verifyError) {
+	  if (verifyError.code === 'invalid_credentials') {
+		throw new AuthError('Mật khẩu hiện tại không đúng.', 'currentPassword')
+	  }
+	  throwAuthError(verifyError)
+	}
+
+	const { error: updateError } = await supabase.auth.updateUser({ password: newPassword })
+	if (updateError) throwAuthError(updateError, 'password')
+  },
+
   async logout(token) {
+	setRecoveryActive(false)
 	if (token.startsWith('guest.')) return
 	const { error } = await getClient().auth.signOut()
 	if (error) throwAuthError(error)

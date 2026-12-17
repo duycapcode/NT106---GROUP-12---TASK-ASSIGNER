@@ -7,6 +7,8 @@ import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
 import { ensureProject, releaseProject, syncProject, syncTaskProjects } from '../tasks/taskStore'
 import { ApiError } from '@/features/auth/services/api'
+import { chatRealtime } from '@/services/ChatRealtimeService'
+import { resolveAvatarUrl } from '@/services/UserService'
 import {
   addProjectMembers,
   assignMemberRole,
@@ -16,9 +18,11 @@ import {
   createProjectChannel,
   createProjectInvite,
   createProjectRole,
+  deleteChannelMessage,
   deleteProject,
   deleteProjectChannel,
   deleteProjectRole,
+  fetchChannelAttachmentBlob,
   getChannelMessages,
   getInvitePreview,
   getMyProjects,
@@ -31,16 +35,23 @@ import {
   joinPublicProject,
   kickProjectMember,
   leaveProject,
+  markChannelReadApi,
+  markProjectReadApi,
   moveProjectRole,
   postChannelMessage,
+  postChannelMessageWithFiles,
   removeMemberRole,
   revokeProjectInvite,
   saveProjectSettings,
+  setChannelMessagePin,
+  toggleChannelMessageReaction,
   unbanProjectMember,
+  updateChannelMessage,
   updateMemberNickname,
   updateMemberTimeout,
   updateProjectAutomod,
   updateProjectChannel,
+  updateProjectMute,
   updateProjectRole,
   type ChannelMessageDto,
   type InvitePreview,
@@ -79,6 +90,7 @@ import type {
   Permission,
   Person,
   PlanItem,
+  PresenceStatus,
   Role,
   VoiceState,
 } from './types'
@@ -118,30 +130,131 @@ const storageKey = (id: string) => `taskflow:groups:${id}`
 const groupNotice = ref('')
 const loadingGroups = 'Đang tải nhóm…'
 const apiPeople = new Map<string, Person>()
+const peopleVersion = ref(0)
+const presenceMap = ref<Record<string, PresenceStatus>>({})
+const serverUnread = ref<Record<string, { count: number; mentions: number }>>({})
+const loadedChannels = new Set<string>()
+const typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-/** Ghi nhớ người dùng lấy từ danh bạ thật để `person(id)` hiển thị đúng tên. */
-function registerPeople(users: { userId: string; username: string }[]): void {
+/** Ghi nhớ người dùng lấy từ danh bạ thật để `person(id)` hiển thị đúng tên và ảnh. */
+function registerPeople(
+  users: { userId: string; username: string; jobTitle?: string; avatarUrl?: string | null }[],
+): void {
+  if (!users.length) return
   for (const u of users) {
     const existing = apiPeople.get(u.userId)
+    const avatar = u.avatarUrl !== undefined ? resolveAvatarUrl(u.avatarUrl) : existing?.avatar ?? null
+    const jobTitle = u.jobTitle !== undefined ? u.jobTitle : existing?.jobTitle
     apiPeople.set(u.userId, {
       id: u.userId,
       name: u.username,
       username: u.username,
+      jobTitle,
       color: existing?.color ?? '#7060fa',
-      status: existing?.status ?? 'offline',
+      status: presenceMap.value[u.userId] ?? existing?.status ?? 'offline',
+      avatar,
     })
   }
+  peopleVersion.value++
 }
-const pendingTexts = new Map<string, { content: string; clientRequestId: string }>()
+const pendingTexts = new Map<string, { signature: string; clientRequestId: string }>()
 const leaving = ref(new Set<string>())
 let leaveSession = new AbortController()
 const deleting = ref(new Set<string>())
 let deleteSession = new AbortController()
 const addingMembers = ref(new Set<string>())
 const revokingInvites = ref(new Set<string>())
+const togglingMute = ref(new Set<string>())
 
 let version = 0
 let localOnly = false
+
+function toApiMessage(row: ChannelMessageDto): Message {
+  if (!apiPeople.has(row.authorId)) {
+    apiPeople.set(row.authorId, {
+      id: row.authorId,
+      name: row.authorUsername,
+      username: row.authorUsername,
+      color: '#7060fa',
+      status: presenceMap.value[row.authorId] ?? 'offline',
+    })
+  }
+  return {
+    id: String(row.messageId),
+    channelId: String(row.channelId),
+    authorId: row.authorId,
+    at: row.sendAt,
+    text: row.content,
+    replyToId: row.replyToId ? String(row.replyToId) : null,
+    threadParentId: row.threadParentId ? String(row.threadParentId) : null,
+    reactions: (row.reactions ?? []).map((r) => ({ emoji: r.emoji, userIds: [...r.userIds] })),
+    attachments: (row.attachments ?? []).map((a) => ({
+      id: String(a.attachmentId),
+      name: a.name,
+      size: a.size,
+      kind: a.kind,
+      contentType: a.contentType,
+    })),
+    pinned: !!row.pinned,
+    edited: !!row.edited,
+    embed: row.embed ?? null,
+  }
+}
+
+function clearTypingUser(channelId: string, userId: string): void {
+  const key = `${channelId}:${userId}`
+  const timer = typingTimers.get(key)
+  if (timer) {
+    clearTimeout(timer)
+    typingTimers.delete(key)
+  }
+  const current = typing.value[channelId]
+  if (current?.includes(userId)) {
+    typing.value = { ...typing.value, [channelId]: current.filter((x) => x !== userId) }
+  }
+}
+
+function setTypingUser(channelId: string, userId: string, isTyping: boolean): void {
+  if (!isTyping) {
+    clearTypingUser(channelId, userId)
+    return
+  }
+  const current = typing.value[channelId] ?? []
+  if (!current.includes(userId)) {
+    typing.value = { ...typing.value, [channelId]: [...current, userId] }
+  }
+  const key = `${channelId}:${userId}`
+  const prev = typingTimers.get(key)
+  if (prev) clearTimeout(prev)
+  typingTimers.set(
+    key,
+    setTimeout(() => {
+      typingTimers.delete(key)
+      clearTypingUser(channelId, userId)
+    }, 6_000),
+  )
+}
+
+function syncProjectMeta(detail: ProjectDetail): void {
+  if (detail.onlineUserIds) {
+    for (const uid of detail.onlineUserIds) {
+      presenceMap.value[uid] = 'online'
+    }
+  }
+  if (detail.readStates) {
+    for (const [cid, ts] of Object.entries(detail.readStates)) {
+      if ((state.value.readState[cid] ?? '') < ts) state.value.readState[cid] = ts
+    }
+  }
+  if (detail.unreadCounts) {
+    for (const u of detail.unreadCounts) {
+      const cid = String(u.channelId)
+      if (!loadedChannels.has(cid)) {
+        serverUnread.value[cid] = { count: u.count, mentions: u.mentions }
+      }
+    }
+  }
+}
 
 function toRole(r: ProjectRoleDto): Role {
   return {
@@ -166,7 +279,14 @@ function toGroup(p: ProjectDetail, previous?: Group): Group {
   const roles = p.roles?.length ? p.roles.map(toRole) : defaultRoles(id)
   const ownerId = p.ownerId ?? p.members.find(m => m.role === 'owner')?.userId ?? ''
 
-  registerPeople(p.members.map(m => ({ userId: m.userId, username: m.username })))
+  registerPeople(
+    p.members.map(m => ({
+      userId: m.userId,
+      username: m.username,
+      jobTitle: m.jobTitle,
+      avatarUrl: m.avatarUrl,
+    })),
+  )
   registerPeople(
     (p.bans ?? []).flatMap(b => [
       ...(b.username ? [{ userId: b.userId, username: b.username }] : []),
@@ -186,6 +306,7 @@ function toGroup(p: ProjectDetail, previous?: Group): Group {
     description: p.description ?? '',
     isPublic: !!p.isPublic,
     createdAt: p.createdAt ?? '',
+    eventId: p.eventId != null ? String(p.eventId) : (previous?.eventId ?? null),
     ownerId,
     roles,
     categories: (p.categories ?? []).map(c => ({ id: String(c.categoryId), name: c.name })),
@@ -242,8 +363,57 @@ function toGroup(p: ProjectDetail, previous?: Group): Group {
           blockLinks: false,
           maxMentions: 5,
         },
-    muted: previous?.muted ?? false,
+    muted: detailMuted(p, previous),
   }
+}
+
+function detailMuted(p: ProjectDetail, previous?: Group): boolean {
+  return p.muted !== undefined ? !!p.muted : (previous?.muted ?? false)
+}
+
+function pruneHiddenChannelState(group: Group, previous?: Group): void {
+  const visibleIds = new Set(group.channels.filter((c) => canSee(group, c, meId.value)).map((c) => c.id))
+  const removedOrHidden = new Set<string>()
+  for (const c of group.channels) {
+    if (!visibleIds.has(c.id)) removedOrHidden.add(c.id)
+  }
+  if (previous) {
+    for (const c of previous.channels) {
+      if (!visibleIds.has(c.id)) removedOrHidden.add(c.id)
+    }
+  }
+  if (!removedOrHidden.size) return
+  state.value.messages = state.value.messages.filter((m) => !removedOrHidden.has(m.channelId))
+  for (const cid of removedOrHidden) {
+    loadedChannels.delete(cid)
+    clearTypingUser(cid, meId.value)
+    if (typing.value[cid]) {
+      const nextTyping = { ...typing.value }
+      delete nextTyping[cid]
+      typing.value = nextTyping
+    }
+    if (serverUnread.value[cid]) {
+      const nextUnread = { ...serverUnread.value }
+      delete nextUnread[cid]
+      serverUnread.value = nextUnread
+    }
+  }
+}
+
+function removeGroupLocally(groupId: string): void {
+  const existing = findGroup(groupId)
+  if (!existing) return
+  const channelIds = new Set(existing.channels.map((c) => c.id))
+  state.value.messages = state.value.messages.filter((m) => !channelIds.has(m.channelId))
+  for (const cid of channelIds) {
+    loadedChannels.delete(cid)
+    pendingTexts.delete(cid)
+    delete state.value.readState[cid]
+    delete typing.value[cid]
+    delete serverUnread.value[cid]
+  }
+  if (voice.value?.groupId === groupId) voice.value = null
+  state.value.groups = state.value.groups.filter((x) => x.id !== groupId)
 }
 
 function replaceGroup(detail: ProjectDetail): Group {
@@ -253,6 +423,8 @@ function replaceGroup(detail: ProjectDetail): Group {
   const next = toGroup(detail, previous)
   if (index === -1) state.value.groups.unshift(next)
   else state.value.groups[index] = next
+  pruneHiddenChannelState(next, previous)
+  syncProjectMeta(detail)
   return next
 }
 
@@ -264,7 +436,12 @@ async function load(id: string, demo = false) {
 
   voice.value = null
   typing.value = {}
+  for (const t of typingTimers.values()) clearTimeout(t)
+  typingTimers.clear()
   apiPeople.clear()
+  presenceMap.value = {}
+  serverUnread.value = {}
+  loadedChannels.clear()
   pendingTexts.clear()
   leaveSession.abort()
   leaveSession = new AbortController()
@@ -274,9 +451,11 @@ async function load(id: string, demo = false) {
   deleting.value.clear()
   addingMembers.value.clear()
   revokingInvites.value.clear()
+  togglingMute.value.clear()
   groupNotice.value = ''
   state.value = { groups: [], messages: [], readState: {} }
 
+  chatRealtime.disconnect()
   localOnly = demo || id === 'guest' || useAuth().isGuest.value
 
   if (localOnly) {
@@ -286,6 +465,7 @@ async function load(id: string, demo = false) {
     return
   }
 
+  chatRealtime.connect()
   groupNotice.value = loadingGroups
 
   try {
@@ -298,9 +478,9 @@ async function load(id: string, demo = false) {
 
     if (request !== version) return
 
-    state.value.groups = details
-      .filter(p => p.members.some(m => m.userId === id))
-      .map(p => toGroup(p))
+    const mine = details.filter(p => p.members.some(m => m.userId === id))
+    state.value.groups = mine.map(p => toGroup(p))
+    for (const d of mine) syncProjectMeta(d)
 
     groupNotice.value = ''
   } catch (error) {
@@ -368,7 +548,8 @@ function permissionSet(group: Group, userId: string): Set<Permission> | 'all' {
   const member = findMember(group, userId)
   if (!member) return new Set()
   const set = new Set<Permission>()
-  const roles = group.roles.filter((r) => r.isDefault || member.roleIds.includes(r.id))
+  const assigned = group.roles.filter((r) => !r.isDefault && member.roleIds.includes(r.id))
+  const roles = assigned.length ? assigned : group.roles.filter((r) => r.isDefault)
   for (const role of roles) for (const p of role.permissions) set.add(p)
   return set.has('ADMINISTRATOR') ? 'all' : set
 }
@@ -514,27 +695,202 @@ function scheduleAIReply(group: Group, channel: Channel, text: string, threadPar
 /* ---------------- Danh bạ ---------------- */
 
 function personOf(userId: string): Person {
+  void peopleVersion.value
   if (userId === meId.value) {
     const { profile } = useProfile()
     return {
       id: userId,
       name: profile.value.displayName || 'Bạn',
       username: useAuth().user.value?.username ?? 'ban',
+      jobTitle: profile.value.jobTitle || undefined,
       color: '#7060fa',
       status: 'online',
       avatar: profile.value.avatar,
     }
   }
-  return (
+  const base = (
     apiPeople.get(userId) ??
     PEOPLE.find((p) => p.id === userId) ?? {
       id: userId,
       name: 'Người dùng đã rời',
       username: 'unknown',
       color: '#5b6b88',
-      status: 'offline',
+      status: 'offline' as const,
     }
   )
+  const liveStatus = presenceMap.value[userId]
+  return liveStatus ? { ...base, status: liveStatus } : base
+}
+
+const typingLastSent = new Map<string, number>()
+
+function sortChannelMessages(list: Message[]): Message[] {
+  return [...list].sort((a, b) => {
+    const t = a.at.localeCompare(b.at)
+    if (t !== 0) return t
+    const na = Number(a.id)
+    const nb = Number(b.id)
+    if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb
+    return a.id.localeCompare(b.id)
+  })
+}
+
+function upsertChannelMessage(msg: Message): void {
+  const index = state.value.messages.findIndex((m) => m.id === msg.id)
+  if (index >= 0) {
+    state.value.messages[index] = msg
+    return
+  }
+  state.value.messages = sortChannelMessages([...state.value.messages, msg])
+}
+
+let realtimeBound = false
+
+function bindRealtimeEvents(): void {
+  if (realtimeBound) return
+  realtimeBound = true
+  chatRealtime.on((ev) => {
+    if (localOnly) return
+    switch (ev.type) {
+      case 'OnlineUsersSnapshot': {
+        const next: Record<string, PresenceStatus> = {}
+        for (const id of ev.userIds) next[id] = 'online'
+        presenceMap.value = next
+        break
+      }
+      case 'PresenceChanged': {
+        presenceMap.value = { ...presenceMap.value, [ev.userId]: ev.status }
+        break
+      }
+      case 'MessageCreated': {
+        const msg = toApiMessage(ev.message)
+        const gid = String(ev.message.projectId)
+        const cid = msg.channelId
+        const g = findGroup(gid)
+        const c = g?.channels.find((x) => x.id === cid)
+        if (g && c && !canSee(g, c, meId.value)) return
+        clearTypingUser(cid, msg.authorId)
+        if (loadedChannels.has(cid)) {
+          upsertChannelMessage(msg)
+        } else if (!msg.threadParentId && msg.authorId !== meId.value && msg.at > (state.value.readState[cid] ?? '')) {
+          const cur = serverUnread.value[cid] ?? { count: 0, mentions: 0 }
+          const mention = g && mentionsMeIn(g, msg) ? 1 : 0
+          serverUnread.value = {
+            ...serverUnread.value,
+            [cid]: { count: cur.count + 1, mentions: cur.mentions + mention },
+          }
+        }
+        if (msg.authorId === meId.value && !msg.threadParentId && msg.at > (state.value.readState[cid] ?? '')) {
+          state.value.readState[cid] = msg.at
+        }
+        break
+      }
+      case 'MessageUpdated': {
+        const msg = toApiMessage(ev.message)
+        const index = state.value.messages.findIndex((m) => m.id === msg.id)
+        if (index >= 0) state.value.messages[index] = msg
+        break
+      }
+      case 'MessageDeleted': {
+        const mid = String(ev.messageId)
+        state.value.messages = state.value.messages.filter((m) => m.id !== mid && m.threadParentId !== mid)
+        break
+      }
+      case 'MessagePinned': {
+        const msg = state.value.messages.find((m) => m.id === String(ev.messageId))
+        if (msg) msg.pinned = ev.pinned
+        break
+      }
+      case 'MessageReactionsUpdated': {
+        const msg = state.value.messages.find((m) => m.id === String(ev.messageId))
+        if (msg) msg.reactions = ev.reactions.map((r) => ({ emoji: r.emoji, userIds: [...r.userIds] }))
+        break
+      }
+      case 'TypingChanged': {
+        if (ev.userId !== meId.value) {
+          setTypingUser(String(ev.channelId), ev.userId, ev.isTyping)
+        }
+        break
+      }
+      case 'ReadStateUpdated': {
+        const cid = String(ev.channelId)
+        if ((state.value.readState[cid] ?? '') < ev.lastReadAt) {
+          state.value.readState[cid] = ev.lastReadAt
+        }
+        if (serverUnread.value[cid]) {
+          const next = { ...serverUnread.value }
+          delete next[cid]
+          serverUnread.value = next
+        }
+        break
+      }
+      case 'ProjectMuteUpdated': {
+        const g = findGroup(String(ev.projectId))
+        if (g) g.muted = ev.muted
+        break
+      }
+      case 'ProjectUpdated': {
+        const session = version
+        const pid = ev.projectId
+        const gid = String(pid)
+        const wasPresent = !!findGroup(gid)
+        void getProject(pid)
+          .then((detail) => {
+            if (session !== version || localOnly) return
+            if (!detail.members.some((m) => m.userId === meId.value)) {
+              removeGroupLocally(gid)
+              void chatRealtime.invoke('LeaveProject', pid)
+              return
+            }
+            replaceGroup(detail)
+            if (!wasPresent) void chatRealtime.invoke('JoinProject', pid)
+          })
+          .catch((e) => {
+            if (session !== version || localOnly) return
+            if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
+              removeGroupLocally(gid)
+              void chatRealtime.invoke('LeaveProject', pid)
+            }
+          })
+        break
+      }
+      case 'UserProfileUpdated': {
+        registerPeople([
+          {
+            userId: ev.userId,
+            username: ev.username,
+            jobTitle: ev.jobTitle,
+            avatarUrl: ev.avatarUrl,
+          },
+        ])
+        break
+      }
+      case 'Reconnected': {
+        const session = version
+        for (const g of state.value.groups) {
+          if (!/^[1-9]\d*$/.test(g.id)) continue
+          void getProject(Number(g.id))
+            .then((detail) => {
+              if (session !== version || localOnly) return
+              if (detail.members.some((m) => m.userId === meId.value)) replaceGroup(detail)
+            })
+            .catch(() => {})
+        }
+        break
+      }
+    }
+  })
+}
+
+function mentionsMeIn(g: Group, message: Message): boolean {
+  if (message.authorId === meId.value) return false
+  const text = message.text
+  if (text.includes('@everyone')) return true
+  const me = findMember(g, meId.value)
+  const myNick = me?.nickname
+  if ((myNick && text.includes(`@${myNick}`)) || text.includes(`@${personOf(meId.value).name}`)) return true
+  if (!me) return false
+  return g.roles.some((r) => !r.isDefault && me.roleIds.includes(r.id) && r.mentionable && text.includes(`@${r.name}`))
 }
 
 /* =============================================================
@@ -542,6 +898,7 @@ function personOf(userId: string): Person {
  * ============================================================= */
 
 export function useGroups() {
+  bindRealtimeEvents()
   load(meId.value)
 
   const groups = computed(() => state.value.groups)
@@ -600,25 +957,6 @@ export function useGroups() {
     return /^[1-9]\d*$/.test(groupId) && /^[1-9]\d*$/.test(channelId)
   }
 
-  function fromApi(row: ChannelMessageDto): Message {
-    if (!apiPeople.has(row.authorId)) {
-      apiPeople.set(row.authorId, {
-        id: row.authorId, name: row.authorUsername, username: row.authorUsername,
-        color: '#7060fa', status: 'offline',
-      })
-    }
-    return {
-      id: String(row.messageId),
-      channelId: String(row.channelId),
-      authorId: row.authorId,
-      at: row.sendAt,
-      text: row.content,
-      reactions: [],
-      attachments: [],
-      pinned: false,
-    }
-  }
-
   async function loadChannelMessages(
     groupId: string, channelId: string, signal: AbortSignal
   ): Promise<ActionResult<null>> {
@@ -630,23 +968,57 @@ export function useGroups() {
 
     const session = version
     // Chỉ thay lịch sử cũ. Giữ tin vừa gửi trong lúc chờ GET và thẻ cục bộ.
-    const replaced = new Set(channelMessages(channelId).map(m => m.id).filter(id => /^\d+$/.test(id)))
+    const replaced = new Set(
+      state.value.messages
+        .filter((m) => m.channelId === channelId && /^\d+$/.test(m.id))
+        .map((m) => m.id),
+    )
     try {
       const rows = await getChannelMessages(Number(groupId), Number(channelId), signal)
       if (signal.aborted || session !== version) return fail('Phiên tải đã kết thúc.')
       if (!canSeeChannel(groupId, channelId)) return fail('Bạn không có quyền xem kênh này.')
-      const history = rows.map(fromApi)
+      const history = rows.map(toApiMessage)
       for (const m of history) replaced.add(m.id)
-      state.value.messages = [
-        ...history,
-        ...state.value.messages.filter(m => m.channelId !== channelId || !replaced.has(m.id)),
-      ]
+      loadedChannels.add(channelId)
+      if (serverUnread.value[channelId]) {
+        const next = { ...serverUnread.value }
+        delete next[channelId]
+        serverUnread.value = next
+      }
+      const others = state.value.messages.filter((m) => m.channelId !== channelId || !replaced.has(m.id))
+      const channelOnly = sortChannelMessages([...history, ...others.filter((m) => m.channelId === channelId)])
+      state.value.messages = [...others.filter((m) => m.channelId !== channelId), ...channelOnly]
       return ok(null)
     } catch (error) {
       if (error instanceof ApiError && [403, 404].includes(error.status)) {
         return fail('Bạn không thể truy cập kênh này.')
       }
       return fail('Không tải được tin nhắn. Nhấn F5 để thử lại.')
+    }
+  }
+
+  async function searchChannelMessagesFromForm(
+    groupId: string,
+    channelId: string,
+    query: string,
+    signal: AbortSignal,
+  ): Promise<ActionResult<Message[]>> {
+    if (localOnly) {
+      const q = query.trim().toLowerCase()
+      const local = channelMessages(channelId).filter((m) => !q || m.text.toLowerCase().includes(q))
+      return ok(local)
+    }
+    if (!canSeeChannel(groupId, channelId)) return fail('Bạn không có quyền xem kênh này.')
+    if (!isApiChannel(groupId, channelId)) return ok([])
+    const clean = query.trim()
+    if (!clean) return ok(channelMessages(channelId))
+    try {
+      const rows = await getChannelMessages(Number(groupId), Number(channelId), signal, { q: clean, limit: 100 })
+      if (signal.aborted) return fail('')
+      return ok(rows.map(toApiMessage))
+    } catch (error) {
+      if (signal.aborted) return fail('')
+      return fail(apiActionError(error, 'Không tìm được tin nhắn trên máy chủ.'))
     }
   }
 
@@ -674,6 +1046,9 @@ export function useGroups() {
   }
 
   function unreadCount(channelId: string): number {
+    if (!localOnly && !loadedChannels.has(channelId)) {
+      return serverUnread.value[channelId]?.count ?? 0
+    }
     return unreadIn(channelId).length
   }
 
@@ -682,6 +1057,14 @@ export function useGroups() {
     let mentions = 0
     for (const c of visibleChannels(groupId)) {
       if (c.type === 'voice') continue
+      if (!localOnly && !loadedChannels.has(c.id)) {
+        const cached = serverUnread.value[c.id]
+        if (cached) {
+          count += cached.count
+          mentions += cached.mentions
+        }
+        continue
+      }
       const list = unreadIn(c.id)
       count += list.length
       mentions += list.filter((m) => mentionsMe(groupId, m)).length
@@ -695,13 +1078,69 @@ export function useGroups() {
     const latest = state.value.messages.reduce((max, m) => (m.channelId === channelId && m.at > max ? m.at : max), '')
     const now = new Date().toISOString()
     const value = latest > now ? latest : now
-    if ((state.value.readState[channelId] ?? '') >= value) return
-    state.value.readState[channelId] = value
+    if ((state.value.readState[channelId] ?? '') < value) {
+      state.value.readState[channelId] = value
+    }
+    if (serverUnread.value[channelId]) {
+      const next = { ...serverUnread.value }
+      delete next[channelId]
+      serverUnread.value = next
+    }
     commit()
+  }
+
+  async function markReadFromServer(groupId: string, channelId: string): Promise<void> {
+    markRead(channelId)
+    if (localOnly || !isApiChannel(groupId, channelId)) return
+    try {
+      const res = await markChannelReadApi(Number(groupId), Number(channelId), state.value.readState[channelId])
+      if ((state.value.readState[channelId] ?? '') < res.lastReadAt) {
+        state.value.readState[channelId] = res.lastReadAt
+      }
+    } catch {
+      /* Giữ trạng thái cục bộ nếu mạng tạm thời gián đoạn */
+    }
   }
 
   function markGroupRead(groupId: string): void {
     for (const c of visibleChannels(groupId)) markRead(c.id)
+  }
+
+  async function markGroupReadFromServer(groupId: string): Promise<ActionResult<null>> {
+    markGroupRead(groupId)
+    if (localOnly || !/^[1-9]\d*$/.test(groupId)) return ok(null)
+    try {
+      await markProjectReadApi(Number(groupId))
+      return ok(null)
+    } catch (e) {
+      return fail(apiActionError(e, 'Không đánh dấu đã đọc được trên máy chủ.'))
+    }
+  }
+
+  async function toggleGroupMuteFromForm(groupId: string, nextMuted?: boolean): Promise<ActionResult<boolean>> {
+    const g = findGroup(groupId)
+    if (!g) return fail('Không tìm thấy nhóm.')
+    const target = nextMuted ?? !g.muted
+    if (localOnly) {
+      g.muted = target
+      commit()
+      return ok(g.muted)
+    }
+    if (!/^[1-9]\d*$/.test(groupId)) return fail('Nhóm chưa lưu trên máy chủ.')
+    if (togglingMute.value.has(groupId)) return fail('Đang cập nhật thông báo.')
+
+    togglingMute.value.add(groupId)
+    const request = version
+    try {
+      const res = await updateProjectMute(Number(groupId), target)
+      if (request !== version || findGroup(groupId) !== g) return fail('Phiên hoặc nhóm đã thay đổi.')
+      g.muted = res.muted
+      return ok(res.muted)
+    } catch (e) {
+      return fail(apiActionError(e, 'Không cập nhật được trạng thái thông báo.'))
+    } finally {
+      togglingMute.value.delete(groupId)
+    }
   }
 
   /* ----- Nhóm ----- */
@@ -737,9 +1176,8 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
       return fail('Phiên đã thay đổi. Hãy tải lại trang.')
     }
 
-    const group = toGroup(detail)
-
-    state.value.groups.unshift(group)
+    const group = replaceGroup(detail)
+    void chatRealtime.invoke('JoinProject', detail.projectId)
 
     return ok(group)
   } catch (e) {
@@ -1112,10 +1550,8 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
         return fail('Phiên đã thay đổi. Hãy tải lại trang.')
       }
 
-      const group = toGroup(detail)
-      const index = state.value.groups.findIndex((x) => x.id === group.id)
-      if (index === -1) state.value.groups.unshift(group)
-      else state.value.groups[index] = group
+      const group = replaceGroup(detail)
+      void chatRealtime.invoke('JoinProject', detail.projectId)
 
       return ok(group)
     } catch (e) {
@@ -1172,10 +1608,8 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
         return fail('Phiên đã thay đổi. Hãy tải lại trang.')
       }
 
-      const group = toGroup(detail)
-      const index = state.value.groups.findIndex((x) => x.id === group.id)
-      if (index === -1) state.value.groups.unshift(group)
-      else state.value.groups[index] = group
+      const group = replaceGroup(detail)
+      void chatRealtime.invoke('JoinProject', detail.projectId)
 
       return ok(group)
     } catch (e) {
@@ -1277,10 +1711,8 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
         return fail('Phiên đã thay đổi. Hãy tải lại trang.')
       }
 
-      const group = toGroup(detail)
-      const index = state.value.groups.findIndex((x) => x.id === group.id)
-      if (index === -1) state.value.groups.unshift(group)
-      else state.value.groups[index] = group
+      const group = replaceGroup(detail)
+      void chatRealtime.invoke('JoinProject', detail.projectId)
 
       return ok({ group, alreadyMember: res.alreadyMember })
     } catch (e) {
@@ -1606,37 +2038,82 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
      return ok({ g, c, text, attachments })
   }
 
+  function notifyTyping(groupId: string, channelId: string, isTyping: boolean): void {
+    if (localOnly || !isApiChannel(groupId, channelId)) return
+    const gid = Number(groupId)
+    const cid = Number(channelId)
+    if (!isTyping) {
+      typingLastSent.delete(channelId)
+      void chatRealtime.invoke('SetTyping', gid, cid, false)
+      return
+    }
+    const now = Date.now()
+    if (now - (typingLastSent.get(channelId) ?? 0) < 2500) return
+    typingLastSent.set(channelId, now)
+    void chatRealtime.invoke('SetTyping', gid, cid, true)
+  }
+
     async function sendFromComposer(
       groupId: string, channelId: string, rawText: string, opts: SendOptions = {}
     ): Promise<ActionResult<Message>> {
       if (localOnly) return sendMessage(groupId, channelId, rawText, opts)
-      if (opts.replyToId || opts.threadParentId || opts.attachments?.length) {
-        return fail('Hiện chỉ gửi được văn bản trực tiếp trong kênh.')
-      }
       const checked = validateMessage(groupId, channelId, rawText, opts)
       if (!checked.ok) return checked
       if (!isApiChannel(groupId, channelId)) {
         return fail('Kênh này chưa được lưu trên máy chủ.')
       }
 
+      const replyToId = opts.replyToId && /^\d+$/.test(opts.replyToId) ? Number(opts.replyToId) : null
+      const threadParentId = opts.threadParentId && /^\d+$/.test(opts.threadParentId) ? Number(opts.threadParentId) : null
+      const attached = checked.value.attachments
+      const files = attached.map((a) => a.file).filter((f): f is File => f instanceof File)
+      if (attached.length && !files.length) {
+        return fail('Không đọc được tệp đính kèm. Hãy chọn lại tệp.')
+      }
+
       const session = version
       const content = checked.value.text
+      const signature = JSON.stringify({
+        content,
+        replyToId,
+        threadParentId,
+        files: files.map((f) => `${f.name}:${f.size}:${f.lastModified}`),
+      })
       let request = pendingTexts.get(channelId)
-      if (!request || request.content !== content) {
-        request = { content, clientRequestId: crypto.randomUUID() }
+      if (!request || request.signature !== signature) {
+        request = { signature, clientRequestId: crypto.randomUUID() }
         pendingTexts.set(channelId, request)
       }
       try {
-        const row = await postChannelMessage(Number(groupId), Number(channelId), request)
+        notifyTyping(groupId, channelId, false)
+        const row = files.length
+          ? await postChannelMessageWithFiles(Number(groupId), Number(channelId), {
+              content,
+              clientRequestId: request.clientRequestId,
+              replyToId,
+              threadParentId,
+              files,
+            })
+          : await postChannelMessage(Number(groupId), Number(channelId), {
+              content,
+              clientRequestId: request.clientRequestId,
+              replyToId,
+              threadParentId,
+            })
         if (session !== version || row.authorId !== meId.value) return fail('Tài khoản đã thay đổi.')
         if (!canSeeChannel(groupId, channelId)) return fail('Bạn không còn quyền xem kênh này.')
         if (pendingTexts.get(channelId) === request) pendingTexts.delete(channelId)
-        const saved = fromApi(row)
-        if (!findMessage(saved.id)) state.value.messages.push(saved)
+        const saved = toApiMessage(row)
+        upsertChannelMessage(saved)
+        if (!saved.threadParentId && saved.at > (state.value.readState[channelId] ?? '')) {
+          state.value.readState[channelId] = saved.at
+        }
         return ok(saved)
       } catch (error) {
         if (error instanceof ApiError) {
           if (error.status === 400) return fail(error.message)
+          if (error.status === 401) return fail('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.')
+          if (error.status === 413) return fail('Tổng dung lượng tệp vượt quá giới hạn cho phép.')
           if (error.status === 403 || error.status === 404) {
             void refreshGroup(groupId)
             return fail(error.message || 'Bạn không thể gửi tin vào kênh này.')
@@ -1683,6 +2160,32 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     return ok(m)
   }
 
+  async function editMessageFromForm(
+    groupId: string,
+    channelId: string,
+    messageId: string,
+    text: string,
+  ): Promise<ActionResult<Message>> {
+    if (localOnly) return editMessage(messageId, text)
+    if (!isApiChannel(groupId, channelId) || !/^\d+$/.test(messageId)) return editMessage(messageId, text)
+    const m = findMessage(messageId)
+    if (!m) return fail('Không tìm thấy tin nhắn.')
+    if (m.authorId !== meId.value) return fail('Bạn chỉ sửa được tin của mình.')
+    const clean = text.trim()
+    if (!clean || clean.length > 2000) return fail('Tin nhắn cần từ 1 đến 2000 ký tự.')
+
+    const request = version
+    try {
+      const updated = await updateChannelMessage(Number(groupId), Number(channelId), Number(messageId), clean)
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      const mapped = toApiMessage(updated)
+      upsertChannelMessage(mapped)
+      return ok(mapped)
+    } catch (e) {
+      return fail(apiActionError(e, 'Không sửa được tin nhắn. Hãy thử lại.'))
+    }
+  }
+
   function groupOfChannel(channelId: string): Group | undefined {
     return state.value.groups.find((g) => g.channels.some((c) => c.id === channelId))
   }
@@ -1701,6 +2204,28 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     return ok(null)
   }
 
+  async function deleteMessageFromForm(
+    groupId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<ActionResult<null>> {
+    if (localOnly) return deleteMessage(messageId)
+    if (!isApiChannel(groupId, channelId) || !/^\d+$/.test(messageId)) return deleteMessage(messageId)
+    const m = findMessage(messageId)
+    if (!m) return fail('Không tìm thấy tin nhắn.')
+    if (!canModerateMessage(m)) return fail('Bạn không có quyền xoá tin nhắn này.')
+
+    const request = version
+    try {
+      await deleteChannelMessage(Number(groupId), Number(channelId), Number(messageId))
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      state.value.messages = state.value.messages.filter((x) => x.id !== messageId && x.threadParentId !== messageId)
+      return ok(null)
+    } catch (e) {
+      return fail(apiActionError(e, 'Không xoá được tin nhắn.'))
+    }
+  }
+
   function togglePin(messageId: string): ActionResult<boolean> {
     const m = findMessage(messageId)
     if (!m) return fail('Không tìm thấy tin nhắn.')
@@ -1708,6 +2233,28 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     m.pinned = !m.pinned
     commit()
     return ok(m.pinned)
+  }
+
+  async function togglePinFromForm(
+    groupId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<ActionResult<boolean>> {
+    if (localOnly) return togglePin(messageId)
+    if (!isApiChannel(groupId, channelId) || !/^\d+$/.test(messageId)) return togglePin(messageId)
+    const m = findMessage(messageId)
+    if (!m) return fail('Không tìm thấy tin nhắn.')
+    if (!canModerateMessage(m)) return fail('Bạn không có quyền ghim tin nhắn này.')
+
+    const request = version
+    try {
+      const res = await setChannelMessagePin(Number(groupId), Number(channelId), Number(messageId), !m.pinned)
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      m.pinned = res.pinned
+      return ok(res.pinned)
+    } catch (e) {
+      return fail(apiActionError(e, 'Không cập nhật được trạng thái ghim.'))
+    }
   }
 
   function toggleReaction(messageId: string, emoji: string): void {
@@ -1720,6 +2267,67 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
       if (!reaction.userIds.length) m.reactions = m.reactions.filter((r) => r !== reaction)
     } else reaction.userIds.push(meId.value)
     commit()
+  }
+
+  async function toggleReactionFromForm(
+    groupId: string,
+    channelId: string,
+    messageId: string,
+    emoji: string,
+  ): Promise<ActionResult<null>> {
+    if (localOnly || !isApiChannel(groupId, channelId) || !/^\d+$/.test(messageId)) {
+      toggleReaction(messageId, emoji)
+      return ok(null)
+    }
+    const m = findMessage(messageId)
+    if (!m) return fail('Không tìm thấy tin nhắn.')
+
+    const request = version
+    try {
+      const res = await toggleChannelMessageReaction(Number(groupId), Number(channelId), Number(messageId), emoji)
+      if (request !== version) return fail('Tài khoản đã thay đổi.')
+      m.reactions = res.reactions.map((r) => ({ emoji: r.emoji, userIds: [...r.userIds] }))
+      return ok(null)
+    } catch (e) {
+      return fail(apiActionError(e, 'Không cập nhật được biểu cảm.'))
+    }
+  }
+
+  async function fetchAttachmentBlob(
+    groupId: string,
+    channelId: string,
+    attachmentId: string,
+    signal?: AbortSignal,
+  ): Promise<Blob | null> {
+    if (localOnly || !isApiChannel(groupId, channelId) || !/^\d+$/.test(attachmentId)) return null
+    return fetchChannelAttachmentBlob(Number(groupId), Number(channelId), Number(attachmentId), signal)
+  }
+
+  async function downloadAttachment(groupId: string, channelId: string, file: Attachment): Promise<ActionResult<null>> {
+    if (file.file instanceof File) {
+      const url = URL.createObjectURL(file.file)
+      triggerBlobDownload(url, file.name)
+      return ok(null)
+    }
+    if (!file.id || !/^\d+$/.test(file.id)) return fail('Tệp đính kèm này chỉ là dữ liệu mẫu.')
+    try {
+      const blob = await fetchChannelAttachmentBlob(Number(groupId), Number(channelId), Number(file.id))
+      const url = URL.createObjectURL(blob)
+      triggerBlobDownload(url, file.name)
+      return ok(null)
+    } catch (e) {
+      return fail(apiActionError(e, 'Không tải xuống được tệp đính kèm.'))
+    }
+  }
+
+  function triggerBlobDownload(url: string, filename: string): void {
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
 
   function pinnedMessages(channelId: string): Message[] {
@@ -2527,6 +3135,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     isTimedOutIn,
     channelMessages,
     loadChannelMessages,
+    searchChannelMessagesFromForm,
     threadReplies,
     findMessage,
     pinnedMessages,
@@ -2534,7 +3143,11 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     unreadCount,
     groupUnread,
     markRead,
+    markReadFromServer,
     markGroupRead,
+    markGroupReadFromServer,
+    toggleGroupMuteFromForm,
+    notifyTyping,
     createGroup,
     createFromForm,
     refreshGroup,
@@ -2566,10 +3179,16 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     sendMessage,
     sendTextMessage,
     editMessage,
+    editMessageFromForm,
     deleteMessage,
+    deleteMessageFromForm,
     canModerateMessage,
     togglePin,
+    togglePinFromForm,
     toggleReaction,
+    toggleReactionFromForm,
+    fetchAttachmentBlob,
+    downloadAttachment,
     createPlanTasks,
     postEventCard,
     postTaskCard,

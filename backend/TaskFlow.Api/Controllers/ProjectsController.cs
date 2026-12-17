@@ -2,8 +2,10 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using TaskFlow.Api.Data;
+using TaskFlow.Api.Hubs;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Services;
 
@@ -24,10 +26,17 @@ public record AddProjectMembersRequest(string[]? UserIds);
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public record UpdateProjectSettingsRequest(string? Name, string Description, string? Color, bool IsPublic = false);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public record UpdateProjectMuteRequest(bool Muted);
+
 [ApiController]
 [Route("api/projects")]
 [Authorize]
-public class ProjectsController(AppDbContext db) : ControllerBase
+public class ProjectsController(
+    AppDbContext db,
+    PresenceTracker presence,
+    IHubContext<ChatHub> hub,
+    IWebHostEnvironment env) : ControllerBase
 {
     private const int MaxMembersPerRequest = 50;
 
@@ -53,6 +62,8 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             {
                 m.UserId,
                 m.User.Username,
+                m.User.JobTitle,
+                AvatarUrl = UsersController.ToAvatarUrl(m.User.AvataPath),
                 m.Role,
                 RoleIds = m.MemberRoles.Select(mr => mr.RoleId).ToList(),
                 m.JoinedAt,
@@ -490,6 +501,7 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             return NotFound();
 
         // Xoá theo thứ tự khoá ngoại trong cùng giao dịch; thông báo cũ chỉ tách khỏi việc đã xoá.
+        await db.ChannelReadStates.Where(r => r.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.ChannelAllowedRoles
             .Where(ar => db.Channels.Any(c => c.ProjectId == id && c.ChannelId == ar.ChannelId))
             .ExecuteDeleteAsync(ct);
@@ -504,17 +516,31 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             .Where(h => db.Tasks.Any(t => t.ProjectId == id && t.TaskId == h.TaskId))
             .ExecuteDeleteAsync(ct);
         await db.Notifications
-            .Where(n => n.TaskId != null && db.Tasks.Any(t => t.ProjectId == id && t.TaskId == n.TaskId))
-            .ExecuteUpdateAsync(s => s.SetProperty(n => n.TaskId, (int?)null), ct);
+            .Where(n => n.ProjectId == id || (n.TaskId != null && db.Tasks.Any(t => t.ProjectId == id && t.TaskId == n.TaskId)))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(n => n.TaskId, (int?)null)
+                .SetProperty(n => n.ProjectId, (int?)null)
+                .SetProperty(n => n.ChannelId, (int?)null)
+                .SetProperty(n => n.MessageId, (int?)null), ct);
         await db.Tasks.Where(t => t.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.ProjectMessages.Where(m => m.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.Channels.Where(c => c.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.ChannelCategories.Where(cat => cat.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.ProjectRoles.Where(r => r.ProjectId == id).ExecuteDeleteAsync(ct);
         await db.ProjectAuditLogs.Where(a => a.ProjectId == id).ExecuteDeleteAsync(ct);
+        await db.CalendarEvents
+            .Where(e => e.ProjectId == id)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.ProjectId, (int?)null), ct);
         await db.Projects.Where(p => p.ProjectId == id).ExecuteDeleteAsync(ct);
 
         await tx.CommitAsync(ct);
+
+        var uploadDir = Path.Combine(env.ContentRootPath, "App_Data", "uploads", id.ToString());
+        if (Directory.Exists(uploadDir))
+        {
+            try { Directory.Delete(uploadDir, recursive: true); } catch { }
+        }
+
         return NoContent();
     }
 
@@ -671,6 +697,56 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             .Where(c => access.CanSeeChannel(c.IsPrivate, c.AllowedRoleIds))
             .ToList();
 
+        var readStates = await db.ChannelReadStates
+            .AsNoTracking()
+            .Where(r => r.ProjectId == id && r.UserId == userId)
+            .ToDictionaryAsync(r => r.ChannelId, r => r.LastReadAt, ct);
+
+        var textChannelIds = visibleChannels
+            .Where(c => c.Type != "voice")
+            .Select(c => c.ChannelId)
+            .ToArray();
+
+        var meMember = members.FirstOrDefault(m => m.UserId == userId);
+        var mentionTargets = new HashSet<string>(StringComparer.Ordinal) { "@everyone" };
+        if (meMember is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(meMember.Username)) mentionTargets.Add($"@{meMember.Username}");
+            if (!string.IsNullOrWhiteSpace(meMember.Nickname)) mentionTargets.Add($"@{meMember.Nickname}");
+        }
+        foreach (var role in access.Roles)
+        {
+            if (!role.IsDefault && role.Mentionable && access.AssignedRoleIds.Contains(role.RoleId))
+                mentionTargets.Add($"@{role.Name}");
+        }
+
+        var unreadCandidates = textChannelIds.Length == 0
+            ? []
+            : await db.ProjectMessages
+                .AsNoTracking()
+                .Where(m => m.ProjectId == id &&
+                    textChannelIds.Contains(m.ChannelId) &&
+                    m.ThreadParentId == null &&
+                    m.SentByUserId != userId)
+                .Select(m => new { m.ChannelId, m.SendAt, m.Content })
+                .ToListAsync(ct);
+
+        var unreadCounts = textChannelIds
+            .Select(cid =>
+            {
+                var hasSince = readStates.TryGetValue(cid, out var since);
+                var unreadMsgs = unreadCandidates
+                    .Where(m => m.ChannelId == cid && (!hasSince || m.SendAt > since))
+                    .ToList();
+                var mentions = unreadMsgs.Count(m =>
+                    mentionTargets.Any(t => m.Content.Contains(t, StringComparison.Ordinal)));
+                return new { ChannelId = cid, Count = unreadMsgs.Count, Mentions = mentions };
+            })
+            .ToList();
+
+        var memberSet = members.Select(m => m.UserId).ToHashSet();
+        var onlineUserIds = presence.GetOnlineUserIds().Where(memberSet.Contains).ToArray();
+
         object[] bans = [];
         if (access.Has("MANAGE_MEMBERS"))
         {
@@ -718,6 +794,13 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             auditLog = [.. auditRows];
         }
 
+        var linkedEventId = await db.CalendarEvents
+            .AsNoTracking()
+            .Where(e => e.ProjectId == id)
+            .OrderByDescending(e => e.EventId)
+            .Select(e => (int?)e.EventId)
+            .FirstOrDefaultAsync(ct);
+
         return Ok(new
         {
             project.ProjectId,
@@ -726,7 +809,12 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             project.Color,
             project.IsPublic,
             project.CreatedAt,
+            EventId = linkedEventId,
             OwnerId = ownerId == Guid.Empty ? (Guid?)null : ownerId,
+            Muted = access.Member.IsMuted,
+            ReadStates = readStates,
+            UnreadCounts = unreadCounts,
+            OnlineUserIds = onlineUserIds,
             project.Automod,
             Roles = roles,
             Categories = categories,
@@ -735,5 +823,69 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             Bans = bans,
             AuditLog = auditLog
         });
+    }
+
+    [HttpPut("{id:int}/mute")]
+    public async Task<IActionResult> UpdateMute(
+        int id, UpdateProjectMuteRequest request, CancellationToken ct)
+    {
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
+            return Unauthorized();
+
+        var access = await ProjectAccess.LoadContextAsync(db, id, userId, lockMemberForShare: false, ct);
+        if (access is null)
+            return NotFound();
+
+        await db.ProjectMembers
+            .Where(m => m.ProjectId == id && m.UserId == userId)
+            .ExecuteUpdateAsync(s => s.SetProperty(m => m.IsMuted, request.Muted), ct);
+
+        await hub.Clients.Group(ChatHub.UserGroup(userId))
+            .SendAsync("ProjectMuteUpdated", new { projectId = id, muted = request.Muted }, ct);
+
+        return Ok(new { ProjectId = id, request.Muted });
+    }
+
+    [HttpPost("{id:int}/read")]
+    public async Task<IActionResult> MarkProjectRead(int id, CancellationToken ct)
+    {
+        if (!Guid.TryParse(User.FindFirst("sub")?.Value, out var userId))
+            return Unauthorized();
+
+        var access = await ProjectAccess.LoadContextAsync(db, id, userId, lockMemberForShare: false, ct);
+        if (access is null)
+            return NotFound();
+
+        var channels = await db.Channels
+            .AsNoTracking()
+            .Where(c => c.ProjectId == id && c.Type != "voice")
+            .Select(c => new
+            {
+                c.ChannelId,
+                c.IsPrivate,
+                AllowedRoleIds = c.AllowedRoles.Select(ar => ar.RoleId).ToList()
+            })
+            .ToListAsync(ct);
+
+        var visibleIds = channels
+            .Where(c => access.CanSeeChannel(c.IsPrivate, c.AllowedRoleIds))
+            .Select(c => c.ChannelId)
+            .ToList();
+
+        var now = DateTime.UtcNow;
+        foreach (var cid in visibleIds)
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO public."ChannelReadStates" ("User_Id", "Channel_Id", "Project_Id", "LastReadAt")
+                VALUES ({userId}, {cid}, {id}, {now})
+                ON CONFLICT ("User_Id", "Channel_Id") DO UPDATE
+                SET "LastReadAt" = GREATEST(public."ChannelReadStates"."LastReadAt", EXCLUDED."LastReadAt")
+                """, ct);
+
+            await hub.Clients.Group(ChatHub.UserGroup(userId))
+                .SendAsync("ReadStateUpdated", new { projectId = id, channelId = cid, lastReadAt = now }, ct);
+        }
+
+        return NoContent();
     }
 }

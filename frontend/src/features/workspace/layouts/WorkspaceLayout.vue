@@ -1,16 +1,30 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { useAuth } from '@/features/auth/composables/useAuth'
 import { ACCENTS } from '../data/constants'
 import { usePreferences } from '../composables/usePreferences'
+import { useProfile } from '../composables/useProfile'
 import WsSidebar from '../components/WsSidebar.vue'
 import WsTopbar from '../components/WsTopbar.vue'
 import ToastHost from '../components/ToastHost.vue'
 import '../workspace.css'
 
 const route = useRoute()
+const { user, isGuest } = useAuth()
 const { prefs } = usePreferences()
+const { refresh } = useProfile()
 const menuOpen = ref(false)
+
+watch(
+  () => [user.value?.id, isGuest.value] as const,
+  ([id, guest]) => {
+    if (id && !guest) {
+      void refresh().catch((err) => console.error('Không tải được hồ sơ người dùng:', err))
+    }
+  },
+  { immediate: true },
+)
 
 const themeVars = computed(() => ({
   '--ws-accent': prefs.value.accent,
