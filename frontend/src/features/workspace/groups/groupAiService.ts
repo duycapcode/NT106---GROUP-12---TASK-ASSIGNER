@@ -39,6 +39,8 @@ export interface GroupAiRequest {
   /** Tin bot trả lời vào (hỏi AI về một tin) và luồng chứa câu hỏi */
   replyToId?: number
   threadParentId?: number
+  /** Tin người dùng vừa gửi (mode = ask): máy chủ đọc chuỗi hỏi–đáp với bot từ đây, câu bot hỏi lại trả lời vào tin này */
+  askedId?: number
 }
 
 export interface GroupAiReply {
