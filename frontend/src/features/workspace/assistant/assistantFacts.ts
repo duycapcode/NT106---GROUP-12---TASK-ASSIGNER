@@ -182,6 +182,20 @@ export function factAnswer(inp: FactInput): QuickAnswer | null {
     return list(`Có ${due.length} việc${whose} hạn hôm nay:`, due, `Không có việc${whose} nào hạn hôm nay.`)
   }
 
+  const mineOnly = has(q, /\b(toi|cua toi|minh)\b/)
+  const openPool = inp.tasks.filter((t) => isOpen(t) && (!mineOnly || t.assigneeId === inp.me)).sort(byDue)
+  const whose = mineOnly ? ' của bạn' : ''
+  if (has(q, /\b(han gan nhat|sap toi nhat|gap nhat)\b/)) {
+    const first = openPool[0]
+    if (!first) return { text: `Không có việc${whose} nào chưa xong.`, tasks: [] }
+    const same = openPool.filter((t) => t.due === first.due)
+    return list(`Việc${whose} hạn gần nhất: ${dueText(first, today)}.`, same, '')
+  }
+  if (has(q, /\b(viec nao|nhung viec|viec gi)\b/) && has(q, /\bdang lam\b/)) {
+    const doing = openPool.filter((t) => t.status === 'doing')
+    return list(`Có ${doing.length} việc${whose} đang làm:`, doing, `Không có việc${whose} nào đang làm.`)
+  }
+
   const kind = quickKindOf(q)
   return kind ? quickAnswer(kind, inp.tasks, inp.me) : null
 }

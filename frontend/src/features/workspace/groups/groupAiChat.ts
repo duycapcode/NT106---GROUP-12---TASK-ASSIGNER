@@ -23,6 +23,8 @@ import {
 } from './groupAiService'
 import type { Channel, Group, GroupMember, Message, MessageEmbed, Permission, Person } from './types'
 import { normalizeText } from '@/shared/utils/text'
+import { factAnswer } from '../assistant/assistantFacts'
+import { shortDate } from '../tasks/taskFormat'
 
 /** Gọi bot: @AI TaskFlow, @Trợ lý AI hoặc @AI (tên dài đứng trước để bỏ trọn cả tag). */
 export const AI_MENTION = /@(ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
@@ -146,6 +148,31 @@ export function createGroupAi(host: GroupAiHost) {
     }
   }
 
+  /**
+   * Câu hỏi dữ kiện về việc của nhóm (hạn, ai làm, đếm, danh sách): tính bằng code từ dữ liệu thật,
+   * vì model 4B hay đếm/lọc sai và bịa người. null = câu cần AI (gợi ý, giải thích...).
+   */
+  function groupFact(group: Group, text: string): string | null {
+    const project = projects.find((p) => p.groupId === group.id)
+    if (!project) return null
+    const { tasks: all } = useWorkspace()
+    const tasks = all.value.filter((t) => t.projectId === project.id)
+    const nameOf = (id: string) => host.personOf(id).name
+    const people = group.members.filter((m) => m.userId !== AI_BOT_ID).map((m) => ({ id: m.userId, name: nameOf(m.userId) }))
+    const fact = factAnswer({
+      question: text.replace(AI_MENTION, '').trim(), tasks, projects: [project], me: host.me(), nameOf, people,
+    })
+    if (!fact) return null
+    const lines = fact.tasks.map((t) => {
+      const task = tasks.find((x) => x.id === t.id)
+      const who = task?.assigneeId ? ` – ${nameOf(task.assigneeId)}` : ''
+      return `- ${t.code} ${t.title} (hạn ${task ? shortDate(task.due) : t.due})${who}`
+    })
+    // "bạn" trong câu trả lời là người hỏi: ghi rõ tên vì cả nhóm cùng đọc
+    const head = fact.text.replace(/\bcủa bạn\b/g, `của ${nameOf(host.me())}`)
+    return [head, ...lines].join('\n')
+  }
+
   /** Được gọi Trợ lý AI trong kênh này không (kênh bật AI và có quyền dùng AI). */
   function allowed(group: Group, channel: Channel): boolean {
     if (channel.type !== 'text' || !channel.aiAccess || !host.hasPerm(group, host.me(), 'USE_AI')) return false
@@ -158,12 +185,15 @@ export function createGroupAi(host: GroupAiHost) {
    * `sent` là tin vừa gửi: nếu nó trả lời một tin của AI thì AI trả lời lại vào đúng tin đó.
    */
   function reply(group: Group, channel: Channel, text: string, threadParentId: string | null, sent?: Message): void {
+    const channelId = channel.id
+    const replyToId = repliedBotMessage(sent) ? sent!.id : null
+    // Hỏi dữ kiện (không phải đang nói tiếp với AI): trả lời bằng code, đúng và tức thì
+    const fact = detectMode(normalizeText(text)) === 'ask' && !replyToId ? groupFact(group, text) : null
+    if (fact) return postFact(group, channel, fact, threadParentId, sent)
     if (!responder) return host.localSchedule(group, channel, text, threadParentId)
 
-    const channelId = channel.id
     const ownerKey = host.owner()
     const req = buildRequest(group, channel, text, threadParentId, sent)
-    const replyToId = repliedBotMessage(sent) ? sent!.id : null
     setTyping(channelId, true)
     responder(req)
       .then((r) => ({
@@ -183,6 +213,26 @@ export function createGroupAi(host: GroupAiHost) {
         // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá thì bỏ câu trả lời
         if (ownerKey !== host.owner() || !host.findGroup(group.id)) return
         postReply(channelId, r, r.text, { embed: r.embed, threadParentId, replyToId })
+      })
+  }
+
+  /** Đăng câu trả lời dữ kiện: nhóm trên máy chủ thì nhờ bot lưu vào kênh (cả nhóm thấy), lỗi thì hiện tại chỗ. */
+  function postFact(group: Group, channel: Channel, answer: string, threadParentId: string | null, sent?: Message): void {
+    const ids = serverIds(group, channel)
+    const extra = { threadParentId, replyToId: null }
+    if (!responder || !ids.channelId) return postReply(channel.id, { saved: null }, answer, extra)
+    const ownerKey = host.owner()
+    setTyping(channel.id, true)
+    responder({
+      mode: 'fact', question: (sent?.text ?? answer).replace(AI_MENTION, '').trim() || answer, answer,
+      channelName: channel.name, messages: [], ...ids,
+      ...(numericId(threadParentId) ? { threadParentId: numericId(threadParentId) } : {}),
+    })
+      .then((r) => r.saved ?? null, () => null)
+      .then((saved) => {
+        setTyping(channel.id, false)
+        if (ownerKey !== host.owner() || !host.findGroup(group.id)) return
+        postReply(channel.id, { saved }, answer, extra)
       })
   }
 

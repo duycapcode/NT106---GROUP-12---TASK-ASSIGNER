@@ -7,6 +7,7 @@ import {
   type GroupAiRequest,
   type GroupAiResponder,
 } from '@/features/workspace/groups/groupAiService'
+import { useWorkspace } from '@/features/workspace/composables/useWorkspace'
 import { __resetGroups, useGroups } from '@/features/workspace/groups/useGroups'
 import type { Task } from '@/features/workspace/types'
 
@@ -190,10 +191,39 @@ describe('Tag @AI TaskFlow', () => {
     setup(fakeResponder(async () => ({ text: 'Có 3 việc đang mở.', plan: null })))
     expect(g.canUseAI('g-launch', 'c-general')).toBe(true)
     expect(g.canUseAI('g-launch', 'c-rules')).toBe(false)
-    g.sendMessage('g-launch', 'c-general', '@AI TaskFlow còn bao nhiêu việc đang mở?')
+    g.sendMessage('g-launch', 'c-general', '@AI TaskFlow gợi ý cách chia việc tuần này?')
     await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
-    expect(calls[0].question).toBe('còn bao nhiêu việc đang mở?')
+    expect(calls[0].question).toBe('gợi ý cách chia việc tuần này?')
     expect(g.splitMentions('g-launch', '@AI TaskFlow ơi').filter((p) => p.mention).map((p) => p.text)).toEqual(['@AI TaskFlow'])
+  })
+})
+
+describe('Câu hỏi dữ kiện trong kênh nhóm trả lời bằng code', () => {
+  beforeEach(() => vi.useRealTimers())
+
+  it('đếm và hỏi người làm theo dữ liệu thật của dự án nhóm, không gọi AI', async () => {
+    setup(fakeResponder(async () => ({ text: 'AI đoán bừa', plan: null })))
+    const { tasks } = useWorkspace()
+    const open = tasks.value.filter((t) => t.projectId === 'launch' && t.status !== 'done')
+    g.sendMessage('g-launch', 'c-general', '@AI TaskFlow nhóm còn bao nhiêu việc chưa xong?')
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    expect(lastIn('c-general').text).toContain(`Có ${open.length} việc chưa xong`)
+    for (const t of open) expect(lastIn('c-general').text).toContain(`TF-${t.key}`)
+
+    const t = open.find((x) => x.assigneeId)!
+    g.sendMessage('g-launch', 'c-general', `@AI TaskFlow ai đang làm TF-${t.key}?`)
+    await vi.waitFor(() => expect(lastIn('c-general').text).toContain(`TF-${t.key}`))
+    expect(lastIn('c-general').text).toContain(g.person(t.assigneeId!).name)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('việc của dự án khác không lọt vào câu trả lời của nhóm', async () => {
+    setup(fakeResponder(async () => ({ text: 'x', plan: null })))
+    const { tasks } = useWorkspace()
+    const other = tasks.value.find((t) => t.projectId !== 'launch')!
+    g.sendMessage('g-launch', 'c-general', `@AI TaskFlow hạn của TF-${other.key} là khi nào?`)
+    await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
+    expect(lastIn('c-general').text).toContain(`Không có công việc nào mã TF-${other.key}`)
   })
 })
 
