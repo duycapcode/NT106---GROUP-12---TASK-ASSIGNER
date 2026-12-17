@@ -78,6 +78,39 @@ public sealed record GroupTaskData(List<FactTask> Tasks, List<FactPerson> People
             .ToList();
     }
 
+    /// <summary>Bỏ phần gọi bot ("@AI TaskFlow") khỏi tin.</summary>
+    public static string StripMention(string text) => Mention.Replace(text, " ").Trim();
+
+    /// <summary>Số tin tối đa đọc ngược trong một chuỗi hỏi–đáp với bot.</summary>
+    public const int MaxThread = 9;
+
+    /// <summary>
+    /// Chuỗi hỏi–đáp giữa người hỏi và bot, đọc ngược theo "trả lời" (Reply) từ tin <paramref name="startId"/>:
+    /// tin người hỏi → tin bot nó trả lời → tin người hỏi mà bot trả lời → … Dừng khi gặp tin của người khác.
+    /// Cũ trước mới sau, tin cuối là <paramref name="startId"/>. null nếu tin đầu không phải của người hỏi.
+    /// </summary>
+    public async Task<List<(GroupChatLine Line, bool Bot)>?> LoadThreadAsync(AppDbContext db, int projectId, int channelId,
+        Guid? botId, Guid askerId, int startId, CancellationToken ct)
+    {
+        var chain = new List<(GroupChatLine Line, bool Bot)>();
+        int? id = startId;
+        var wantBot = false;
+        while (id is int cur && chain.Count < MaxThread)
+        {
+            var m = await LoadMessageAsync(db, projectId, channelId, cur, ct);
+            if (m is null) break;
+            var isBot = botId is not null && m.Value.Author == botId;
+            if (chain.Count > 0 ? isBot != wantBot || (!isBot && m.Value.Author != askerId) : m.Value.Author != askerId)
+                break;
+            var line = isBot ? m.Value.Line with { Author = GroupAssistant.BotName }
+                             : m.Value.Line with { Text = StripMention(m.Value.Line.Text) };
+            chain.Insert(0, (line, isBot));
+            wantBot = !isBot;
+            id = m.Value.ReplyTo;
+        }
+        return chain.Count == 0 ? null : chain;
+    }
+
     /// <summary>Một tin theo id trong đúng kênh: (người gửi, nội dung, thời điểm, tin nó trả lời).</summary>
     public async Task<(GroupChatLine Line, Guid Author, int? ReplyTo)?> LoadMessageAsync(
         AppDbContext db, int projectId, int channelId, int messageId, CancellationToken ct)

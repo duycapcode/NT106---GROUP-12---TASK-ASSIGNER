@@ -33,6 +33,10 @@ public class GroupAiRequest
     /// <summary>Các tin gần nhất trong kênh, cũ trước mới sau.</summary>
     [MaxLength(60)] public List<GroupAiMessageDto> Messages { get; set; } = new();
 
+    /// <summary>Id tin người dùng vừa gửi (mode = ask, nhóm trên máy chủ): để đọc chuỗi hỏi–đáp với bot
+    /// và để câu bot hỏi lại trả lời đúng vào tin đó.</summary>
+    public int? AskedId { get; set; }
+
     /// <summary>Danh sách công việc do frontend dựng (mode = ask), CHỈ dùng cho nhóm cục bộ (không có ProjectId):
     /// nhóm trên máy chủ thì máy chủ tự đọc việc từ DB, bỏ qua trường này.</summary>
     [StringLength(8000)] public string? Tasks { get; set; }
@@ -83,15 +87,20 @@ public class GroupAssistantController : ControllerBase
     /// <summary>Hỏi AI rồi soát câu trả lời với danh sách việc đã gửi (AnswerCheck): sai thì hỏi lại một lần
     /// kèm chỉ chỗ sai; vẫn sai thì trả câu báo "chưa chắc" thay vì để bot đăng câu bịa cho cả nhóm.</summary>
     private async Task<GroupAiResult> AskCheckedAsync(string channel, string question, List<GroupChatLine> lines,
-        string? tasks, List<AnswerCheck.TaskFact> facts, List<string> people, DateTime today, CancellationToken ct)
+        string? tasks, List<AnswerCheck.TaskFact> facts, List<string> people, DateTime today, CancellationToken ct,
+        List<GroupChatLine>? thread = null, int clarified = 0)
     {
-        var result = await _assistant.AskAsync(channel, question, lines, tasks, today, ct);
-        var issues = AnswerCheck.Check(result.Text, question, facts, people, today);
+        var result = await _assistant.AskAsync(channel, question, lines, tasks, today, ct, thread, clarified);
+        if (result.Clarify) return result;
+        // Soát theo cả chuỗi: "của Huy" ở câu bổ sung là phần của câu hỏi ban đầu
+        var asked = string.Join("\n", (thread ?? []).Where(t => t.Author != GroupAssistant.BotName).Select(t => t.Text).Append(question));
+        var issues = AnswerCheck.Check(result.Text, asked, facts, people, today);
         if (issues.Count == 0) return result;
 
         _log.LogInformation("Câu trả lời AI không khớp dữ liệu, hỏi lại: {Issues}", string.Join("; ", issues));
-        var retry = await _assistant.AskAsync(channel, question + "\n" + AnswerCheck.RetryNote(issues), lines, tasks, today, ct);
-        var again = AnswerCheck.Check(retry.Text, question, facts, people, today);
+        var retry = await _assistant.AskAsync(channel, question + "\n" + AnswerCheck.RetryNote(issues), lines, tasks, today, ct,
+            thread, GroupAssistant.MaxClarify);
+        var again = AnswerCheck.Check(retry.Text, asked, facts, people, today);
         if (again.Count == 0) return retry;
         _log.LogInformation("Hỏi lại vẫn sai, không đăng câu trả lời của AI: {Issues}", string.Join("; ", again));
         return new GroupAiResult(AnswerCheck.UnsureText(again), null);
@@ -148,6 +157,9 @@ public class GroupAssistantController : ControllerBase
             // Nhóm trên máy chủ: việc, thành viên và ngày hôm nay lấy từ DB/máy chủ, không tin dữ liệu client gửi
             var data = req.ProjectId is int dataProject ? await GroupTaskData.LoadAsync(_db, dataProject, ct) : null;
             var today = data?.Today.ToDateTime(TimeOnly.MinValue) ?? req.Today ?? DateTime.UtcNow;
+            List<GroupChatLine>? thread = null;
+            var clarified = 0;
+            int? askedId = null;
             if (data is not null && req.ProjectId is int chatProject && req.ChannelId is int chatChannel)
             {
                 // Tin nhắn cũng đọc từ DB: tên người gửi và nội dung là thật, client không chèn hay sửa được
@@ -163,17 +175,21 @@ public class GroupAssistantController : ControllerBase
                 {
                     lines = await data.LoadChatAsync(_db, chatProject, chatChannel, botId, null,
                         mode == "ask" ? req.Question : null, GroupTaskData.ContextMessages, ct);
-                    // Đang trả lời một tin của bot: thêm câu trả lời trước của bot để AI nói tiếp
-                    if (req.ReplyToId is int sentId
-                        && await data.LoadMessageAsync(_db, chatProject, chatChannel, sentId, ct) is { ReplyTo: int prevId }
-                        && await data.LoadMessageAsync(_db, chatProject, chatChannel, prevId, ct) is { } prev
-                        && prev.Author == botId)
-                        lines.Add(prev.Line with { Author = GroupAssistant.BotName });
+                    // Chuỗi hỏi–đáp với bot (câu hỏi ban đầu, câu bot hỏi lại, câu người dùng bổ sung…), đọc từ DB
+                    if ((req.AskedId ?? req.ReplyToId) is int sentId
+                        && await data.LoadThreadAsync(_db, chatProject, chatChannel, botId, userId, sentId, ct) is { } chain)
+                    {
+                        askedId = sentId;
+                        thread = chain.Take(chain.Count - 1).Select(c => c.Line).ToList();
+                        clarified = chain.Count(c => c.Bot && c.Line.Text.StartsWith(GroupAssistant.ClarifyHead, StringComparison.Ordinal));
+                    }
+                    else if (req.ReplyToId is not null)
+                        return BadRequest(new { error = "Không tìm thấy tin nhắn đang trả lời." });
                 }
             }
             var question = req.Question.Trim();
             // Câu hỏi dữ kiện trả lời bằng code từ DB (trừ khi đang nói tiếp với AI: câu hỏi dựa vào câu trước)
-            var fact = mode == "ask" && data is not null && req.ReplyToId is null
+            var fact = mode == "ask" && data is not null && req.ReplyToId is null && thread is not { Count: > 0 }
                 ? GroupFacts.Answer(question, data.Tasks, data.People, userId, data.Today)
                 : null;
 
@@ -185,7 +201,7 @@ public class GroupAssistantController : ControllerBase
                 "message" => await _assistant.ExplainMessageAsync(channel, target!, req.Question, lines, today, ct),
                 _ => data is not null
                     ? await AskCheckedAsync(channel, question, lines, data.Context(), data.CheckFacts(),
-                        data.People.Select(p => p.Name).ToList(), today, ct)
+                        data.People.Select(p => p.Name).ToList(), today, ct, thread, clarified)
                     : await AskCheckedAsync(channel, question, lines, req.Tasks, AnswerCheck.ParseTasks(req.Tasks),
                         lines.Select(l => l.Author).Distinct().ToList(), today, ct),
             };
@@ -196,8 +212,10 @@ public class GroupAssistantController : ControllerBase
                 var content = GroupAssistant.ForChannel(mode, result, target?.Author,
                     req.ReplyToId is null ? target?.Text : null, req.Topic, planAsText: false);
                 // Không dùng token của người dùng (có thể đã huỷ) để khỏi mất câu trả lời đã tạo xong
+                // Câu hỏi lại luôn trả lời vào đúng tin được hỏi để người dùng bấm Trả lời và bot đọc được cả chuỗi
+                var replyTo = req.ReplyToId ?? (result.Clarify ? askedId : null);
                 saved = await _bot.PostAsync(bot, projectId, channelId, content,
-                    AiChannelBot.PlanEmbed(req.Topic, result.Plan), req.ReplyToId, req.ThreadParentId, CancellationToken.None);
+                    AiChannelBot.PlanEmbed(req.Topic, result.Plan), replyTo, req.ThreadParentId, CancellationToken.None);
             }
             return Ok(new GroupAiResponse(result.Text, result.Plan, _ai.ModelName, saved));
         }
