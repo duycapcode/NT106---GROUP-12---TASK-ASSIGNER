@@ -376,7 +376,7 @@ function profile(event: MouseEvent): void {
       <button v-if="canAskAI" type="button" class="msg__tool" title="Hỏi AI về tin này" data-test="tool-ask-ai" @click="askAI">
         <AppIcon name="sparkles" :size="17" />
       </button>
-            <button v-if="canSend" type="button" class="msg__tool" title="Trả lời" data-test="tool-reply" @click="emit('reply', message)">
+      <button v-if="canSend" type="button" class="msg__tool" title="Trả lời" data-test="tool-reply" @click="emit('reply', message)">
         <AppIcon name="reply" :size="17" />
       </button>
       <button v-if="!inThread" type="button" class="msg__tool" title="Tạo luồng" data-test="tool-thread" @click="emit('thread', message)">
