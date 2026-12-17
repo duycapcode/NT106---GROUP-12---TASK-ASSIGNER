@@ -79,7 +79,13 @@ function go(groupId: string, channelId?: string): void {
 
 /** Chuẩn hoá URL: thiếu nhóm/kênh hoặc kênh không còn quyền xem → chuyển đến kênh hợp lệ. */
 watch(
-  () => [route.params.groupId, route.params.channelId, store.groups.value.length, store.groupNotice.value] as const,
+  () => [
+    route.params.groupId,
+    route.params.channelId,
+    store.groups.value.length,
+    store.groupNotice.value,
+    group.value ? store.visibleChannels(group.value.id).map((c) => c.id).join(',') : '',
+  ] as const,
   () => {
     if (route.meta.view !== 'group-chat' || store.groupNotice.value) return
     const groups = store.groups.value
@@ -95,8 +101,10 @@ watch(
       return
     }
     if (!channel.value) {
+      threadId.value = null
       const c = defaultChannel(g)
       if (c) router.replace({ name: 'team-channel', params: { groupId: g.id, channelId: c.id } })
+      else if (route.params.channelId) router.replace({ name: 'team-channel', params: { groupId: g.id } })
       return
     }
     lastChannel.value = { ...lastChannel.value, [g.id]: channel.value.id, __group: g.id }
@@ -212,6 +220,11 @@ function mention(name: string): void {
             @profile="openProfile"
           />
         </template>
+        <div v-else-if="group" class="gc-empty" data-test="no-visible-channels">
+          <span class="gc-empty__icon"><AppIcon name="lock" :size="36" /></span>
+          <h1>Bạn không có quyền xem kênh</h1>
+          <p>Vai trò hiện tại của bạn trong “{{ group.name }}” chưa được cấp quyền Xem kênh.</p>
+        </div>
       </div>
 
       <div v-if="group && channel && channel.type !== 'voice' && (thread || membersOpen)" class="gc__side">

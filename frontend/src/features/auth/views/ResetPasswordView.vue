@@ -20,7 +20,11 @@
     const router = useRouter()
     const auth = useAuth()
 
-    const token = computed(() => (typeof route.query.token === 'string' ? route.query.token : ''))
+    const token = computed(() => {
+      if (typeof route.query.token === 'string' && route.query.token) return route.query.token
+      if (typeof route.query.token_hash === 'string' && route.query.token_hash) return route.query.token_hash
+      return ''
+    })
     const tokenState = ref<TokenState>('checking')
 
     const { values, errors, formError, submitting, touch, handleSubmit } = useForm<ResetPasswordForm>(
@@ -55,7 +59,7 @@
 <template>
     <div class="auth-view">
         <header class="auth-header">
-            <h1 class="auth-title">QUÊN MẬT KHẨU</h1>
+            <h1 class="auth-title">ĐẶT MẬT KHẨU MỚI</h1>
             <FormAlert v-if="tokenState === 'checking'" tone="info">Đang kiểm tra liên kết khôi phục…</FormAlert>
             <FormAlert v-else-if="tokenState === 'invalid'" tone="error">
                 Liên kết khôi phục không hợp lệ hoặc đã hết hạn.

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import AppIcon, { type IconName } from '@/shared/components/AppIcon.vue'
 import { useClickOutside } from '../../composables/useClickOutside'
 import { useCalendar } from '../../calendar/useCalendar'
+import { useToast } from '../../composables/useToast'
 import { useGroups } from '../useGroups'
 import { FEATURES } from '../features'
 import { shortDay } from '../format'
@@ -19,6 +20,7 @@ const emit = defineEmits<{
 }>()
 
 const store = useGroups()
+const toast = useToast()
 const { upcomingForGroup } = useCalendar()
 
 const collapsed = ref<Set<string>>(new Set())
@@ -66,6 +68,16 @@ function menu(action: () => void): void {
   action()
 }
 
+async function toggleMute(): Promise<void> {
+  const r = await store.toggleGroupMuteFromForm(props.group.id)
+  if (!r.ok) toast.show(r.error, 'error')
+}
+
+async function markRead(): Promise<void> {
+  const r = await store.markGroupReadFromServer(props.group.id)
+  if (!r.ok) toast.show(r.error, 'error')
+}
+
 const voiceChannel = computed(() => {
   const v = store.voice.value
   if (!v) return null
@@ -110,11 +122,11 @@ const voiceChannel = computed(() => {
             type="button"
             role="menuitem"
             class="cs__menu-item"
-            @click="menu(() => store.updateGroup(group.id, { muted: !group.muted }))"
+            @click="menu(() => void toggleMute())"
           >
             {{ group.muted ? 'Bật thông báo' : 'Tắt thông báo' }} <AppIcon :name="group.muted ? 'bell' : 'bell-off'" :size="17" />
           </button>
-          <button type="button" role="menuitem" class="cs__menu-item" @click="menu(() => store.markGroupRead(group.id))">
+          <button type="button" role="menuitem" class="cs__menu-item" @click="menu(() => void markRead())">
             Đánh dấu đã đọc <AppIcon name="check" :size="17" />
           </button>
           <template v-if="!isAdmin || group.ownerId !== store.meId.value">
@@ -192,6 +204,7 @@ const voiceChannel = computed(() => {
           </li>
         </ul>
       </section>
+      <p v-if="!sections.length" class="cs__empty">Bạn không có quyền xem kênh nào.</p>
     </div>
 
     <!-- Khung trạng thái thoại -->
@@ -403,6 +416,13 @@ const voiceChannel = computed(() => {
 
 .cs__section + .cs__section {
   margin-top: 0.875rem;
+}
+
+.cs__empty {
+  padding: 0.75rem 0.625rem;
+  margin: 0;
+  color: var(--ws-text-3);
+  font-size: 0.8125rem;
 }
 
 .cs__cat {

@@ -22,6 +22,7 @@ import {
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
 import { STATUS_LABELS } from '../data/constants'
+import { useGroups } from '../groups/useGroups'
 import DueChip from '../tasks/components/DueChip.vue'
 import PriorityBadge from '../tasks/components/PriorityBadge.vue'
 import StatusPill from '../tasks/components/StatusPill.vue'
@@ -31,26 +32,19 @@ import { useTaskActions } from '../tasks/useTaskActions'
 import type { Task, TaskStatus } from '../types'
 import { formatToday, greeting } from '../utils/format'
 import '../tasks/tasks.css'
-    import { onMounted } from 'vue'
-import { apiFetch } from '@/features/auth/services/api'
 
-onMounted(async () => {
-  try {
-    const me = await apiFetch('/auth/me')
-    console.log('API me:', me)
-  } catch (e) {
-    console.error('Lỗi gọi API:', e)
-  }
-})
 const { firstName } = useProfile()
 const { unreadCount } = useWorkspace()
-const { tasks, projects, meId, projectOf, taskCode, approveTask } = useTasks()
+const groups = useGroups()
+const { tasks, projects, meId, remoteTasks, projectOf, taskCode, approveTask, approveTaskRemote } = useTasks()
 const { eventsOn } = useCalendar()
 const actions = useTaskActions()
 
 const creating = ref(false)
 const pad2 = (n: number) => String(n).padStart(2, '0')
+const dueKey = (due: string) => due || '9999-12-31'
 const taskLink = (t: Task) => ({ name: 'tasks', query: { task: taskCode(t) } })
+const groupCount = computed(() => (remoteTasks.value ? groups.groups.value.length : projects.length))
 
 /* ---------------- Chỉ số ---------------- */
 
@@ -60,7 +54,9 @@ const myOverdue = computed(() => myOpen.value.filter(isOverdue).length)
 const myDueSoon = computed(() => myOpen.value.filter((t) => isDueWithin(t, 2)).length)
 const myDueToday = computed(() => myOpen.value.filter((t) => isDueWithin(t, 0)).length)
 // Việc gấp nhất (hạn sớm nhất) lên đầu để thẻ chỉ số dẫn đúng việc cần duyệt trước
-const reviews = computed(() => tasks.value.filter((t) => awaitsMyReview(t, meId.value)).sort((a, b) => a.due.localeCompare(b.due)))
+const reviews = computed(() =>
+  tasks.value.filter((t) => awaitsMyReview(t, meId.value)).sort((a, b) => dueKey(a.due).localeCompare(dueKey(b.due))),
+)
 
 const doneWeek = computed(() => completedBetween(mine.value, -6, 0))
 const doneDelta = computed(() => doneWeek.value - completedBetween(mine.value, -13, -7))
@@ -100,7 +96,7 @@ const week = computed(() =>
     // Việc quá hạn dồn vào cột hôm nay để không bị bỏ sót
     const due = tasks.value
       .filter((t) => needsMe(t, meId.value) && (t.due === date || (i === 0 && isOverdue(t))))
-      .sort((a, b) => a.due.localeCompare(b.due))
+      .sort((a, b) => dueKey(a.due).localeCompare(dueKey(b.due)))
     const events = eventsOn(date)
     const shownTasks = due.slice(0, MAX_PER_DAY)
     const shownEvents = events.slice(0, MAX_PER_DAY - shownTasks.length)
@@ -132,6 +128,14 @@ const allPriorities = computed(() => myPriorities(tasks.value, meId.value))
 const priorities = computed(() => allPriorities.value.slice(0, MAX_PRIORITIES))
 
 function approve(task: Task): void {
+  if (remoteTasks.value) {
+    void actions.undoableAsync(
+      `Đã duyệt ${taskCode(task)} và chuyển sang ${STATUS_LABELS.done}.`,
+      [task.id],
+      () => approveTaskRemote(task.id),
+    )
+    return
+  }
   actions.undoable(`Đã duyệt ${taskCode(task)} và chuyển sang ${STATUS_LABELS.done}.`, () => approveTask(task.id).ok)
 }
 
@@ -149,7 +153,7 @@ const groupLink = (projectId: string) => ({ name: 'tasks', query: { scope: proje
         <h1 class="ws-title">{{ greeting() }}, {{ firstName }}</h1>
         <p class="ws-subtitle">{{ subtitle }}</p>
       </div>
-      <BaseButton class="ws-btn-auto overview__create" @click="creating = true">
+      <BaseButton class="ws-btn-auto overview__create" :disabled="remoteTasks && !projects.length" @click="creating = true">
         <AppIcon name="plus" :size="18" :stroke-width="2.5" />
         Tạo công việc
       </BaseButton>
@@ -190,7 +194,7 @@ const groupLink = (projectId: string) => ({ name: 'tasks', query: { scope: proje
       />
       <StatCard
         label="Nhóm của tôi"
-        :value="pad2(projects.length)"
+        :value="pad2(groupCount)"
         unit="nhóm"
         :hint="unreadCount ? `${unreadCount} thông báo chưa đọc` : 'Không có thông báo mới'"
         hint-icon="message"
@@ -292,7 +296,7 @@ const groupLink = (projectId: string) => ({ name: 'tasks', query: { scope: proje
               </span>
             </div>
 
-            <PriorityBadge v-if="task.version == null" :priority="task.priority" class="todo__prio" />
+            <PriorityBadge :priority="task.priority" class="todo__prio" />
 
             <span v-if="awaitsMyReview(task, meId) && !isOverdue(task)" class="todo__due todo__due--review">
               <AppIcon name="user" :size="14" /> Chờ bạn duyệt

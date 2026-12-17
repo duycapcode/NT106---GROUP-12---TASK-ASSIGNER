@@ -1,8 +1,16 @@
 import { computed, ref } from 'vue'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { chatRealtime } from '@/services/ChatRealtimeService'
+import {
+  deleteMyAvatar,
+  getMyProfile,
+  resolveAvatarUrl,
+  updateMyProfile,
+  uploadMyAvatar,
+} from '@/services/UserService'
 import type { ProfileData } from '../types'
 import { loadJSON, saveJSON } from './storage'
-import { getMyProfile, updateMyName } from '@/services/UserService'
+import { usePreferences } from './usePreferences'
 
 const PROFILES_KEY = 'taskflow:profiles'
 
@@ -12,9 +20,32 @@ const profiles = ref<Record<string, Partial<ProfileData>>>(loadJSON(PROFILES_KEY
 const revisions: Record<string, number> = {}
 
 const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+let realtimeBound = false
 
 export function useProfile() {
   const { user, isGuest } = useAuth()
+  const { applyFromServer } = usePreferences()
+
+  if (!realtimeBound) {
+    realtimeBound = true
+    chatRealtime.on((ev) => {
+      if (ev.type !== 'UserProfileUpdated') return
+      const id = user.value?.id
+      if (!id || isGuest.value || ev.userId !== id) return
+      revisions[id] = (revisions[id] ?? 0) + 1
+      const current = profiles.value[id] ?? {}
+      profiles.value = {
+        ...profiles.value,
+        [id]: {
+          ...current,
+          displayName: ev.username,
+          jobTitle: ev.jobTitle ?? '',
+          avatar: resolveAvatarUrl(ev.avatarUrl),
+        },
+      }
+      saveJSON(PROFILES_KEY, profiles.value)
+    })
+  }
 
   const profile = computed<ProfileData>(() => ({
     displayName: user.value?.username ?? '',
@@ -50,21 +81,53 @@ export function useProfile() {
     revisions[id] = revision
     const saved = await getMyProfile()
     if (user.value?.id !== id || revisions[id] !== revision) return
-    if (saved.UserId !== id) throw new Error('Hồ sơ không khớp tài khoản đang đăng nhập.')
-    update({ displayName: saved.Username })
+    if (saved.userId !== id) throw new Error('Hồ sơ không khớp tài khoản đang đăng nhập.')
+    update({
+      displayName: saved.username,
+      jobTitle: saved.jobTitle ?? '',
+      avatar: resolveAvatarUrl(saved.avatarUrl),
+    })
+    if (saved.preferences) {
+      applyFromServer(saved.preferences)
+    }
   }
 
-  async function save(patch: Pick<ProfileData, 'displayName' | 'jobTitle' | 'timezone'>): Promise<void> {
+  async function save(patch: Pick<ProfileData, 'displayName' | 'jobTitle'>): Promise<void> {
     const id = user.value?.id
     if (!id || isGuest.value) throw new Error('Bạn cần đăng nhập để lưu hồ sơ.')
     revisions[id] = (revisions[id] ?? 0) + 1
-    const saved = await updateMyName(patch.displayName.trim())
-    if (user.value?.id !== id || saved.UserId !== id) {
+    const saved = await updateMyProfile({
+      username: patch.displayName.trim(),
+      jobTitle: patch.jobTitle.trim(),
+    })
+    if (user.value?.id !== id || saved.userId !== id) {
       throw new Error('Tài khoản đã thay đổi. Hãy mở lại hồ sơ.')
     }
-    // Chỉ ghi tên đã được Supabase xác nhận; các trường còn lại vẫn lưu cục bộ.
-    update({ ...patch, displayName: saved.Username })
+    update({
+      displayName: saved.username,
+      jobTitle: saved.jobTitle ?? '',
+      avatar: resolveAvatarUrl(saved.avatarUrl),
+    })
   }
 
-  return { user, isGuest, profile, initials, firstName, update, refresh, save }
+  async function saveAvatar(file: Blob | null, fileName = 'avatar.jpg', previewDataUrl: string | null = null): Promise<void> {
+    const id = user.value?.id
+    if (!id) throw new Error('Bạn chưa đăng nhập.')
+    if (isGuest.value) {
+      update({ avatar: file ? previewDataUrl : null })
+      return
+    }
+    revisions[id] = (revisions[id] ?? 0) + 1
+    const saved = file ? await uploadMyAvatar(file, fileName) : await deleteMyAvatar()
+    if (user.value?.id !== id || saved.userId !== id) {
+      throw new Error('Tài khoản đã thay đổi. Hãy mở lại hồ sơ.')
+    }
+    update({
+      displayName: saved.username,
+      jobTitle: saved.jobTitle ?? '',
+      avatar: resolveAvatarUrl(saved.avatarUrl),
+    })
+  }
+
+  return { user, isGuest, profile, initials, firstName, update, refresh, save, saveAvatar }
 }

@@ -30,12 +30,37 @@ useClickOutside(pinsRoot, () => (pinsOpen.value = false))
 const firstUnreadId = ref<string | null>(null)
 
 const historyNotice = shallowRef('')
+const searchResults = ref<Message[] | null>(null)
 const all = computed(() => historyNotice.value ? [] : store.channelMessages(props.channel.id))
 const list = computed(() => {
   const q = query.value.trim().toLocaleLowerCase('vi')
-  return q ? all.value.filter((m) => m.text.toLocaleLowerCase('vi').includes(q)) : all.value
+  if (!q) return all.value
+  if (searchResults.value !== null) return searchResults.value
+  return all.value.filter((m) => m.text.toLocaleLowerCase('vi').includes(q))
 })
 const pins = computed(() => historyNotice.value ? [] : store.pinnedMessages(props.channel.id))
+
+watch(
+  [query, () => props.groupId, () => props.channel.id],
+  ([raw, groupId, channelId], _, onCleanup) => {
+    const clean = raw.trim()
+    if (!clean) {
+      searchResults.value = null
+      return
+    }
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      const r = await store.searchChannelMessagesFromForm(groupId, channelId, clean, controller.signal)
+      if (!controller.signal.aborted && query.value.trim() === clean) {
+        searchResults.value = r.ok ? r.value : []
+      }
+    }, 250)
+    onCleanup(() => {
+      clearTimeout(timer)
+      controller.abort()
+    })
+  },
+)
 
 
 interface Row {
@@ -84,7 +109,7 @@ watch(
     historyNotice.value = result.ok ? '' : result.error
     if (!result.ok) return
     firstUnreadId.value = unread ? (all.value[all.value.length - unread]?.id ?? null) : null
-    store.markRead(channelId)
+    void store.markReadFromServer(groupId, channelId)
     scrollToBottom()
   },
   { immediate: true },
@@ -98,7 +123,7 @@ watch(
     const el = scroller.value
     const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 240
     const last = all.value[n - 1]
-    store.markRead(props.channel.id)
+    void store.markReadFromServer(props.groupId, props.channel.id)
     if (nearBottom || last?.authorId === store.meId.value) scrollToBottom(true)
   },
 )

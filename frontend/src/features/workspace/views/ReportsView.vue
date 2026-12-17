@@ -21,23 +21,36 @@ import {
   workload,
   type AttentionKind,
 } from '../composables/useInsights'
-import { useToast } from '../composables/useToast'
-import { PRIORITY_SHORT, STATUS_LABELS } from '../data/constants'
+import type { ServerTask } from '@/services/TaskService'
+import { STATUS_LABELS } from '../data/constants'
 import { useGroups } from '../groups/useGroups'
 import TaskAvatar from '../tasks/components/TaskAvatar.vue'
 import TaskMenu from '../tasks/components/TaskMenu.vue'
-import { activityText, daysUntil, formatStamp, fullDate } from '../tasks/taskFormat'
+import { activityText, daysUntil, formatStamp } from '../tasks/taskFormat'
 import { useTasks } from '../tasks/taskStore'
 import { useTaskActions } from '../tasks/useTaskActions'
 import type { Task, TaskStatus } from '../types'
 import '../tasks/tasks.css'
 
-const { tasks, projects, meId, projectOf, taskCode, approveTask } = useTasks()
+const { tasks, projects, meId, remoteTasks, projectOf, taskCode, approveTask, approveTaskRemote } = useTasks()
 const groups = useGroups()
 const actions = useTaskActions()
-const toast = useToast()
+
+watch(
+  tasks,
+  (list) => {
+    if (!remoteTasks.value) return
+    const collected: { userId: string; username: string }[] = []
+    for (const t of list as ServerTask[]) {
+      if (t.taskPeople?.length) collected.push(...t.taskPeople)
+    }
+    if (collected.length) groups.registerPeople(collected)
+  },
+  { immediate: true },
+)
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
+const dueKey = (due: string) => due || '9999-12-31'
 const nameOf = (id: string | null) => (id ? groups.person(id).name : 'Chưa giao')
 const projectName = (id: string) => projectOf(id)?.name ?? ''
 const taskLink = (t: Task) => ({ name: 'tasks', query: { task: taskCode(t) } })
@@ -47,6 +60,13 @@ const taskLink = (t: Task) => ({ name: 'tasks', query: { task: taskCode(t) } })
 const RANGES = [7, 14, 30] as const
 const range = ref<(typeof RANGES)[number]>(7)
 const scope = ref<string | null>(null)
+
+watch(
+  () => projects.map((p) => p.id),
+  (ids) => {
+    if (scope.value && !ids.includes(scope.value)) scope.value = null
+  },
+)
 
 const scopeName = computed(() => projects.find((p) => p.id === scope.value)?.name ?? 'Tất cả nhóm')
 const scoped = computed(() => (scope.value ? tasks.value.filter((t) => t.projectId === scope.value) : tasks.value))
@@ -67,7 +87,7 @@ const done = computed(() => completedBetween(scoped.value, -(range.value - 1), 0
 const doneDelta = computed(() => done.value - completedBetween(scoped.value, -(2 * range.value - 1), -range.value))
 const doingSoon = computed(() => scoped.value.filter((t) => t.status === 'doing' && isDueWithin(t, 2)).length)
 const myReviews = computed(() => scoped.value.filter((t) => awaitsMyReview(t, meId.value)).length)
-const overdue = computed(() => scoped.value.filter(isOverdue).sort((a, b) => a.due.localeCompare(b.due)))
+const overdue = computed(() => scoped.value.filter(isOverdue).sort((a, b) => dueKey(a.due).localeCompare(dueKey(b.due))))
 
 const deltaHint = computed(() => {
   const d = doneDelta.value
@@ -125,33 +145,15 @@ function kindLabel(kind: AttentionKind, task: Task): string {
 }
 
 function approve(task: Task): void {
+  if (remoteTasks.value) {
+    void actions.undoableAsync(
+      `Đã duyệt ${taskCode(task)} và chuyển sang ${STATUS_LABELS.done}.`,
+      [task.id],
+      () => approveTaskRemote(task.id),
+    )
+    return
+  }
   actions.undoable(`Đã duyệt ${taskCode(task)} và chuyển sang ${STATUS_LABELS.done}.`, () => approveTask(task.id).ok)
-}
-
-/* ---------------- Xuất báo cáo (CSV mở được bằng Excel) ---------------- */
-
-function exportCsv(): void {
-  const cell = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`
-  const head = ['Mã', 'Tên công việc', 'Nhóm', 'Trạng thái', 'Ưu tiên', 'Người phụ trách', 'Hạn chót', 'Hoàn tất lúc']
-  const rows = scoped.value.map((t) => [
-    taskCode(t),
-    t.title,
-    projectName(t.projectId),
-    STATUS_LABELS[t.status],
-    PRIORITY_SHORT[t.priority],
-    nameOf(t.assigneeId),
-    fullDate(t.due),
-    t.completedAt ? fullDate(t.completedAt.slice(0, 10)) : '',
-  ])
-  // BOM để Excel nhận đúng tiếng Việt
-  const csv = '﻿' + [head, ...rows].map((r) => r.map(cell).join(',')).join('\r\n')
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `taskflow-thong-ke-${new Date().toISOString().slice(0, 10)}.csv`
-  a.click()
-  URL.revokeObjectURL(url)
-  toast.show(`Đã xuất ${rows.length} công việc (${scopeName.value}).`)
 }
 </script>
 
@@ -209,11 +211,6 @@ function exportCsv(): void {
             {{ r }} ngày
           </button>
         </div>
-
-        <button type="button" class="ctl ctl--action" :disabled="!scoped.length" @click="exportCsv">
-          <AppIcon name="download" :size="18" />
-          <strong>Xuất báo cáo</strong>
-        </button>
       </div>
     </header>
 
@@ -414,10 +411,6 @@ function exportCsv(): void {
 
 .ctl.is-set {
   border-color: var(--ws-accent);
-}
-
-.ctl--action {
-  color: var(--ws-text);
 }
 
 .range {

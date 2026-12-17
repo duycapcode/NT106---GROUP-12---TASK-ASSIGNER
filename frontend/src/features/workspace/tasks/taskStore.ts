@@ -1,7 +1,27 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useAuth } from '@/features/auth/composables/useAuth'
 import { ApiError } from '@/features/auth/services/api'
-import { getProjectTasks, patchTaskStatus, postProjectTask, type ServerTask } from '@/services/TaskService'
+import { chatRealtime } from '@/services/ChatRealtimeService'
+import {
+  deleteProjectTask,
+  deleteTaskSubtask,
+  getProjectTasks,
+  patchTaskStatus,
+  patchTaskSubtask,
+  postApproveTask,
+  postBulkTasks,
+  postDuplicateTask,
+  postProjectTask,
+  postRequestChangesTask,
+  postShareTask,
+  postTaskComment,
+  postTaskSubtask,
+  putProjectTask,
+  type BulkTaskActionBody,
+  type ServerTask,
+  type ShareTaskResult,
+  type UpdateProjectTask,
+} from '@/services/TaskService'
 import { loadJSON, saveJSON } from '../composables/storage'
 import type { ActionResult } from '../groups/useGroups'
 import type { Project, Subtask, Task, TaskActivityKind, TaskComment, TaskPriority, TaskStatus } from '../types'
@@ -31,6 +51,7 @@ const creatingTask = ref(false)
 const pendingStatus = new Set<string>()
 let session = new AbortController()
 let loadNumber = 0
+let realtimeBound = false
 
 export const meId = computed(() => useAuth().user.value?.id ?? 'guest')
 const storageKey = (id: string) => `taskflow:tasks:${id}`
@@ -149,6 +170,28 @@ export async function syncTaskProjects(
   tasksLoading.value = false
 }
 
+export async function refreshProjectTasks(projectId: string): Promise<void> {
+  if (!remoteTasks.value || !projects.some((p) => p.id === projectId)) return
+  const request = loadNumber
+  const { signal } = session
+  try {
+    const rows = await getProjectTasks(projectId, signal)
+    if (signal.aborted || request !== loadNumber || !remoteTasks.value) return
+    const pendingMap = new Map(
+      tasks.value
+        .filter((t) => t.projectId === projectId && pendingStatus.has(t.id))
+        .map((t) => [t.id, t]),
+    )
+    const nextRows = rows.map((row) => {
+      const pending = pendingMap.get(row.id)
+      return pending && (pending.version ?? 0) >= row.version ? pending : row
+    })
+    tasks.value = [...tasks.value.filter((t) => t.projectId !== projectId), ...nextRows]
+  } catch {
+    // Bỏ qua lỗi làm mới nền để tránh làm gián đoạn thao tác hiện tại
+  }
+}
+
 function maxOrder(status: TaskStatus): number {
   return tasks.value.reduce((m, t) => (t.status === status ? Math.max(m, t.order) : m), -1)
 }
@@ -177,11 +220,18 @@ export interface CreateTaskInput {
 function taskError(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 401) return 'Phiên đã hết hạn. Hãy đăng nhập lại.'
-    if (error.status === 403) return 'Bạn không có quyền thực hiện thao tác này.'
-    if (error.status === 404) return 'Không tìm thấy nhóm hoặc công việc. Hãy nhấn F5.'
-    if (error.status === 400) return 'Kiểm tra lại tên việc, người nhận và hạn chót.'
+    if (error.status === 403) return error.message || 'Bạn không có quyền thực hiện thao tác này.'
+    if (error.status === 404) return error.message || 'Không tìm thấy nhóm hoặc công việc. Hãy nhấn F5.'
+    if (error.status === 400) return error.message || 'Kiểm tra lại tên việc, người nhận và hạn chót.'
+    if (error.status === 409) return error.message || 'Công việc đã thay đổi. Hãy tải lại rồi thử lại.'
   }
   return 'Chưa xác nhận được kết quả. Nhấn F5 để kiểm tra trước khi gửi lại.'
+}
+
+function buildDueDate(due?: string, time?: string): string | null {
+  if (!due) return null
+  const parsed = new Date(`${due}T${time || '23:59'}`)
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
 }
 
 function acceptTask(row: ServerTask, signal: AbortSignal): ActionResult<Task> {
@@ -210,8 +260,12 @@ export async function submitTask(input: CreateTaskInput): Promise<ActionResult<T
       title,
       description: input.description?.trim() ?? '',
       status: input.status ?? 'todo',
+      priority: input.priority ?? 'medium',
       assigneeId: input.assigneeId ?? null,
+      reviewerId: input.reviewerId ?? null,
+      labels: cleanLabels(input.labels ?? []),
       dueDate: due?.toISOString() ?? null,
+      dueTime: input.time || null,
     }, signal)
     return acceptTask(row, signal)
   } catch (error) {
@@ -219,6 +273,26 @@ export async function submitTask(input: CreateTaskInput): Promise<ActionResult<T
   } finally {
     if (!signal.aborted) creatingTask.value = false
   }
+}
+
+function reorderLocalColumn(
+  projectId: string,
+  status: TaskStatus,
+  target: Task,
+  beforeId?: string | null,
+): void {
+  const siblings = tasks.value
+    .filter(x => x.projectId === projectId && x.status === status && x.id !== target.id)
+    .sort((a, b) => a.order - b.order || a.key - b.key)
+
+  let index = siblings.length
+  if (beforeId) {
+    const found = siblings.findIndex(x => x.id === beforeId)
+    if (found >= 0) index = found
+  }
+
+  siblings.splice(index, 0, target)
+  for (let i = 0; i < siblings.length; i++) siblings[i].order = i
 }
 
 export async function saveTaskStatus(task: Task, status: TaskStatus): Promise<ActionResult<Task>> {
@@ -229,23 +303,424 @@ export async function saveTaskStatus(task: Task, status: TaskStatus): Promise<Ac
   pendingStatus.add(id)
   try {
     const row = await patchTaskStatus(projectId, id, status, version, signal)
-    return acceptTask(row, signal)
+    const r = acceptTask(row, signal)
+    if (r.ok) reorderLocalColumn(row.projectId, row.status, row, null)
+    return r
   } catch (error) {
     if (!signal.aborted && error instanceof ApiError && error.status === 409) {
-      try {
-        const rows = await getProjectTasks(projectId, signal)
-        const latest = rows.find(t => t.id === id)
-        if (latest && acceptTask(latest, signal).ok) {
-          return fail('Việc đã thay đổi. Đã tải bản mới, hãy kiểm tra trước khi đổi lại.')
-        }
-      } catch {
-        // Không gửi lại PATCH khi chưa biết phiên bản mới.
-      }
-      return fail('Việc đã thay đổi. Nhấn F5 để xem bản mới.')
+      return handleStaleTask(projectId, id, signal)
     }
     return fail(taskError(error))
   } finally {
     if (!signal.aborted) pendingStatus.delete(id)
+  }
+}
+
+async function handleStaleTask(projectId: string, id: string, signal: AbortSignal): Promise<ActionResult<never>> {
+  try {
+    const rows = await getProjectTasks(projectId, signal)
+    let found = false
+    for (const row of rows) {
+      if (acceptTask(row, signal).ok && row.id === id) found = true
+    }
+    if (found) {
+      return fail('Việc đã thay đổi. Đã tải bản mới, hãy kiểm tra trước khi đổi lại.')
+    }
+  } catch {
+    /* bỏ qua */
+  }
+  return fail('Việc đã thay đổi. Nhấn F5 để xem bản mới.')
+}
+
+export async function updateTaskRemote(
+  id: string,
+  patch: TaskPatch & { status?: TaskStatus; beforeId?: string | null; moveToEnd?: boolean },
+): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) return updateTask(id, patch)
+  const t = find(id)
+  if (!t || t.version == null) return fail('Không tìm thấy công việc hoặc thiếu phiên bản.')
+  if (pendingStatus.has(id)) return fail('Đang lưu thay đổi cho công việc này.')
+
+  const sourceProjectId = t.projectId
+  const body: UpdateProjectTask = { version: t.version }
+  if (patch.title !== undefined) {
+    const clean = patch.title.trim()
+    if (!clean) return fail('Tên công việc không được để trống.')
+    if (clean.length > 200) return fail('Tên công việc tối đa 200 ký tự.')
+    body.title = clean
+  }
+  if (patch.description !== undefined) body.description = patch.description.trim().slice(0, 4000)
+  if (patch.priority !== undefined) body.priority = patch.priority
+  if (patch.status !== undefined) body.status = patch.status
+  if (patch.labels !== undefined) body.labels = cleanLabels(patch.labels)
+  if (patch.due !== undefined) {
+    if (patch.due && !/^\d{4}-\d{2}-\d{2}$/.test(patch.due)) return fail('Ngày không hợp lệ.')
+    body.hasDueDate = true
+    body.dueDate = buildDueDate(patch.due, patch.time ?? t.time)
+  }
+  if (patch.time !== undefined) {
+    body.hasDueTime = true
+    body.dueTime = patch.time || null
+  }
+  if (patch.assigneeId !== undefined) {
+    body.hasAssigneeId = true
+    body.assigneeId = patch.assigneeId
+  }
+  if (patch.reviewerId !== undefined) {
+    body.hasReviewerId = true
+    body.reviewerId = patch.reviewerId
+  }
+  if (patch.projectId !== undefined && patch.projectId !== t.projectId) {
+    body.targetProjectId = Number(patch.projectId)
+  }
+  if (patch.beforeId !== undefined) {
+    if (patch.beforeId && /^\d+$/.test(patch.beforeId)) body.beforeTaskId = Number(patch.beforeId)
+    else body.moveToEnd = true
+  } else if (patch.moveToEnd) {
+    body.moveToEnd = true
+  }
+
+  const nextProjectId = patch.projectId ?? t.projectId
+  const nextStatus = patch.status ?? t.status
+  const reordering =
+    patch.beforeId !== undefined || !!patch.moveToEnd || nextStatus !== t.status || nextProjectId !== t.projectId
+  const desiredBeforeId = patch.beforeId !== undefined ? patch.beforeId : null
+
+  const prevStatus = t.status
+  const prevProjectId = t.projectId
+  const prevPriority = t.priority
+  const prevAssigneeId = t.assigneeId
+  const prevOrders = new Map<string, number>()
+  let expectedOrder: number | null = null
+
+  if (reordering) {
+    for (const item of tasks.value) {
+      if (item.projectId === prevProjectId || item.projectId === nextProjectId) {
+        prevOrders.set(item.id, item.order)
+      }
+    }
+    t.projectId = nextProjectId
+    t.status = nextStatus
+    if (patch.priority !== undefined) t.priority = patch.priority
+    if (patch.assigneeId !== undefined) t.assigneeId = patch.assigneeId
+    reorderLocalColumn(nextProjectId, nextStatus, t, desiredBeforeId)
+    expectedOrder = t.order
+  }
+
+  const { signal } = session
+  pendingStatus.add(id)
+  try {
+    const updated = await putProjectTask(sourceProjectId, id, body, signal)
+    const accepted = acceptTask(updated, signal)
+    if (body.targetProjectId || (expectedOrder !== null && updated.order !== expectedOrder)) {
+      const refreshed = await getProjectTasks(updated.projectId, signal)
+      if (!signal.aborted) {
+        for (const r of refreshed) acceptTask(r, signal)
+      }
+    } else if (reordering && accepted.ok) {
+      reorderLocalColumn(updated.projectId, updated.status, updated, desiredBeforeId)
+    }
+    return accepted
+  } catch (error) {
+    if (reordering && !signal.aborted) {
+      t.projectId = prevProjectId
+      t.status = prevStatus
+      t.priority = prevPriority
+      t.assigneeId = prevAssigneeId
+      for (const [taskId, ord] of prevOrders) {
+        const item = find(taskId)
+        if (item) item.order = ord
+      }
+    }
+    if (!signal.aborted && error instanceof ApiError && error.status === 409) {
+      return handleStaleTask(sourceProjectId, id, signal)
+    }
+    return fail(taskError(error))
+  } finally {
+    if (!signal.aborted) pendingStatus.delete(id)
+  }
+}
+
+export async function moveTaskRemote(id: string, to: MoveTarget): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) return moveTask(id, to)
+  return updateTaskRemote(id, to)
+}
+
+export async function approveTaskRemote(id: string): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) return approveTask(id)
+  const t = find(id)
+  if (!t || t.version == null) return fail('Không tìm thấy công việc.')
+  if (t.status !== 'review') return fail('Chỉ duyệt được việc đang chờ duyệt.')
+  const { signal } = session
+  pendingStatus.add(id)
+  try {
+    const updated = await postApproveTask(t.projectId, id, t.version, signal)
+    const r = acceptTask(updated, signal)
+    if (r.ok) reorderLocalColumn(updated.projectId, updated.status, updated, null)
+    return r
+  } catch (error) {
+    if (!signal.aborted && error instanceof ApiError && error.status === 409) {
+      return handleStaleTask(t.projectId, id, signal)
+    }
+    return fail(taskError(error))
+  } finally {
+    if (!signal.aborted) pendingStatus.delete(id)
+  }
+}
+
+export async function requestChangesRemote(id: string): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) return requestChanges(id)
+  const t = find(id)
+  if (!t || t.version == null) return fail('Không tìm thấy công việc.')
+  if (t.status !== 'review') return fail('Chỉ yêu cầu sửa với việc đang chờ duyệt.')
+  const { signal } = session
+  pendingStatus.add(id)
+  try {
+    const updated = await postRequestChangesTask(t.projectId, id, t.version, signal)
+    const r = acceptTask(updated, signal)
+    if (r.ok) reorderLocalColumn(updated.projectId, updated.status, updated, null)
+    return r
+  } catch (error) {
+    if (!signal.aborted && error instanceof ApiError && error.status === 409) {
+      return handleStaleTask(t.projectId, id, signal)
+    }
+    return fail(taskError(error))
+  } finally {
+    if (!signal.aborted) pendingStatus.delete(id)
+  }
+}
+
+export async function duplicateTaskRemote(id: string): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) return duplicateTask(id)
+  const t = find(id)
+  if (!t) return fail('Không tìm thấy công việc.')
+  const { signal } = session
+  try {
+    const created = await postDuplicateTask(t.projectId, id, signal)
+    return acceptTask(created, signal)
+  } catch (error) {
+    return fail(taskError(error))
+  }
+}
+
+export async function deleteTasksRemote(ids: string[]): Promise<ActionResult<number>> {
+  if (!remoteTasks.value) return ok(deleteTasks(ids))
+  const byProject = new Map<string, string[]>()
+  for (const id of ids) {
+    const t = find(id)
+    if (!t) continue
+    byProject.set(t.projectId, [...(byProject.get(t.projectId) ?? []), id])
+  }
+  if (!byProject.size) return fail('Không tìm thấy công việc để xoá.')
+
+  const { signal } = session
+  let count = 0
+  try {
+    for (const [projectId, groupIds] of byProject.entries()) {
+      if (groupIds.length === 1) {
+        await deleteProjectTask(projectId, groupIds[0], signal)
+        if (signal.aborted) return fail('Phiên đã thay đổi.')
+        tasks.value = tasks.value.filter(t => t.id !== groupIds[0])
+        count++
+      } else {
+        const res = await postBulkTasks(projectId, { action: 'delete', taskIds: groupIds.map(Number) }, signal)
+        if (signal.aborted) return fail('Phiên đã thay đổi.')
+        const deletedSet = new Set(res.deletedIds.map(String))
+        tasks.value = tasks.value.filter(t => !deletedSet.has(t.id))
+        count += deletedSet.size
+      }
+    }
+    return ok(count)
+  } catch (error) {
+    return fail(taskError(error))
+  }
+}
+
+export async function bulkUpdateTasksRemote(
+  ids: string[],
+  action: Omit<BulkTaskActionBody, 'taskIds'>,
+): Promise<ActionResult<Task[]>> {
+  const byProject = new Map<string, number[]>()
+  for (const id of ids) {
+    const t = find(id)
+    if (!t) continue
+    byProject.set(t.projectId, [...(byProject.get(t.projectId) ?? []), Number(id)])
+  }
+  if (!byProject.size) return fail('Không tìm thấy công việc đã chọn.')
+
+  const { signal } = session
+  const updatedAll: Task[] = []
+  try {
+    for (const [projectId, taskIds] of byProject.entries()) {
+      const res = await postBulkTasks(projectId, { ...action, taskIds }, signal)
+      if (signal.aborted) return fail('Phiên đã thay đổi.')
+      for (const row of res.tasks) {
+        const r = acceptTask(row, signal)
+        if (r.ok) updatedAll.push(r.value)
+      }
+    }
+    return ok(updatedAll)
+  } catch (error) {
+    return fail(taskError(error))
+  }
+}
+
+export async function restoreRemote(saved: Task[]): Promise<ActionResult<null>> {
+  if (!remoteTasks.value) {
+    restore(saved)
+    return ok(null)
+  }
+  const { signal } = session
+  try {
+    for (const copy of saved) {
+      const current = find(copy.id)
+      if (current && current.version != null) {
+        const siblings = tasks.value
+          .filter(x => x.projectId === copy.projectId && x.status === copy.status && x.id !== copy.id)
+          .sort((a, b) => a.order - b.order || a.key - b.key)
+        const before = siblings[copy.order]
+        const beforeId = before?.id ?? null
+        const row = await putProjectTask(current.projectId, current.id, {
+          version: current.version,
+          title: copy.title,
+          description: copy.description,
+          status: copy.status,
+          priority: copy.priority,
+          hasDueDate: true,
+          dueDate: buildDueDate(copy.due, copy.time),
+          hasDueTime: true,
+          dueTime: copy.time || null,
+          labels: copy.labels,
+          hasAssigneeId: true,
+          assigneeId: copy.assigneeId,
+          hasReviewerId: true,
+          reviewerId: copy.reviewerId,
+          targetProjectId: Number(copy.projectId),
+          beforeTaskId: beforeId && /^\d+$/.test(beforeId) ? Number(beforeId) : null,
+          moveToEnd: !beforeId,
+        }, signal)
+        if (acceptTask(row, signal).ok) {
+          reorderLocalColumn(row.projectId, row.status, row, beforeId)
+        }
+      } else {
+        const recreated = await postProjectTask(copy.projectId, {
+          title: copy.title,
+          description: copy.description,
+          status: copy.status,
+          priority: copy.priority,
+          assigneeId: copy.assigneeId,
+          reviewerId: copy.reviewerId,
+          labels: copy.labels,
+          dueDate: buildDueDate(copy.due, copy.time),
+          dueTime: copy.time || null,
+          subtasks: copy.subtasks.map(s => ({ title: s.title, done: s.done, assigneeId: s.assigneeId ?? null })),
+        }, signal)
+        acceptTask(recreated, signal)
+      }
+    }
+    return ok(null)
+  } catch (error) {
+    return fail(taskError(error))
+  }
+}
+
+export async function addSubtaskRemote(id: string, title: string): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) {
+    const r = addSubtask(id, title)
+    return r.ok ? ok(find(id)!) : r
+  }
+  const t = find(id)
+  if (!t) return fail('Không tìm thấy công việc.')
+  const clean = title.trim()
+  if (!clean) return fail('Nhập tên việc con.')
+  const { signal } = session
+  try {
+    const updated = await postTaskSubtask(t.projectId, id, clean.slice(0, 200), signal)
+    return acceptTask(updated, signal)
+  } catch (error) {
+    return fail(taskError(error))
+  }
+}
+
+export async function toggleSubtaskRemote(id: string, subId: string): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) {
+    toggleSubtask(id, subId)
+    return ok(find(id)!)
+  }
+  const t = find(id)
+  const s = t?.subtasks.find(x => x.id === subId)
+  if (!t || !s) return fail('Không tìm thấy việc con.')
+  const { signal } = session
+  try {
+    const updated = await patchTaskSubtask(t.projectId, id, subId, { done: !s.done }, signal)
+    return acceptTask(updated, signal)
+  } catch (error) {
+    return fail(taskError(error))
+  }
+}
+
+export async function renameSubtaskRemote(id: string, subId: string, title: string): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) {
+    const r = renameSubtask(id, subId, title)
+    return r.ok ? ok(find(id)!) : r
+  }
+  const t = find(id)
+  if (!t) return fail('Không tìm thấy công việc.')
+  const clean = title.trim()
+  if (!clean) return fail('Tên việc con không được để trống.')
+  const { signal } = session
+  try {
+    const updated = await patchTaskSubtask(t.projectId, id, subId, { title: clean.slice(0, 200) }, signal)
+    return acceptTask(updated, signal)
+  } catch (error) {
+    return fail(taskError(error))
+  }
+}
+
+export async function removeSubtaskRemote(id: string, subId: string): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) {
+    removeSubtask(id, subId)
+    return ok(find(id)!)
+  }
+  const t = find(id)
+  if (!t) return fail('Không tìm thấy công việc.')
+  const { signal } = session
+  try {
+    const updated = await deleteTaskSubtask(t.projectId, id, subId, signal)
+    return acceptTask(updated, signal)
+  } catch (error) {
+    return fail(taskError(error))
+  }
+}
+
+export async function addCommentRemote(id: string, text: string): Promise<ActionResult<Task>> {
+  if (!remoteTasks.value) {
+    const r = addComment(id, text)
+    return r.ok ? ok(find(id)!) : r
+  }
+  const t = find(id)
+  if (!t) return fail('Không tìm thấy công việc.')
+  const body = text.trim()
+  if (!body) return fail('Nhập nội dung bình luận.')
+  if (body.length > 2000) return fail('Bình luận tối đa 2000 ký tự.')
+  const { signal } = session
+  try {
+    const updated = await postTaskComment(t.projectId, id, body, signal)
+    return acceptTask(updated, signal)
+  } catch (error) {
+    return fail(taskError(error))
+  }
+}
+
+export async function shareTaskRemote(id: string, note?: string): Promise<ActionResult<ShareTaskResult>> {
+  const t = find(id)
+  if (!t) return fail('Không tìm thấy công việc.')
+  const { signal } = session
+  try {
+    const res = await postShareTask(t.projectId, id, note ? { note } : undefined, signal)
+    return ok(res)
+  } catch (error) {
+    return fail(taskError(error))
   }
 }
 
@@ -403,7 +878,13 @@ export function requestChanges(id: string): ActionResult<Task> {
 /** Dùng ở Tổng quan: bấm ô tích để xong / làm lại. */
 export function toggleDone(id: string): void {
   const t = find(id)
-  if (t) moveTask(id, { status: t.status === 'done' ? 'todo' : 'done' })
+  if (!t) return
+  const next = t.status === 'done' ? 'todo' : 'done'
+  if (remoteTasks.value) {
+    void saveTaskStatus(t, next)
+    return
+  }
+  moveTask(id, { status: next })
 }
 
 export function deleteTasks(ids: string[]): number {
@@ -552,6 +1033,14 @@ export function releaseProject(groupId: string): void {
 
 export function useTasks() {
   load(meId.value)
+  if (!realtimeBound) {
+    realtimeBound = true
+    chatRealtime.on((ev) => {
+      if (ev.type === 'TasksUpdated' && remoteTasks.value) {
+        void refreshProjectTasks(String(ev.projectId))
+      }
+    })
+  }
 
   const projectOf = (id: string) => projects.find((p) => p.id === id)
   const taskById = (id: string) => find(id)
@@ -591,20 +1080,34 @@ export function useTasks() {
     taskCode,
     createTask,
     updateTask,
+    updateTaskRemote,
     moveTask,
+    moveTaskRemote,
     setStatus,
     approveTask,
+    approveTaskRemote,
     requestChanges,
+    requestChangesRemote,
     toggleDone,
     deleteTasks,
+    deleteTasksRemote,
+    bulkUpdateTasksRemote,
     duplicateTask,
+    duplicateTaskRemote,
     snapshot,
     restore,
+    restoreRemote,
     addSubtask,
+    addSubtaskRemote,
     toggleSubtask,
+    toggleSubtaskRemote,
     renameSubtask,
+    renameSubtaskRemote,
     removeSubtask,
+    removeSubtaskRemote,
     addComment,
+    addCommentRemote,
+    shareTaskRemote,
     ensureProject,
   }
 }

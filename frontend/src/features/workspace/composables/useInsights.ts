@@ -122,6 +122,7 @@ export interface AttentionItem {
 }
 
 const ATTENTION_RANK: Record<AttentionKind, number> = { overdue: 0, today: 1, review: 2 }
+const dueKey = (due: string) => due || '9999-12-31'
 
 /** Việc cần để mắt: quá hạn → đến hạn hôm nay → đang chờ mình duyệt. Mỗi việc chỉ xuất hiện một lần. */
 export function attention(list: Task[], me: string): AttentionItem[] {
@@ -133,7 +134,9 @@ export function attention(list: Task[], me: string): AttentionItem[] {
     else if (days === 0) items.push({ kind: 'today', task })
     else if (awaitsMyReview(task, me)) items.push({ kind: 'review', task })
   }
-  return items.sort((a, b) => ATTENTION_RANK[a.kind] - ATTENTION_RANK[b.kind] || a.task.due.localeCompare(b.task.due))
+  return items.sort(
+    (a, b) => ATTENTION_RANK[a.kind] - ATTENTION_RANK[b.kind] || dueKey(a.task.due).localeCompare(dueKey(b.task.due)),
+  )
 }
 
 export interface ActivityEntry {
@@ -159,7 +162,7 @@ export function myPriorities(list: Task[], me: string): Task[] {
   const urgent = (t: Task) => (isOverdue(t) ? 0 : awaitsMyReview(t, me) ? 1 : 2)
   return list
     .filter((t) => needsMe(t, me))
-    .sort((a, b) => urgent(a) - urgent(b) || a.due.localeCompare(b.due) || prio[a.priority] - prio[b.priority])
+    .sort((a, b) => urgent(a) - urgent(b) || dueKey(a.due).localeCompare(dueKey(b.due)) || prio[a.priority] - prio[b.priority])
 }
 
 export { STATUS_ORDER }

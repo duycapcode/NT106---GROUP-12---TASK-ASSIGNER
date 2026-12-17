@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 
 import AppIcon from '@/shared/components/AppIcon.vue'
+import { useClickOutside } from '../../composables/useClickOutside'
 import { useToast } from '../../composables/useToast'
 import { formatBytes } from '../format'
 import { useGroups } from '../useGroups'
@@ -33,6 +34,8 @@ const files = ref<Attachment[]>([])
 const input = ref<HTMLTextAreaElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const emojiOpen = ref(false)
+const emojiRoot = ref<HTMLElement | null>(null)
+useClickOutside(emojiRoot, () => (emojiOpen.value = false))
 
 /* ----- Quyền gửi ----- */
 const permission = computed(() => props.historyNotice
@@ -123,6 +126,7 @@ async function send(): Promise<void> {
     }
     if (text.value === sentText) text.value = ''
     if (fileCount) files.value = files.value.slice(fileCount)
+    emojiOpen.value = false
     emit('sent', result.value)
     if (replyId === props.replyTo?.id) emit('cancelReply')
     nextTick(autoGrow)
@@ -148,7 +152,13 @@ function onKeydown(event: KeyboardEvent): void {
       return
     }
   }
-  if (event.key === 'Escape' && props.replyTo) emit('cancelReply')
+  if (event.key === 'Escape') {
+    if (emojiOpen.value) {
+      emojiOpen.value = false
+      return
+    }
+    if (props.replyTo) emit('cancelReply')
+  }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
     send()
@@ -165,24 +175,30 @@ function autoGrow(): void {
 function onInput(): void {
   autoGrow()
   updateMention()
+  store.notifyTyping(props.groupId, props.channel.id, text.value.trim().length > 0)
 }
 
 function onFiles(event: Event): void {
   const list = Array.from((event.target as HTMLInputElement).files ?? [])
   for (const f of list) {
+    if (files.value.length >= 5) {
+      toast.show('Mỗi tin nhắn đính kèm tối đa 5 tệp.', 'error')
+      break
+    }
     if (f.size > 25 * 1024 * 1024) {
       toast.show(`“${f.name}” vượt quá 25 MB.`, 'error')
       continue
     }
-    files.value.push({ name: f.name, size: f.size, kind: f.type.startsWith('image/') ? 'image' : 'file' })
+    files.value.push({ name: f.name, size: f.size, kind: f.type.startsWith('image/') ? 'image' : 'file', file: f })
   }
   ;(event.target as HTMLInputElement).value = ''
 }
 
 function addEmoji(e: string): void {
   text.value += e
-  emojiOpen.value = false
   input.value?.focus()
+  nextTick(autoGrow)
+  store.notifyTyping(props.groupId, props.channel.id, true)
 }
 
 /* ----- Đang nhập ----- */
@@ -197,6 +213,7 @@ watch(draftKey, (key, oldKey) => {
   if (oldKey) drafts.set(oldKey, text.value)
   text.value = drafts.get(key) ?? ''
   files.value = []
+  emojiOpen.value = false
   mentionQuery.value = null
   nextTick(autoGrow)
 })
@@ -267,10 +284,11 @@ defineExpose({ focus: () => input.value?.focus(), insertMention })
         data-test="composer-input"
         @input="onInput"
         @click="updateMention"
+        @blur="store.notifyTyping(groupId, channel.id, false)"
         @keydown="onKeydown"
       />
 
-      <div class="composer__emoji-wrap">
+      <div ref="emojiRoot" class="composer__emoji-wrap">
         <button
           type="button"
           class="composer__btn"

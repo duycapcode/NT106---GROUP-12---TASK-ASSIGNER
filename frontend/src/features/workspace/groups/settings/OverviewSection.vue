@@ -40,10 +40,14 @@ const dirty = computed(() =>
   color.value !== props.group.color ||
   isPublic.value !== !!props.group.isPublic,
 )
-const linkedEvent = computed(() => events.value.find((e) => e.id === props.group.eventId))
+const linkedEvent = computed(() => events.value.find((e) => e.id === props.group.eventId || e.groupId === props.group.id))
 const muted = computed({
   get: () => !!props.group.muted,
-  set: (v) => store.updateGroup(props.group.id, { muted: v }),
+  set: (v) => {
+    void store.toggleGroupMuteFromForm(props.group.id, v).then((r) => {
+      if (!r.ok) toast.show(r.error, 'error')
+    })
+  },
 })
 
 async function save(): Promise<void> {
@@ -158,7 +162,7 @@ async function leave(): Promise<void> {
 
     <section v-if="linkedEvent" class="gs-card">
       <h2 class="gs-card__title">Sự kiện liên kết</h2>
-      <p class="gs-card__desc">Nhóm này được tạo cùng một sự kiện trong Lịch. Thêm người vào sự kiện sẽ tự thêm họ vào nhóm.</p>
+      <p class="gs-card__desc">Nhóm này được tạo cùng một sự kiện trong Lịch. Người có quyền quản lý thành viên khi thêm người vào sự kiện có thể đồng bộ họ vào nhóm.</p>
       <RouterLink :to="{ name: 'calendar', query: { date: linkedEvent.date } }" class="event">
         <AppIcon name="calendar" :size="18" />
         <strong>{{ linkedEvent.title }}</strong>

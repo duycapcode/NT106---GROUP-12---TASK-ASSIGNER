@@ -27,10 +27,14 @@ const location = ref('')
 const description = ref('')
 const members = ref<string[]>([])
 const withGroup = ref(true)
+const saving = ref(false)
 const error = ref('')
 
 const editing = computed(() => !!props.event)
 const linkedGroup = computed(() => (props.event?.groupId ? groups.group(props.event.groupId) : undefined))
+const canManageGroupMembers = computed(() =>
+  linkedGroup.value ? groups.can(linkedGroup.value.id, 'MANAGE_MEMBERS') : false,
+)
 const newcomers = computed(() => (props.event ? members.value.filter((m) => !props.event!.memberIds.includes(m)).length : 0))
 
 watch(open, (isOpen) => {
@@ -45,47 +49,64 @@ watch(open, (isOpen) => {
   description.value = e?.description ?? ''
   members.value = [...(e?.memberIds ?? [])]
   withGroup.value = true
+  saving.value = false
   error.value = ''
 })
 
 function openGroup(groupId: string): void {
-  router.push({ name: 'team-channel', params: { groupId } })
+  void router.push({ name: 'team-channel', params: { groupId } })
 }
 
-function submit(): void {
+async function submit(): Promise<void> {
+  if (saving.value) return
   error.value = ''
   const input = {
     title: title.value,
     date: date.value,
     start: start.value,
     end: end.value,
+    timezone: calendar.timezone.value,
     color: color.value,
     location: location.value,
     description: description.value,
     memberIds: members.value,
   }
-  if (props.event) {
-    const r = calendar.updateEvent(props.event.id, input)
-    if (!r.ok) {
-      error.value = r.error
-      return
+  saving.value = true
+  try {
+    if (props.event) {
+      const r = await calendar.updateEventFromForm(props.event.id, input)
+      if (!r.ok) {
+        error.value = r.error
+        return
+      }
+      if (r.value.groupSyncMessage) {
+        toast.show(r.value.groupSyncMessage)
+      } else if ((r.value.addedToGroup ?? (canManageGroupMembers.value ? newcomers.value : 0)) > 0 && linkedGroup.value) {
+        const count = r.value.addedToGroup ?? newcomers.value
+        toast.show(`Đã lưu và thêm ${count} người vào nhóm.`)
+      } else {
+        toast.show('Đã lưu sự kiện.')
+      }
+    } else {
+      const r = await calendar.createEventFromForm(input, withGroup.value && members.value.length > 0)
+      if (!r.ok) {
+        error.value = r.error
+        return
+      }
+      const groupId = r.value.groupId
+      if (groupId) {
+        toast.show(`Đã tạo sự kiện và nhóm “${r.value.event.title}” với ${members.value.length} thành viên.`, 'success', {
+          label: 'Mở nhóm',
+          run: () => openGroup(groupId),
+        })
+      } else {
+        toast.show('Đã tạo sự kiện.')
+      }
     }
-    toast.show(newcomers.value && linkedGroup.value ? `Đã lưu và thêm ${newcomers.value} người vào nhóm.` : 'Đã lưu sự kiện.')
-  } else {
-    const r = calendar.createEvent(input, withGroup.value && members.value.length > 0)
-    if (!r.ok) {
-      error.value = r.error
-      return
-    }
-    const groupId = r.value.groupId
-    if (groupId) {
-      toast.show(`Đã tạo sự kiện và nhóm “${r.value.event.title}” với ${members.value.length} thành viên.`, 'success', {
-        label: 'Mở nhóm',
-        run: () => openGroup(groupId),
-      })
-    } else toast.show('Đã tạo sự kiện.')
+    open.value = false
+  } finally {
+    saving.value = false
   }
-  open.value = false
 }
 </script>
 
@@ -163,16 +184,17 @@ function submit(): void {
       </div>
       <p v-else-if="linkedGroup" class="linked">
         <AppIcon name="link" :size="15" /> Liên kết với nhóm <strong>{{ linkedGroup.name }}</strong>.
-        <template v-if="newcomers"> {{ newcomers }} người mới sẽ được thêm vào nhóm.</template>
+        <template v-if="newcomers && canManageGroupMembers"> {{ newcomers }} người mới sẽ được thêm vào nhóm.</template>
+        <template v-else-if="newcomers"> Bạn không có quyền thêm thành viên nhóm, nên thay đổi chỉ cập nhật trên Lịch.</template>
       </p>
 
       <p v-if="error" class="error" role="alert" data-test="event-error">{{ error }}</p>
     </form>
 
     <template #footer>
-      <BaseButton variant="secondary" class="ws-btn-auto" @click="open = false">Huỷ</BaseButton>
-      <BaseButton type="submit" form="event-form" class="ws-btn-auto" data-test="event-submit">
-        {{ editing ? 'Lưu thay đổi' : withGroup && members.length ? 'Tạo sự kiện & nhóm' : 'Tạo sự kiện' }}
+      <BaseButton variant="secondary" class="ws-btn-auto" :disabled="saving" @click="open = false">Huỷ</BaseButton>
+      <BaseButton type="submit" form="event-form" class="ws-btn-auto" :disabled="saving" data-test="event-submit">
+        {{ saving ? 'Đang lưu…' : editing ? 'Lưu thay đổi' : withGroup && members.length ? 'Tạo sự kiện & nhóm' : 'Tạo sự kiện' }}
       </BaseButton>
     </template>
   </BaseModal>

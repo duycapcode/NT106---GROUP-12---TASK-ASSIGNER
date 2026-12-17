@@ -1,6 +1,7 @@
 import { getClient } from '@/features/auth/services/supabaseAuthService'
 
-const API_BASE_URL = 'http://localhost:7000/api'
+export const API_ORIGIN = 'http://localhost:7000'
+const API_BASE_URL = `${API_ORIGIN}/api`
 
 export class ApiError extends Error {
     readonly status: number
@@ -12,22 +13,33 @@ export class ApiError extends Error {
     }
 }
 
-export async function apiFetch(endpoint: string, options: RequestInit = {}) {
-    // 1. Lấy session hiện tại từ Supabase
+export async function getAccessToken(): Promise<string> {
     const { data: sessionData, error } = await getClient().auth.getSession()
-
-    if (error) {
-        throw error
-    }
-
-    // 2. Lấy JWT
+    if (error) throw error
     const accessToken = sessionData.session?.access_token
+    if (!accessToken) throw new Error('User chưa đăng nhập')
+    return accessToken
+}
 
-    if (!accessToken) {
-        throw new Error('User chưa đăng nhập')
+async function throwIfError(response: Response): Promise<void> {
+    if (response.ok) return
+    const raw = (await response.text()).trim()
+    let detail = raw
+    if (raw.startsWith('{') || raw.startsWith('"')) {
+        try {
+            const parsed = JSON.parse(raw)
+            detail = typeof parsed === 'string'
+                ? parsed
+                : (parsed?.detail ?? parsed?.title ?? parsed?.message ?? raw)
+        } catch {
+            // Giữ nguyên raw nếu không parse được JSON
+        }
     }
+    throw new ApiError(response.status, detail || `API Error: ${response.status} ${response.statusText}`)
+}
 
-    // 3. Gửi request đến ASP.NET
+export async function apiFetch(endpoint: string, options: RequestInit = {}) {
+    const accessToken = await getAccessToken()
     const response = await fetch(`${API_BASE_URL}${endpoint}`, {
         ...options,
         headers: {
@@ -37,27 +49,37 @@ export async function apiFetch(endpoint: string, options: RequestInit = {}) {
         },
     })
 
-    // 4. Xử lý response
-        // 4. Xử lý response
-    if (!response.ok) {
-        const raw = (await response.text()).trim()
-        let detail = raw
-        if (raw.startsWith('{') || raw.startsWith('"')) {
-            try {
-                const parsed = JSON.parse(raw)
-                detail = typeof parsed === 'string'
-                    ? parsed
-                    : (parsed?.detail ?? parsed?.title ?? parsed?.message ?? raw)
-            } catch {
-                // Giữ nguyên raw nếu không parse được JSON
-            }
-        }
-        throw new ApiError(response.status, detail || `API Error: ${response.status} ${response.statusText}`)
-    }
-
-    if (response.status === 204) {
-        return null
-    }
-
+    await throwIfError(response)
+    if (response.status === 204) return null
     return response.json()
+}
+
+export async function apiFetchForm(endpoint: string, body: FormData, options: RequestInit = {}) {
+    const accessToken = await getAccessToken()
+    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+        ...options,
+        method: options.method ?? 'POST',
+        body,
+        headers: {
+            ...options.headers,
+            Authorization: `Bearer ${accessToken}`,
+        },
+    })
+
+    await throwIfError(response)
+    if (response.status === 204) return null
+    return response.json()
+}
+
+export async function apiFetchBlob(endpoint: string, signal?: AbortSignal): Promise<Blob> {
+    const accessToken = await getAccessToken()
+    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+        signal,
+        headers: {
+            Authorization: `Bearer ${accessToken}`,
+        },
+    })
+
+    await throwIfError(response)
+    return response.blob()
 }

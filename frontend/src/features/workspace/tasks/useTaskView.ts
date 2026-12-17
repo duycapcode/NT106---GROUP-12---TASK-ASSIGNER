@@ -3,6 +3,7 @@ import { loadJSON, saveJSON } from '../composables/storage'
 import { PRIORITY_ORDER, PRIORITY_SHORT, STATUS_ORDER } from '../data/constants'
 import { AI_BOT_ID, PEOPLE } from '../groups/data'
 import { useGroups } from '../groups/useGroups'
+import type { ServerTask } from '@/services/TaskService'
 import type { Task, TaskPriority, TaskStatus } from '../types'
 import { normalize } from './taskFormat'
 import { meId, projects, remoteTasks, tasks } from './taskStore'
@@ -48,12 +49,6 @@ const filters = reactive({
   status: null as TaskStatus | null,
 })
 
-watch(remoteTasks, remote => {
-  if (!remote) return
-  filters.priority = null
-  if (prefs.groupBy === 'priority') prefs.groupBy = 'project'
-}, { immediate: true })
-
 const sort = reactive({ key: 'order' as SortKey, dir: 1 as 1 | -1 })
 
 /** Giá trị điền sẵn khi mở form tạo việc từ một cột / làn. */
@@ -88,6 +83,19 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = { high: '#ff8a5c', medium:
 export function useTaskView() {
   const groups = useGroups()
 
+  watch(
+    tasks,
+    (list) => {
+      if (!remoteTasks.value) return
+      const collected: { userId: string; username: string }[] = []
+      for (const t of list as ServerTask[]) {
+        if (t.taskPeople?.length) collected.push(...t.taskPeople)
+      }
+      if (collected.length) groups.registerPeople(collected)
+    },
+    { immediate: true },
+  )
+
   const nameOf = (id: string | null) => (id ? groups.person(id).name : 'Chưa giao')
 
   /** Thành viên có thể nhận việc trong một dự án (theo nhóm tương ứng; không gồm bot AI). */
@@ -99,7 +107,18 @@ export function useTaskView() {
   }
 
   /** Mọi người trong danh bạ (dùng cho thao tác hàng loạt). */
-  const everyone = computed(() => sortPeople([meId.value, ...PEOPLE.filter((p) => !p.bot).map((p) => p.id)]))
+  const everyone = computed(() => {
+    if (remoteTasks.value) {
+      const ids = new Set<string>([meId.value])
+      for (const g of groups.groups.value) {
+        for (const m of g.members) {
+          if (m.userId !== AI_BOT_ID) ids.add(m.userId)
+        }
+      }
+      return sortPeople([...ids])
+    }
+    return sortPeople([meId.value, ...PEOPLE.filter((p) => !p.bot).map((p) => p.id)])
+  })
 
   function sortPeople(ids: string[]): string[] {
     return [...ids].sort((a, b) =>
@@ -224,7 +243,7 @@ export function useTaskView() {
 
   /** Thẻ của một ô (làn × trạng thái) trên bảng, theo thứ tự kéo thả. */
   function cell(lane: Lane, status: TaskStatus): Task[] {
-    return lane.tasks.filter((t) => t.status === status).sort((a, b) => a.order - b.order)
+    return lane.tasks.filter((t) => t.status === status).sort((a, b) => a.order - b.order || a.key - b.key)
   }
 
   /** Việc của một làn ở chế độ danh sách (đã sắp xếp; ẩn việc hoàn tất nếu chưa mở). */
@@ -247,9 +266,9 @@ export function useTaskView() {
       case 'due':
         return d * a.due.localeCompare(b.due) || PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]
       case 'status':
-        return d * (STATUS_RANK[a.status] - STATUS_RANK[b.status]) || a.order - b.order
+        return d * (STATUS_RANK[a.status] - STATUS_RANK[b.status]) || a.order - b.order || a.key - b.key
       default:
-        return STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.order - b.order
+        return STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.order - b.order || a.key - b.key
     }
   }
 

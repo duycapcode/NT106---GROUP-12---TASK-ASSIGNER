@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { useAuth } from '@/features/auth/composables/useAuth'
-import AppIcon from '@/shared/components/AppIcon.vue'
+import { searchWorkspace, type WorkspaceSearchResult } from '@/services/SearchService'
+import AppIcon, { type IconName } from '@/shared/components/AppIcon.vue'
 import { normalizeText as normalize } from '@/shared/utils/text'
+import { useCalendar } from '../calendar/useCalendar'
 import { useClickOutside } from '../composables/useClickOutside'
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
+import type { AppNotification, NotificationKind } from '../types'
 import { timeAgo } from '../utils/format'
 import UserAvatar from './UserAvatar.vue'
 
@@ -16,7 +19,19 @@ const route = useRoute()
 const router = useRouter()
 const { logout } = useAuth()
 const { profile, initials, isGuest } = useProfile()
-const { tasks, projects, projectName, notifications, unreadCount, markAllNotificationsRead } = useWorkspace()
+const { events } = useCalendar()
+const {
+  tasks,
+  projects,
+  projectName,
+  notifications,
+  notificationsLoading,
+  unreadCount,
+  refreshNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
+  removeNotification,
+} = useWorkspace()
 
 const isHome = computed(() => route.name === 'overview')
 
@@ -27,32 +42,224 @@ const searchBox = ref<HTMLElement | null>(null)
 const searchListId = useId()
 useClickOutside(searchBox, () => (searchOpen.value = false))
 
-const results = computed(() => {
-  const q = normalize(query.value.trim())
-  if (!q) return []
-  const projectHits = projects
-    .filter((p) => normalize(p.name).includes(q))
-    .map((p) => ({ id: `p-${p.id}`, title: p.name, meta: 'Dự án', to: { name: 'tasks', query: { scope: p.id } } }))
-  const taskHits = tasks.value
-    .filter((t) => normalize(t.title).includes(q) || `tf-${t.key}`.includes(q.replace(/\s+/g, '')))
-    .map((t) => ({
-      id: `t-${t.id}`,
-      title: t.title,
-      meta: `TF-${t.key} · ${projectName(t.projectId)}`,
-      to: { name: 'tasks', query: { task: `TF-${t.key}` } },
-    }))
-  return [...projectHits, ...taskHits].slice(0, 6)
+const remoteResults = ref<WorkspaceSearchResult | null>(null)
+const searchLoading = ref(false)
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+let searchAbort: AbortController | null = null
+
+watch(
+  [query, isGuest],
+  ([raw, guest]) => {
+    if (searchTimer) {
+      clearTimeout(searchTimer)
+      searchTimer = null
+    }
+    searchAbort?.abort()
+    searchAbort = null
+
+    const q = raw.trim()
+    if (!q || guest) {
+      remoteResults.value = null
+      searchLoading.value = false
+      return
+    }
+
+    searchLoading.value = true
+    const ctrl = new AbortController()
+    searchAbort = ctrl
+    searchTimer = setTimeout(() => {
+      void searchWorkspace(q, 5, ctrl.signal)
+        .then((res) => {
+          if (ctrl.signal.aborted) return
+          remoteResults.value = res
+        })
+        .catch(() => {
+          if (ctrl.signal.aborted) return
+          remoteResults.value = null
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) searchLoading.value = false
+        })
+    }, 220)
+  },
+)
+
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchAbort?.abort()
+})
+
+interface SearchItem {
+  id: string
+  title: string
+  meta: string
+  to: RouteLocationRaw
+}
+
+interface SearchGroup {
+  key: string
+  label: string
+  items: SearchItem[]
+}
+
+const searchGroups = computed<SearchGroup[]>(() => {
+  const raw = query.value.trim()
+  if (!raw) return []
+
+  if (isGuest.value) {
+    const q = normalize(raw)
+    const compact = q.replace(/\s+/g, '')
+    const groups: SearchGroup[] = []
+
+    const projectHits: SearchItem[] = projects
+      .filter((p) => normalize(p.name).includes(q))
+      .slice(0, 5)
+      .map((p) => ({
+        id: `p-${p.id}`,
+        title: p.name,
+        meta: 'Nhóm',
+        to: { name: 'tasks', query: { scope: p.id } },
+      }))
+    if (projectHits.length) groups.push({ key: 'projects', label: 'Nhóm', items: projectHits })
+
+    const taskHits: SearchItem[] = tasks.value
+      .filter((t) => normalize(t.title).includes(q) || `tf-${t.key}`.includes(compact))
+      .slice(0, 5)
+      .map((t) => ({
+        id: `t-${t.id}`,
+        title: t.title,
+        meta: `TF-${t.key} · ${projectName(t.projectId)}`,
+        to: { name: 'tasks', query: { task: `TF-${t.key}` } },
+      }))
+    if (taskHits.length) groups.push({ key: 'tasks', label: 'Công việc', items: taskHits })
+
+    const eventHits: SearchItem[] = events.value
+      .filter((e) => normalize(e.title).includes(q) || normalize(e.location).includes(q))
+      .slice(0, 5)
+      .map((e) => ({
+        id: `ev-${e.id}`,
+        title: e.title,
+        meta: e.location ? `${e.date} · ${e.location}` : e.date,
+        to: { name: 'calendar', query: { date: e.date } },
+      }))
+    if (eventHits.length) groups.push({ key: 'events', label: 'Sự kiện', items: eventHits })
+
+    return groups
+  }
+
+  const r = remoteResults.value
+  if (!r) return []
+  const groups: SearchGroup[] = []
+
+  if (r.projects.length) {
+    groups.push({
+      key: 'projects',
+      label: 'Nhóm',
+      items: r.projects.map((p) => ({
+        id: `p-${p.projectId}`,
+        title: p.name,
+        meta: 'Nhóm',
+        to: { name: 'team-channel', params: { groupId: String(p.projectId) } },
+      })),
+    })
+  }
+  if (r.tasks.length) {
+    groups.push({
+      key: 'tasks',
+      label: 'Công việc',
+      items: r.tasks.map((t) => ({
+        id: `t-${t.taskId}`,
+        title: t.title,
+        meta: `TF-${t.taskId} · ${t.projectName}`,
+        to: { name: 'tasks', query: { task: `TF-${t.taskId}` } },
+      })),
+    })
+  }
+  if (r.members.length) {
+    groups.push({
+      key: 'members',
+      label: 'Thành viên',
+      items: r.members.map((m) => ({
+        id: `m-${m.userId}`,
+        title: m.nickname || m.username,
+        meta: [m.jobTitle, m.projectName].filter(Boolean).join(' · ') || 'Thành viên',
+        to: { name: 'team-channel', params: { groupId: String(m.projectId) } },
+      })),
+    })
+  }
+  if (r.messages.length) {
+    groups.push({
+      key: 'messages',
+      label: 'Tin nhắn',
+      items: r.messages.map((m) => ({
+        id: `msg-${m.messageId}`,
+        title: m.snippet || '(Tệp đính kèm)',
+        meta: `${m.authorName} · #${m.channelName} · ${m.projectName}`,
+        to: { name: 'team-channel', params: { groupId: String(m.projectId), channelId: String(m.channelId) } },
+      })),
+    })
+  }
+  if (r.events.length) {
+    groups.push({
+      key: 'events',
+      label: 'Sự kiện',
+      items: r.events.map((e) => ({
+        id: `ev-${e.eventId}`,
+        title: e.title,
+        meta: e.location ? `${e.date} · ${e.location}` : e.date,
+        to: { name: 'calendar', query: { date: e.date } },
+      })),
+    })
+  }
+
+  return groups
 })
 
 function openResult(): void {
   searchOpen.value = false
   query.value = ''
+  remoteResults.value = null
 }
 
 /* ----- Thông báo & menu tài khoản ----- */
 const notifOpen = ref(false)
 const notifBox = ref<HTMLElement | null>(null)
 useClickOutside(notifBox, () => (notifOpen.value = false))
+
+const unreadBadge = computed(() => (unreadCount.value > 99 ? '99+' : String(unreadCount.value)))
+
+function toggleNotif(): void {
+  notifOpen.value = !notifOpen.value
+  if (notifOpen.value) void refreshNotifications(false)
+}
+
+const NOTIF_ICONS: Record<NotificationKind, IconName> = {
+  mention: 'at',
+  due_reminder: 'clock',
+  calendar: 'calendar',
+  comment: 'message',
+  task: 'check-square',
+}
+
+function notifIcon(kind?: NotificationKind): IconName {
+  return kind ? NOTIF_ICONS[kind] : 'check-square'
+}
+
+function openNotification(n: AppNotification): void {
+  markNotificationRead(n.id)
+  notifOpen.value = false
+  if (n.taskId) {
+    void router.push({ name: 'tasks', query: { task: `TF-${n.taskId}` } })
+  } else if (n.projectId && n.channelId) {
+    void router.push({ name: 'team-channel', params: { groupId: n.projectId, channelId: n.channelId } })
+  } else if (n.eventDate) {
+    void router.push({ name: 'calendar', query: { date: n.eventDate } })
+  } else if (n.eventId) {
+    void router.push({ name: 'calendar' })
+  } else if (n.projectId) {
+    void router.push({ name: 'team-channel', params: { groupId: n.projectId } })
+  }
+}
 
 const userOpen = ref(false)
 const userBox = ref<HTMLElement | null>(null)
@@ -87,29 +294,36 @@ async function onLogout(): Promise<void> {
         v-model="query"
         type="search"
         class="topbar__search-input"
-        placeholder="Tìm việc, dự án hoặc thành viên…"
+        placeholder="Tìm việc, nhóm, thành viên, tin nhắn…"
         aria-label="Tìm kiếm"
         role="combobox"
-        :aria-expanded="searchOpen && !!query"
+        :aria-expanded="searchOpen && !!query.trim()"
         :aria-controls="searchListId"
         @focus="searchOpen = true"
         @input="searchOpen = true"
+        @keydown.escape="searchOpen = false"
       />
       <div v-if="searchOpen && query.trim()" :id="searchListId" class="dropdown topbar__results" role="listbox">
-        <p v-if="!results.length" class="dropdown__empty">Không tìm thấy kết quả cho “{{ query }}”.</p>
-        <RouterLink
-          v-for="item in results"
-          :key="item.id"
-          :to="item.to"
-          class="dropdown__item dropdown__item--link"
-          role="option"
-          aria-selected="false"
-          data-test="search-result"
-          @click="openResult"
-        >
-          <strong>{{ item.title }}</strong>
-          <span>{{ item.meta }}</span>
-        </RouterLink>
+        <p v-if="searchLoading && !searchGroups.length" class="dropdown__empty">Đang tìm…</p>
+        <p v-else-if="!searchGroups.length" class="dropdown__empty">Không tìm thấy kết quả cho “{{ query }}”.</p>
+        <template v-else>
+          <div v-for="group in searchGroups" :key="group.key" class="search-group">
+            <p class="search-group__label">{{ group.label }}</p>
+            <RouterLink
+              v-for="item in group.items"
+              :key="item.id"
+              :to="item.to"
+              class="dropdown__item dropdown__item--link"
+              role="option"
+              aria-selected="false"
+              data-test="search-result"
+              @click="openResult"
+            >
+              <strong>{{ item.title }}</strong>
+              <span>{{ item.meta }}</span>
+            </RouterLink>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -120,10 +334,10 @@ async function onLogout(): Promise<void> {
           class="ws-icon-btn"
           :aria-label="`Thông báo${unreadCount ? `, ${unreadCount} chưa đọc` : ''}`"
           :aria-expanded="notifOpen"
-          @click="notifOpen = !notifOpen"
+          @click="toggleNotif"
         >
           <AppIcon name="bell" :size="19" />
-          <span v-if="unreadCount" class="topbar__dot" />
+          <span v-if="unreadCount" class="topbar__badge" data-test="notif-badge">{{ unreadBadge }}</span>
         </button>
         <div v-if="notifOpen" class="dropdown topbar__panel">
           <div class="dropdown__head">
@@ -132,10 +346,37 @@ async function onLogout(): Promise<void> {
               Đánh dấu đã đọc
             </button>
           </div>
-          <div v-for="n in notifications" :key="n.id" class="dropdown__item" :class="{ 'is-unread': !n.read }">
-            <strong>{{ n.title }}</strong>
-            <span>{{ n.body }}</span>
-            <small>{{ timeAgo(n.at) }}</small>
+          <p v-if="notificationsLoading && !notifications.length" class="dropdown__empty">Đang tải thông báo…</p>
+          <p v-else-if="!notifications.length" class="dropdown__empty">Chưa có thông báo nào.</p>
+          <div v-else class="notif-list">
+            <div
+              v-for="n in notifications"
+              :key="n.id"
+              class="dropdown__item notif-item"
+              :class="{ 'is-unread': !n.read }"
+              role="button"
+              tabindex="0"
+              @click="openNotification(n)"
+              @keydown.enter="openNotification(n)"
+            >
+              <span class="notif-item__icon" aria-hidden="true">
+                <AppIcon :name="notifIcon(n.kind)" :size="16" />
+              </span>
+              <div class="notif-item__body">
+                <strong>{{ n.title }}</strong>
+                <span v-if="n.body">{{ n.body }}</span>
+                <small>{{ timeAgo(n.at) }}</small>
+              </div>
+              <button
+                type="button"
+                class="notif-item__del"
+                aria-label="Xóa thông báo"
+                title="Xóa thông báo"
+                @click.stop="removeNotification(n.id)"
+              >
+                <AppIcon name="x" :size="14" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -274,15 +515,20 @@ async function onLogout(): Promise<void> {
   position: relative;
 }
 
-.topbar__dot {
+.topbar__badge {
   position: absolute;
-  top: 0.625rem;
-  right: 0.6875rem;
-  width: 0.5rem;
-  height: 0.5rem;
-  border: 2px solid var(--ws-surface);
-  border-radius: 50%;
+  top: 0.25rem;
+  right: 0.2rem;
+  min-width: 1.0625rem;
+  height: 1.0625rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
   background: var(--ws-danger);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1.0625rem;
+  text-align: center;
 }
 
 .topbar__user {
@@ -342,11 +588,103 @@ async function onLogout(): Promise<void> {
 .topbar__results {
   right: 0;
   left: 0;
+  max-height: 26rem;
+  overflow-y: auto;
+}
+
+.search-group + .search-group {
+  margin-top: 0.25rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--ws-border);
+}
+
+.search-group__label {
+  margin: 0;
+  padding: 0.375rem 0.625rem 0.25rem;
+  color: var(--ws-text-3);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .topbar__panel {
   right: 0;
-  width: 21rem;
+  width: 22.5rem;
+}
+
+.notif-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  max-height: 26rem;
+  overflow-y: auto;
+}
+
+.notif-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.625rem;
+  cursor: pointer;
+}
+
+.notif-item:hover {
+  background: var(--ws-surface-2);
+}
+
+.notif-item__icon {
+  display: grid;
+  place-items: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 0.5rem;
+  background: var(--ws-surface-2);
+  color: var(--ws-accent-text);
+  flex: none;
+}
+
+.notif-item.is-unread .notif-item__icon {
+  background: var(--ws-accent);
+  color: var(--ws-on-accent, #fff);
+}
+
+.notif-item__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.notif-item__body strong,
+.notif-item__body span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notif-item__del {
+  display: grid;
+  place-items: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--ws-text-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.notif-item:hover .notif-item__del,
+.notif-item:focus-within .notif-item__del {
+  opacity: 1;
+}
+
+.notif-item__del:hover {
+  background: var(--ws-surface-3);
+  color: var(--ws-text);
 }
 
 .topbar__panel--menu {
