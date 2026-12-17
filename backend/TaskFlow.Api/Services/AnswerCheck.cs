@@ -12,21 +12,24 @@ namespace TaskFlow.Api.Services;
 /// </summary>
 public static class AnswerCheck
 {
-    public record TaskFact(int Code, string Due, string? Assignee, string? Title = null);
+    public record TaskFact(int Code, string Due, string? Assignee, string? Title = null, string? Status = null);
 
     // Dòng việc do frontend dựng (groupAiService.tasksContext): "- TF-159 | tên | trạng thái | còn 1 ngày (hạn 18/12) | Minh Khoa"
-    private static readonly Regex TaskLine = new(@"^\s*-\s*TF-(\d+)\s*\|\s*([^|]+?)\s*\|.*\(hạn (\d{1,2}/\d{1,2})\)\s*\|\s*([^|]+?)\s*$", RegexOptions.Multiline);
+    private static readonly Regex TaskLine = new(@"^\s*-\s*TF-(\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|.*\(hạn (\d{1,2}/\d{1,2})\)\s*\|\s*([^|]+?)\s*$", RegexOptions.Multiline);
     private static readonly Regex Code = new(@"\bTF-?\s?(\d+)\b", RegexOptions.IgnoreCase);
     private static readonly Regex Date = new(@"\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\b");
     private static readonly Regex ClauseSplit = new(@"\n|(?<=[.;!?])\s+");
+    private const string CodeItem = @"TF-?\s?\d+(?:\s*\([^)]*\))?";
+    // Cụm mã việc (có thể kèm tên trong ngoặc) rồi "do/của/giao cho" + tên người
+    private static readonly Regex Owned = new($@"((?:{CodeItem}\s*(?:,|và)\s*)+{CodeItem})\s+(?:đều\s+)?(?:do|của|thuộc về|giao cho)\s+([^.,;:!?\n]+)", RegexOptions.IgnoreCase);
     private static readonly HashSet<string> Pronouns = new() { "bạn", "tôi", "mình", "anh", "chị", "em", "ai", "khách", "nhóm" };
 
     public static List<TaskFact> ParseTasks(string? tasks)
     {
         if (string.IsNullOrWhiteSpace(tasks)) return new();
         return TaskLine.Matches(tasks)
-            .Select(m => new TaskFact(int.Parse(m.Groups[1].Value), Dd(m.Groups[3].Value),
-                m.Groups[4].Value is "chưa giao" ? null : m.Groups[4].Value.Trim(), m.Groups[2].Value.Trim()))
+            .Select(m => new TaskFact(int.Parse(m.Groups[1].Value), Dd(m.Groups[4].Value),
+                m.Groups[5].Value is "chưa giao" ? null : m.Groups[5].Value.Trim(), m.Groups[2].Value.Trim(), m.Groups[3].Value.Trim()))
             .ToList();
     }
 
@@ -71,11 +74,28 @@ public static class AnswerCheck
                 var dd = Dd($"{d.Groups[1].Value}/{d.Groups[2].Value}");
                 if (dd != t.Due && dd != todayDd) issues.Add($"hạn của TF-{t.Code} là {t.Due}, không phải {dd}");
             }
+            if (t.Status is not null && StatusClaim(clause, t.Status) is { } claim)
+                issues.Add($"TF-{t.Code} đang ở trạng thái {t.Status}, không phải {claim}");
+            if (TimeClaim(clause, t.Due, todayDd) is { } time)
+                issues.Add($"TF-{t.Code} {time}");
             if (asked.Count != 1)
                 foreach (var p in PeopleIn(clause, names))
                     if (!Same(t.Assignee, p))
                         issues.Add($"{p} không làm TF-{t.Code} (người làm: {t.Assignee ?? "chưa giao"})");
         }
+        // "TF-157 và TF-162 do Minh Khoa…": mọi mã trong cụm phải là việc của người đó
+        if (asked.Count != 1)
+            foreach (Match m in Owned.Matches(answer))
+            {
+                var owner = m.Groups[2].Value.ToLowerInvariant();
+                var who = PeopleIn(m.Groups[2].Value, names).FirstOrDefault(p =>
+                    new[] { p, p.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)[^1] }
+                        .Any(w => owner.StartsWith(w.ToLowerInvariant())));
+                if (who is null) continue;
+                foreach (var c in Codes(m.Groups[1].Value))
+                    if (byCode.TryGetValue(c, out var t) && !Same(t.Assignee, who))
+                        issues.Add($"{who} không làm TF-{c} (người làm: {t.Assignee ?? "chưa giao"})");
+            }
         return issues.Distinct().ToList();
     }
 
@@ -92,6 +112,42 @@ public static class AnswerCheck
         var byGiven = people.Where(p => p.Trim().Contains(' ')
             && Has(lower, p.ToLowerInvariant().Normalize(NormalizationForm.FormC).Split(' ', StringSplitOptions.RemoveEmptyEntries)[^1])).ToList();
         return byGiven.Count == 1 ? byGiven : new List<string>();
+    }
+
+    /// <summary>Câu khẳng định trạng thái trái với dữ liệu (đã xong / chờ duyệt / chưa bắt đầu); bỏ qua "đang làm"
+    /// vì "Huy đang làm TF-157" thường chỉ có nghĩa là phụ trách.</summary>
+    public static string? StatusClaim(string clause, string status)
+    {
+        var s = Norm(status);
+        // Bỏ phủ định và lời khuyên ("chưa xong", "gửi chờ duyệt", "chuyển sang chờ duyệt")
+        var t = " " + Regex.Replace(Norm(clause), @"[^\p{L}\p{N}]+", " ") + " ";
+        t = Regex.Replace(t, " chua (xong|hoan tat|hoan thanh) ", " ");
+        t = Regex.Replace(t, " (gui|nop|chuyen sang|de|roi) cho duyet ", " ");
+        if (Regex.IsMatch(t, " (da xong|xong roi|da hoan tat|da hoan thanh|trang thai hoan tat) ") && s != "hoan tat") return "đã xong";
+        if (Regex.IsMatch(t, " cho (duyet|ban duyet|toi duyet) ") && s != "cho duyet") return "chờ duyệt";
+        if (t.Contains(" chua bat dau ") && s != "can lam") return "chưa bắt đầu";
+        return null;
+    }
+
+    /// <summary>Câu nói về thời hạn trái với dữ liệu: "đã hết hạn" khi chưa trễ, "hạn hôm nay/ngày mai" khi không phải.</summary>
+    public static string? TimeClaim(string clause, string due, string today)
+    {
+        var t = " " + Regex.Replace(Norm(clause), @"[^\p{L}\p{N}]+", " ") + " ";
+        var left = DaysLeft(today, due);
+        const string dueWord = "(han|han chot|het han|den han|chot)( la| vao)?";
+        if (Regex.IsMatch(t, " (da het han|da qua han|da tre han|bi tre han|dang tre han|da bi tre) ") && left >= 0)
+            return $"chưa trễ hạn (hạn {due})";
+        if (Regex.IsMatch(t, $" {dueWord} hom nay ") && left != 0) return $"hạn là {due}, không phải hôm nay";
+        if (Regex.IsMatch(t, $" {dueWord} ngay mai ") && left != 1) return $"hạn là {due}, không phải ngày mai";
+        return null;
+    }
+
+    /// <summary>Số ngày từ hôm nay tới hạn, cả hai dạng dd/mm (qua năm mới vẫn đúng).</summary>
+    private static int DaysLeft(string today, string due)
+    {
+        static int Day(string dm) { var p = dm.Split('/'); return new DateTime(2001, int.Parse(p[1]), int.Parse(p[0])).DayOfYear; }
+        var n = Day(due) - Day(today);
+        return n > 182 ? n - 365 : n < -182 ? n + 365 : n;
     }
 
     public static string RetryNote(IEnumerable<string> issues) =>

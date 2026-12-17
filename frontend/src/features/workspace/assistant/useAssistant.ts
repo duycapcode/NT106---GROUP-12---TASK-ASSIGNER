@@ -6,6 +6,7 @@ import { useGroups } from '../groups/useGroups'
 import { factAnswer } from './assistantFacts'
 import { checkAnswer, retryNote, unsureText } from './answerCheck'
 import { shortDate } from '../tasks/taskFormat'
+import { STATUS_LABELS } from '../data/constants'
 import { todayISO } from '../utils/format'
 import { describeAssistantError, streamChat, warmUp as requestWarmUp, type ChatTurn } from './assistantService'
 
@@ -23,6 +24,8 @@ export interface AssistantMessage {
   /** greeting/quick: do code tạo; ai: do AI viết; error: báo lỗi (không gửi lại cho AI) */
   kind: 'greeting' | 'quick' | 'ai' | 'error' | 'user'
   streaming?: boolean
+  /** Câu trả lời của AI chưa soát xong với dữ liệu: hiện mờ kèm "Đang soát…" */
+  checking?: boolean
 }
 
 /** Số tin gần nhất gửi kèm cho AI để nó hiểu ngữ cảnh (model nhỏ đọc prompt dài rất chậm). */
@@ -42,7 +45,7 @@ function load(uid: string): void {
   loadedFor = uid
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey(uid)) ?? '[]') as AssistantMessage[]
-    messages.value = Array.isArray(saved) ? saved.map((m) => ({ ...m, streaming: false })) : []
+    messages.value = Array.isArray(saved) ? saved.map((m) => ({ ...m, streaming: false, checking: false })) : []
   } catch {
     messages.value = []
   }
@@ -74,6 +77,9 @@ export function matchQuick(question: string): QuickKind | null {
   const hit = (Object.keys(QUICK_LABELS) as QuickKind[]).find((k) => normalize(QUICK_LABELS[k]) === q)
   return hit ?? null
 }
+
+/** Hiện thay cho câu trả lời đầu khi nó không khớp dữ liệu, trong lúc chờ AI trả lời lại */
+export const RETRYING = 'Câu trả lời vừa rồi có chỗ chưa khớp dữ liệu, mình đang trả lời lại…'
 
 /** Nạp model lại sau mỗi khoảng này là đủ, vì backend giữ model trong RAM 30 phút. */
 export const WARMUP_EVERY_MS = 5 * 60 * 1000
@@ -114,6 +120,7 @@ export function useAssistant() {
         code: t.key,
         title: t.title,
         due: shortDate(t.due),
+        status: STATUS_LABELS[t.status],
         assignee: t.assigneeId ? nameOf(t.assigneeId) : null,
         reviewer: t.reviewerId ? nameOf(t.reviewerId) : null,
       })),
@@ -166,19 +173,24 @@ export function useAssistant() {
     // Chỉ gửi việc của người khác khi câu hỏi (hoặc câu hỏi ngay trước) nhắc tới nhóm
     const recentAsks = turns.filter((t) => t.role === 'user').slice(-2).map((t) => t.content).join('\n')
     const includeTeam = needsTeam(recentAsks, store.tasks.value, store.meId.value)
-    const reply = push({ role: 'bot', kind: 'ai', text: '', streaming: true })
+    const reply = push({ role: 'bot', kind: 'ai', text: '', streaming: true, checking: true })
     lastWarmUp = Date.now()
 
     busy.value = true
     const ac = new AbortController()
     controller.value = ac
-    const run = (history: ChatTurn[]) =>
+    // replaceFirst: chữ đầu tiên của lần trả lời mới thay cho dòng báo "đang trả lời lại"
+    const run = (history: ChatTurn[], replaceFirst = false) =>
       streamChat({
         messages: history,
         context: contextFor(includeTeam),
         userName: profile.value.displayName,
         signal: ac.signal,
         onChunk: (t) => {
+          if (replaceFirst) {
+            reply.text = ''
+            replaceFirst = false
+          }
           reply.text += t
         },
       })
@@ -188,8 +200,9 @@ export function useAssistant() {
       let issues = reply.text.trim() ? verify(q, reply.text) : []
       if (issues.length) {
         const first = reply.text
-        reply.text = ''
-        await run([...turns, { role: 'assistant', content: first }, { role: 'user', content: retryNote(issues) }])
+        reply.text = RETRYING
+        await run([...turns, { role: 'assistant', content: first }, { role: 'user', content: retryNote(issues) }], true)
+        if (reply.text === RETRYING) reply.text = ''
         issues = reply.text.trim() ? verify(q, reply.text) : []
         if (issues.length) reply.text = unsureText(issues)
       }
@@ -206,6 +219,7 @@ export function useAssistant() {
         reply.text = describeAssistantError(e)
       }
     } finally {
+      reply.checking = false
       reply.streaming = false
       busy.value = false
       controller.value = null

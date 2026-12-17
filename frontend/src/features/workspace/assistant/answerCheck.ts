@@ -15,6 +15,8 @@ export interface CheckTask {
   title?: string
   /** Hạn dạng dd/mm */
   due: string
+  /** Trạng thái theo nhãn hiển thị: Cần làm / Đang làm / Chờ duyệt / Hoàn tất */
+  status?: string
   /** Tên người làm và người duyệt (nếu có) */
   assignee: string | null
   reviewer?: string | null
@@ -34,6 +36,10 @@ const norm = (s: string) => normalizeText(s).replace(/\s+/g, ' ').trim()
 const codesIn = (s: string) => [...new Set([...s.matchAll(/\bTF-?\s?(\d+)\b/gi)].map((m) => Number(m[1])))]
 const datesIn = (s: string) =>
   [...s.matchAll(/\b(\d{1,2})\/(\d{1,2})(?:\/\d{2,4})?\b/g)].map((m) => `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}`)
+
+/** Cụm mã việc (có thể kèm tên trong ngoặc) rồi "do/của/giao cho" + tên người */
+const CODE_ITEM = String.raw`TF-?\s?\d+(?:\s*\([^)]*\))?`
+const OWNED = new RegExp(String.raw`((?:${CODE_ITEM}\s*(?:,|và)\s*)+${CODE_ITEM})\s+(?:đều\s+)?(?:do|của|thuộc về|giao cho)\s+([^.,;:!?\n]+)`, 'giu')
 
 /** Đại từ hay gặp trong câu trả lời: không coi là tên người */
 const PRONOUNS = new Set(['bạn', 'tôi', 'mình', 'anh', 'chị', 'em', 'ai', 'khách', 'nhóm'])
@@ -65,6 +71,44 @@ export function peopleIn(text: string, people: string[]): string[] {
 const titleKey = (title: string) => {
   const words = norm(title).split(' ')
   return words.slice(0, words.length >= 5 ? 4 : 3).join(' ')
+}
+
+/**
+ * Câu khẳng định trạng thái trái với dữ liệu. Chỉ xét câu nói rõ (đã xong, chờ duyệt, chưa bắt đầu);
+ * bỏ qua "đang làm" vì "Huy đang làm TF-157" thường chỉ có nghĩa là phụ trách.
+ */
+export function statusClaim(clause: string, status: string): string | null {
+  const s = norm(status)
+  // Bỏ phủ định và lời khuyên ("chưa xong", "gửi chờ duyệt", "chuyển sang chờ duyệt")
+  const t = ` ${norm(clause).replace(/[^\p{L}\p{N}]+/gu, ' ')} `
+    .replace(/ chua (xong|hoan tat|hoan thanh) /g, ' ')
+    .replace(/ (gui|nop|chuyen sang|de|roi) cho duyet /g, ' ')
+  if (/ (da xong|xong roi|da hoan tat|da hoan thanh|trang thai hoan tat) /.test(t) && s !== 'hoan tat') return 'đã xong'
+  if (/ cho (duyet|ban duyet|toi duyet) /.test(t) && s !== 'cho duyet') return 'chờ duyệt'
+  if (/ chua bat dau /.test(t) && s !== 'can lam') return 'chưa bắt đầu'
+  return null
+}
+
+/** Số ngày từ hôm nay tới hạn, cả hai dạng dd/mm (qua năm mới vẫn đúng) */
+function daysLeft(today: string, due: string): number {
+  const day = (dm: string) => {
+    const [d, m] = dm.split('/').map(Number)
+    return Date.UTC(2001, m - 1, d) / 864e5
+  }
+  const n = day(due) - day(today)
+  return n > 182 ? n - 365 : n < -182 ? n + 365 : n
+}
+
+/** Câu nói về thời hạn trái với dữ liệu: "đã hết hạn" khi chưa trễ, "hạn hôm nay/ngày mai" khi không phải. */
+export function timeClaim(clause: string, due: string, today: string): string | null {
+  const t = ` ${norm(clause).replace(/[^\p{L}\p{N}]+/gu, ' ')} `
+  const left = daysLeft(today, due)
+  const DUE_WORD = '(han|han chot|het han|den han|chot)( la| vao)?'
+  if (/ (da het han|da qua han|da tre han|bi tre han|dang tre han|da bi tre) /.test(t) && left >= 0)
+    return `chưa trễ hạn (hạn ${due})`
+  if (new RegExp(` ${DUE_WORD} hom nay `).test(t) && left !== 0) return `hạn là ${due}, không phải hôm nay`
+  if (new RegExp(` ${DUE_WORD} ngay mai `).test(t) && left !== 1) return `hạn là ${due}, không phải ngày mai`
+  return null
 }
 
 /** Danh sách lỗi đối chiếu được; rỗng = không thấy gì sai. */
@@ -109,10 +153,29 @@ export function checkAnswer(inp: CheckInput): string[] {
     for (const d of datesIn(clause)) {
       if (d !== t.due && d !== inp.today) issues.push(`hạn của TF-${t.code} là ${t.due}, không phải ${d}`)
     }
+    const claim = t.status ? statusClaim(clause, t.status) : null
+    if (claim) issues.push(`TF-${t.code} đang ở trạng thái ${t.status}, không phải ${claim}`)
+    const time = timeClaim(clause, t.due, inp.today)
+    if (time) issues.push(`TF-${t.code} ${time}`)
     if (asked.length !== 1) {
       for (const p of peopleIn(clause, inp.people)) {
         if (!same(t.assignee, p) && !same(t.reviewer, p))
           issues.push(`${p} không làm TF-${t.code} (người làm: ${t.assignee ?? 'chưa giao'})`)
+      }
+    }
+  }
+  // 4. "TF-157 và TF-162 do Minh Khoa…" / "TF-159, TF-162 của Minh Khoa": mọi mã trong cụm phải là việc của người đó
+  if (asked.length !== 1) {
+    for (const m of inp.answer.matchAll(OWNED)) {
+      const owner = m[2].toLowerCase()
+      const who = peopleIn(m[2], inp.people).find((p) =>
+        [p, p.trim().split(/\s+/).pop()!].some((w) => owner.startsWith(w.toLowerCase())),
+      )
+      if (!who) continue
+      for (const c of codesIn(m[1])) {
+        const t = byCode.get(c)
+        if (t && !same(t.assignee, who) && !same(t.reviewer, who))
+          issues.push(`${who} không làm TF-${c} (người làm: ${t.assignee ?? 'chưa giao'})`)
       }
     }
   }
