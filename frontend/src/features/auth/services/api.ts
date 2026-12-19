@@ -1,6 +1,6 @@
 import { getClient } from '@/features/auth/services/supabaseAuthService'
 
-export const API_ORIGIN = 'http://localhost:7000'
+export const API_ORIGIN = 'https://taskflowapp-aabbhmgcc2d2fqfa.malaysiawest-01.azurewebsites.net'
 const API_BASE_URL = `${API_ORIGIN}/api`
 
 export class ApiError extends Error {
