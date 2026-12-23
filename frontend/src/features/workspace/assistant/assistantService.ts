@@ -1,4 +1,5 @@
-import { API_ORIGIN } from '@/features/auth/services/api'
+import { API_ORIGIN, apiFetch } from '@/features/auth/services/api'
+import { toTaskCommand, type ServerCommandResult } from './assistantActions'
 import { getClient } from '@/features/auth/services/supabaseAuthService'
 import { todayISO } from '../utils/format'
 
@@ -107,4 +108,33 @@ export function describeAssistantError(e: unknown): string {
     }
   }
   return 'Mình chưa trả lời được lúc này. Hãy thử lại sau.'
+}
+
+/**
+ * AI Function Calling: máy chủ cho model chọn công cụ (tạo / sửa / giao / xoá việc) rồi soát tham số với DB.
+ * Trả lệnh chờ xác nhận, câu hỏi lại, hoặc notCommand (câu hỏi thường, để trợ lý trả lời như chat).
+ */
+export async function runAiCommand(text: string, history: string[], signal?: AbortSignal): Promise<ServerCommandResult> {
+  let res: Record<string, unknown> | null
+  try {
+    res = (await apiFetch('/ai/command', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({ text, history: history.slice(-4), today: todayISO() }),
+    })) as Record<string, unknown> | null
+  } catch (e) {
+    // Đổi về AssistantError để describeAssistantError báo đúng lý do (chưa đăng nhập, mất mạng, AI chưa chạy…)
+    const status = (e as { status?: unknown } | null)?.status
+    if (typeof status === 'number') throw new AssistantError('http', status)
+    if (e instanceof TypeError) throw new AssistantError('network')
+    if (/đăng nhập|login|session/i.test(String((e as Error)?.message))) throw new AssistantError('login')
+    throw e
+  }
+  return {
+    command: toTaskCommand(res?.command),
+    reply: typeof res?.reply === 'string' ? res.reply : null,
+    tool: typeof res?.tool === 'string' ? res.tool : null,
+    notCommand: res?.notCommand === true,
+    note: typeof res?.note === 'string' ? res.note : null,
+  }
 }

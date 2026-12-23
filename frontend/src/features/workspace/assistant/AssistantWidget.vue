@@ -8,11 +8,12 @@ import { QUICK_LABELS, segment, type QuickKind } from './assistantBrain'
 import { useAssistant } from './useAssistant'
 import robotUrl from './robot.webp'
 import AiProgressLine from './AiProgressLine.vue'
+import AssistantActionCard from './AssistantActionCard.vue'
 import { progressLabel } from './aiProgress'
 
 /* =============================================================
  * Robot trợ lý nổi trên khu làm việc: kéo đi đâu cũng được (thả ra tự dạt vào mép
- * gần nhất, nhớ vị trí), bấm để mở ô chat. Chỉ trả lời, không sửa công việc.
+ * gần nhất, nhớ vị trí), bấm để mở ô chat. Trả lời câu hỏi; tạo/sửa/xoá việc khi được nhờ, sau khi người dùng xác nhận.
  * ============================================================= */
 
 /** Cỡ robot (px). CSS dùng chung số này qua v-bind, chỉ cần sửa ở đây. */
@@ -211,6 +212,13 @@ function onKeydown(e: KeyboardEvent) {
 // Hai câu hay hỏi nhất do code trả lời ngay (dữ liệu đã xếp sẵn); AI để cho câu hỏi tự do
 const QUICK: QuickKind[] = ['first', 'today', 'risk', 'overdue', 'soon', 'progress']
 const AI_SUGGESTIONS = ['Lên kế hoạch tuần này giúp tôi']
+/** Gợi ý câu lệnh: điền vào ô gõ (chưa gửi) để người dùng sửa tên việc cho đúng */
+const COMMAND_HINT = 'tạo việc '
+
+function hintCommand() {
+  input.value = COMMAND_HINT
+  nextTick(() => inputEl.value?.focus())
+}
 
 function quick(kind: QuickKind) {
   assistant.askQuick(kind)
@@ -328,6 +336,14 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>{{ m.text }}</template>
 
+            <AssistantActionCard
+              v-if="m.action"
+              :action="m.action"
+              :people="assistant.assignable()"
+              @confirm="(c) => assistant.confirmAction(m.id, c)"
+              @cancel="assistant.cancelAction(m.id)"
+            />
+
             <ul v-if="m.tasks?.length" class="asst-tasks">
               <li v-for="t in m.tasks" :key="t.id">
                 <button type="button" class="asst-task" data-test="assistant-task" @click="openTask(t.code)">
@@ -359,6 +375,9 @@ onBeforeUnmount(() => {
         >
           ✦ {{ q }}
         </button>
+        <button type="button" class="asst-chip" title="Ví dụ: tạo việc Viết báo cáo hạn thứ 6 giao cho Huy · xoá TF-12 · đổi hạn TF-9 sang mai" data-test="assistant-hint-command" @click="hintCommand">
+          + Tạo / sửa / xoá việc
+        </button>
       </div>
 
       <form class="asst-panel__form" @submit.prevent="send">
@@ -367,7 +386,7 @@ onBeforeUnmount(() => {
           v-model="input"
           rows="1"
           maxlength="1500"
-          placeholder="Hỏi về công việc của bạn…"
+          placeholder="Hỏi, hoặc nhờ: tạo việc… / xoá TF-12…"
           aria-label="Câu hỏi cho trợ lý"
           data-test="assistant-input"
           @keydown="onKeydown"

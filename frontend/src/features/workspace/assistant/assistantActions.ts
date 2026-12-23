@@ -1,0 +1,405 @@
+import type { Project, Task, TaskPriority, TaskStatus } from '../types'
+import { todayISO } from '../utils/format'
+
+/* =============================================================
+ * Trợ lý làm việc thay người dùng: tạo, sửa, xoá công việc theo câu lệnh ("tạo việc viết báo cáo hạn thứ 6",
+ * "giao TF-9 cho Huy", "xoá TF-12").
+ *
+ * Code đọc câu lệnh (mã việc, ngày, người, nhóm) vì model 4B hay nhầm ngày và bịa người; AI chỉ được nhờ
+ * tách tên việc khi câu lệnh viết tự do quá (xem useAssistant). Lệnh KHÔNG chạy ngay: trợ lý hiện thẻ xác nhận
+ * (sửa được), người dùng bấm Xác nhận mới gọi API; máy chủ vẫn kiểm tra quyền như khi làm tay.
+ * ============================================================= */
+
+export interface TaskChanges {
+  title?: string
+  due?: string
+  priority?: TaskPriority
+  assigneeId?: string | null
+  status?: TaskStatus
+}
+
+export type TaskCommand =
+  | { kind: 'create'; title: string; projectId: string | null; due: string; priority: TaskPriority; assigneeId: string | null }
+  | { kind: 'update'; taskId: string; changes: TaskChanges }
+  | { kind: 'delete'; taskIds: string[] }
+
+export interface CommandContext {
+  tasks: Task[]
+  projects: Project[]
+  me: string
+  /** Người có thể nhận việc (thành viên các nhóm), để nhận ra tên trong câu lệnh */
+  people: { id: string; name: string }[]
+  today?: string
+}
+
+/**
+ * null: không phải câu lệnh (để trợ lý trả lời như thường).
+ * ok: true: lệnh đã đọc được, chờ người dùng xác nhận.
+ * ok: false: đúng là câu lệnh nhưng còn thiếu ý; needsTitle = thiếu tên việc (nhờ AI tách thử).
+ */
+export type ParseResult =
+  | { ok: true; command: TaskCommand }
+  | { ok: false; reply: string; needsTitle?: boolean }
+  | null
+
+/* ---------------- Bỏ dấu nhưng giữ nguyên vị trí từng ký tự ---------------- */
+
+/** Bỏ dấu, chữ thường, giữ đúng độ dài để cắt câu gốc theo vị trí tìm được trên bản bỏ dấu. */
+export function fold(s: string): string {
+  let out = ''
+  for (const ch of s) {
+    const b = ch.normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, 'd').toLowerCase()
+    out += b.length === ch.length ? b : (b + ' '.repeat(ch.length)).slice(0, ch.length)
+  }
+  return out
+}
+
+/* ---------------- Ngày ---------------- */
+
+const DAY_MS = 86_400_000
+const iso = (d: Date) => d.toISOString().slice(0, 10)
+const fromIso = (s: string) => new Date(`${s}T00:00:00Z`)
+const addDays = (s: string, n: number) => iso(new Date(fromIso(s).getTime() + n * DAY_MS))
+
+const WEEKDAYS: Record<string, number> = {
+  '2': 1, hai: 1, '3': 2, ba: 2, '4': 3, tu: 3, '5': 4, nam: 4, '6': 5, sau: 5, '7': 6, bay: 6,
+}
+
+export interface Found<T> {
+  value: T
+  /** Vị trí bắt đầu cụm chữ (kể cả từ dẫn như "hạn", "cho") trong câu, để cắt tên việc */
+  at: number
+}
+
+/** Hạn chót trong câu (đã bỏ dấu): "hạn thứ 6", "mai", "20/12", "3 ngày nữa", "cuối tuần", "tuần sau". */
+export function findDue(f: string, today: string): Found<string> | null {
+  const lead = String.raw`(?:(?:han chot|han|deadline|truoc|vao|den|toi|xong|lam xong)\s+)?(?:ngay\s+)?`
+  const hits: Found<string>[] = []
+  const add = (re: RegExp, value: (m: RegExpExecArray) => string | null) => {
+    const m = re.exec(f)
+    const v = m && value(m)
+    if (m && v) hits.push({ value: v, at: m.index + (m[0].length - m[0].trimStart().length) })
+  }
+  const year = Number(today.slice(0, 4))
+  add(new RegExp(String.raw`(^|\s)${lead}(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?(?![\d/])`), (m) => {
+    const d = Number(m[2]), mo = Number(m[3])
+    let y = m[4] ? Number(m[4].length === 2 ? `20${m[4]}` : m[4]) : year
+    if (d < 1 || d > 31 || mo < 1 || mo > 12) return null
+    let s = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    // Không ghi năm mà ngày đã qua: hiểu là năm sau
+    if (!m[4] && s < today) s = `${++y}-${s.slice(5)}`
+    return iso(fromIso(s)) === s ? s : null
+  })
+  add(new RegExp(String.raw`(^|\s)${lead}(hom nay|toi nay|chieu nay|sang nay|trong ngay)\b`), () => today)
+  add(new RegExp(String.raw`(^|\s)(?:(?:han|truoc|vao|den|toi)\s+)?ngay mai\b|(^|\s)(?:han|truoc|vao|den|toi)\s+mai\b`), () => addDays(today, 1))
+  add(new RegExp(String.raw`(^|\s)${lead}(ngay kia|ngay mot)\b`), () => addDays(today, 2))
+  add(new RegExp(String.raw`(^|\s)${lead}(\d{1,3})\s*ngay\s*(nua|toi)\b`), (m) => addDays(today, Number(m[2])))
+  add(new RegExp(String.raw`(^|\s)${lead}(thu\s*(2|3|4|5|6|7|hai|ba|tu|nam|sau|bay)|chu nhat|cn)\b(\s+(tuan sau|tuan toi))?`), (m) => {
+    const want = m[3] ? WEEKDAYS[m[3]] : 0
+    const now = fromIso(today).getUTCDay()
+    let diff = (want - now + 7) % 7
+    if (m[4]) diff += 7
+    return addDays(today, diff)
+  })
+  add(new RegExp(String.raw`(^|\s)${lead}cuoi tuan( sau| toi)?\b`), (m) => {
+    const now = fromIso(today).getUTCDay()
+    return addDays(today, ((7 - now) % 7) + (m[2] ? 7 : 0))
+  })
+  if (!hits.length) add(new RegExp(String.raw`(^|\s)${lead}(tuan sau|tuan toi)\b`), () => addDays(today, 7))
+  return hits.sort((a, b) => a.at - b.at)[0] ?? null
+}
+
+/* ---------------- Người, nhóm, ưu tiên ---------------- */
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const ME = /^(toi|minh|em|tao|tui|ban than toi)\b/
+
+/** "giao cho Huy", "cho mình", "người làm là An": id người nhận (null = bỏ giao) và vị trí cụm chữ. */
+export function findAssignee(f: string, ctx: CommandContext): Found<string | null> | null {
+  if (/\b(bo giao|huy giao|chua giao ai|khong giao ai)\b/.test(f)) {
+    const at = f.search(/\b(bo giao|huy giao|chua giao ai|khong giao ai)\b/)
+    return { value: null, at }
+  }
+  const re = /(^|\s)(giao lai cho|giao cho|chuyen cho|chuyen sang cho|cho|nguoi lam la|nguoi lam|phu trach la|phu trach|de)\s+/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(f))) {
+    const at = m.index + m[1].length
+    const after = m.index + m[0].length
+    if (ME.test(f.slice(after))) return { value: ctx.me, at }
+    // Tên phải đứng ngay sau "cho": khớp cả họ tên, hoặc một chữ trong tên ("Huy" của "Huy Nguyễn") nếu chỉ một người có chữ đó
+    const seg = f.slice(after, after + 80)
+    const starts = (n: string) => !!n && new RegExp('^' + esc(n) + '(?![\\p{L}\\p{N}])', 'u').test(seg)
+    const full = ctx.people.filter((p) => starts(fold(p.name).trim()))
+    const given = full.length ? full : ctx.people.filter((p) => {
+      const words = fold(p.name).trim().split(/\s+/)
+      return words.length > 1 && words.some((w) => w.length >= 2 && starts(w))
+    })
+    if (given.length === 1) return { value: given[0].id, at }
+  }
+  return null
+}
+
+/** Nhóm được nhắc tên trong câu ("trong nhóm test public", "cho đồ án mạng"). */
+export function findProject(f: string, projects: Project[]): Found<string> | null {
+  const named = projects
+    .map((p) => ({ p, i: fold(p.name).trim() ? f.indexOf(fold(p.name).trim()) : -1 }))
+    .filter((x) => x.i >= 0)
+    .sort((a, b) => b.p.name.length - a.p.name.length)
+  if (!named.length) return null
+  const { p, i } = named[0]
+  const before = f.slice(0, i)
+  const lead = /(\s(trong|o|thuoc|vao|cho|cua)?\s*(nhom|du an|project)?\s*)$/.exec(before)
+  return { value: p.id, at: lead ? i - lead[1].length + 1 : i }
+}
+
+const PRIORITY_RE = /(^|\s)(uu tien|muc uu tien|do uu tien|muc do)\s*(la\s+)?(cao|gap|quan trong|thap|trung binh|vua|binh thuong)\b|(^|\s)(rat gap|gap|khan cap)\b/
+
+export function findPriority(f: string): Found<TaskPriority> | null {
+  const m = PRIORITY_RE.exec(f)
+  if (!m) return null
+  const word = m[4] ?? m[6]
+  const value: TaskPriority = /cao|gap|quan trong|khan cap/.test(word) ? 'high' : /thap/.test(word) ? 'low' : 'medium'
+  return { value, at: m.index + (m[1] ?? m[5] ?? '').length }
+}
+
+/* ---------------- Câu lệnh ---------------- */
+
+const CODE_RE = /\btf\s*-?\s*(\d+)\b/g
+const CREATE_RE = /(^|\s)(tao|them|lap|giao|ghi|len)\s+(giup\s+(minh|toi|em)\s+)?(mot\s+|1\s+|them\s+)?(cong viec|viec|task|nhiem vu|dau viec)(?!\s+con\b)(\s+moi)?\b/
+const DELETE_RE = /(^|\s)(xoa|xoa bo|go bo|huy bo|xoa di)\b/
+const UPDATE_RE = /(^|\s)(doi|sua|chuyen|danh dau|giao|gia han|lui han|day han|doi han|cap nhat|dat|chinh|set|bo giao|huy giao)\b/
+/** Chỉ một việc mà không nói rõ việc nào. "việc đó / nó" có thể là việc ở câu trước nên để AI đọc. */
+const VAGUE_TASK_RE = /\b(viec|task)\s+(kia|nao do|gi do)\b/
+/** Hỏi cách làm ("tạo việc thế nào?") hay hỏi thông tin chứ không ra lệnh */
+const HOW_RE = /\b(the nao|lam sao|lam the nao|cach nao|cach|huong dan|co the .* khong|duoc khong|o dau)\b/
+
+/** Câu kết thúc bằng "?" là câu hỏi, trừ lời nhờ ("… giúp mình nhé?", "… được không?" đã loại ở HOW_RE). */
+const isQuestion = (f: string) => /\?\s*$/.test(f) && !/\b(giup|nhe|nha|di|voi)\s*\?\s*$/.test(f)
+
+function codesIn(f: string, ctx: CommandContext): { tasks: Task[]; missing: number[]; at: number } {
+  const tasks: Task[] = []
+  const missing: number[] = []
+  let at = -1
+  for (const m of f.matchAll(CODE_RE)) {
+    if (at < 0) at = m.index ?? -1
+    const t = ctx.tasks.find((x) => x.key === Number(m[1]))
+    if (t) {
+      if (!tasks.includes(t)) tasks.push(t)
+    } else missing.push(Number(m[1]))
+  }
+  return { tasks, missing, at }
+}
+
+/** Việc được nhắc bằng tên (không có mã): tên việc (≥ 2 chữ) nằm trọn trong câu, chỉ nhận khi đúng một việc. */
+function taskByTitle(f: string, ctx: CommandContext): Task | null {
+  const hits = ctx.tasks.filter((t) => {
+    const name = fold(t.title).trim()
+    return name.split(/\s+/).length >= 2 && f.includes(name)
+  })
+  return hits.length === 1 ? hits[0] : null
+}
+
+/**
+ * Che tên việc có sẵn (giữ nguyên độ dài) trước khi tìm động từ: việc tên "gỡ bỏ tính năng thừa" mà người dùng
+ * nhờ giao lại thì chữ "gỡ bỏ" không phải lệnh xoá.
+ */
+function maskTitles(f: string, ctx: CommandContext): string {
+  let out = f
+  for (const t of ctx.tasks) {
+    const name = fold(t.title).trim()
+    if (name.split(/\s+/).length >= 2) out = out.split(name).join('_'.repeat(name.length))
+  }
+  return out
+}
+
+const clean = (s: string) =>
+  s.replace(/^[\s:,\-–"“«']+/, '').replace(/[\s,.;:!?\-–"”»']+$/, '').replace(/\s+/g, ' ').trim()
+
+/** Tên việc trong ngoặc kép ("…", “…”, «…») nếu có. */
+function quoted(text: string): string | null {
+  const m = /["“«]([^"”»]{2,200})["”»]/.exec(text)
+  return m ? clean(m[1]) : null
+}
+
+function parseCreate(text: string, f: string, ctx: CommandContext, today: string): ParseResult {
+  const m = CREATE_RE.exec(f)!
+  const start = m.index + m[0].length
+  const due = findDue(f, today)
+  const who = findAssignee(f, ctx)
+  const project = findProject(f, ctx.projects)
+  const pr = findPriority(f)
+
+  let title = quoted(text)
+  if (!title) {
+    // Tên việc là phần sau "tạo việc", cắt ở cụm đầu tiên nói về hạn/người/nhóm/ưu tiên
+    const cuts = [due?.at, who?.at, project?.at, pr?.at].filter((x): x is number => x !== undefined && x >= start)
+    const end = Math.min(text.length, ...cuts)
+    const raw = text.slice(start, end)
+    title = clean(raw.replace(/^\s*(:|-|–)?\s*/, '').replace(/^(là|tên là|tên|về|để)\s+/iu, ''))
+  }
+  if (!title || title.length < 2) {
+    return {
+      ok: false,
+      needsTitle: true,
+      reply: 'Bạn muốn tạo việc tên là gì? Ví dụ: "tạo việc Viết báo cáo tuần hạn thứ 6 giao cho mình".',
+    }
+  }
+  const projectId = project?.value ?? (ctx.projects.length === 1 ? ctx.projects[0].id : null)
+  return {
+    ok: true,
+    command: {
+      kind: 'create',
+      title: title.slice(0, 200),
+      projectId,
+      due: due?.value ?? '',
+      priority: pr?.value ?? 'medium',
+      assigneeId: who ? who.value : ctx.me,
+    },
+  }
+}
+
+const STATUS_WORDS: [RegExp, TaskStatus][] = [
+  [/\b(xong|hoan thanh|hoan tat|done)\b/, 'done'],
+  [/\b(cho duyet|gui duyet|review)\b/, 'review'],
+  [/\b(dang lam|bat dau lam|bat dau|doing)\b/, 'doing'],
+  [/\b(can lam|chua lam|mo lai|todo)\b/, 'todo'],
+]
+
+function parseUpdate(text: string, f: string, task: Task, ctx: CommandContext, today: string): ParseResult {
+  const changes: TaskChanges = {}
+  const rename = /\b(doi ten|sua ten|dat ten|doi tieu de|sua tieu de)\b.*?\b(thanh|la|sang)\s+/.exec(f)
+  if (rename) changes.title = (quoted(text.slice(rename.index)) ?? clean(text.slice(rename.index + rename[0].length))).slice(0, 200)
+
+  const extend = /\b(gia han|lui han|day han|lui|hoan)\s+(tf\s*-?\s*\d+\s+)?(them\s+)?(\d{1,3})\s*ngay\b/.exec(f)
+  if (extend) changes.due = addDays(task.due && /^\d{4}-\d{2}-\d{2}$/.test(task.due) ? task.due : today, Number(extend[4]))
+  else if (!rename) {
+    const due = findDue(f, today)
+    if (due) changes.due = due.value
+  }
+  if (!rename) {
+    const who = findAssignee(f, ctx)
+    if (who) changes.assigneeId = who.value
+    const pr = findPriority(f)
+    if (pr) changes.priority = pr.value
+    if (/\b(danh dau|chuyen|doi trang thai|cap nhat|dat|sang|thanh|la)\b/.test(f)) {
+      const status = STATUS_WORDS.find(([re]) => re.test(f))
+      if (status) changes.status = status[1]
+    }
+  }
+  if (!Object.keys(changes).length) {
+    return {
+      ok: false,
+      reply: `Bạn muốn đổi gì của TF-${task.key}? Ví dụ: "đổi hạn TF-${task.key} sang thứ 6", "giao TF-${task.key} cho Huy", "đánh dấu TF-${task.key} xong".`,
+    }
+  }
+  return { ok: true, command: { kind: 'update', taskId: task.id, changes } }
+}
+
+/** Đọc câu lệnh tạo / sửa / xoá việc. Xem ParseResult. */
+export function parseCommand(question: string, ctx: CommandContext): ParseResult {
+  const text = question.trim()
+  const f = fold(text)
+  const today = ctx.today ?? todayISO()
+  if (!text || HOW_RE.test(f) || isQuestion(f)) return null
+
+  const { tasks: coded, missing, at: codeAt } = codesIn(f, ctx)
+
+  // Lệnh xoá phải là động từ đầu tiên: "đổi tên TF-9 thành xoá file rác", "tạo việc gỡ bỏ…" không phải xoá
+  const verbs = maskTitles(f, ctx)
+  const del = DELETE_RE.exec(verbs)
+  const first = Math.min(CREATE_RE.exec(verbs)?.index ?? Infinity, UPDATE_RE.exec(verbs)?.index ?? Infinity)
+  if (del && del.index < first) {
+    // "xoá" phải là lệnh về việc: có mã việc, có chữ "việc/task" hoặc tên một việc
+    const byName = coded.length ? null : taskByTitle(f, ctx)
+    if (missing.length && !coded.length) return { ok: false, reply: `Không có công việc nào mã ${missing.map((n) => `TF-${n}`).join(', ')}.` }
+    if (coded.length || byName) return { ok: true, command: { kind: 'delete', taskIds: (coded.length ? coded : [byName!]).map((t) => t.id) } }
+    if (/\b(cong viec|viec|task)\b/.test(f.slice(del.index)))
+      return { ok: false, reply: 'Bạn muốn xoá việc nào? Ghi mã việc giúp mình, ví dụ: "xoá TF-12".' }
+    return null
+  }
+
+  if (CREATE_RE.test(f) && !(codeAt >= 0 && CREATE_RE.exec(f)!.index > codeAt)) {
+    // "giao việc TF-9 cho Huy" là sửa việc có sẵn, không phải tạo mới
+    if (!(coded.length && /(^|\s)giao\s/.test(f) && !/(^|\s)(tao|them|lap)\s/.test(f))) return parseCreate(text, f, ctx, today)
+  }
+
+  // "dời hạn cái việc kia đi": không mã, không tên việc thì hỏi lại ngay, khỏi chờ AI
+  if (!coded.length && !missing.length && VAGUE_TASK_RE.test(verbs) && ACTION_RE.test(verbs) && !taskByTitle(f, ctx))
+    return { ok: false, reply: 'Bạn nói việc nào? Ghi mã việc giúp mình, ví dụ: "dời hạn TF-12 sang thứ 6".' }
+
+  if (UPDATE_RE.test(f) && (coded.length || missing.length)) {
+    if (missing.length && !coded.length) return { ok: false, reply: `Không có công việc nào mã ${missing.map((n) => `TF-${n}`).join(', ')}.` }
+    if (coded.length > 1) return { ok: false, reply: 'Mỗi lần mình sửa một việc thôi, bạn ghi một mã việc giúp mình nhé.' }
+    return parseUpdate(text, verbs, coded[0], ctx, today)
+  }
+  return null
+}
+
+/* ---------------- Mô tả lệnh để hiện trên thẻ xác nhận ---------------- */
+
+export const STATUS_TEXT: Record<TaskStatus, string> = { todo: 'Cần làm', doing: 'Đang làm', review: 'Chờ duyệt', done: 'Hoàn tất' }
+export const PRIORITY_TEXT: Record<TaskPriority, string> = { high: 'Cao', medium: 'Trung bình', low: 'Thấp' }
+
+export const dueText = (due: string) => (due ? `${due.slice(8, 10)}/${due.slice(5, 7)}/${due.slice(0, 4)}` : 'không có')
+
+/* ---------------- AI Function Calling (máy chủ) ---------------- */
+
+/**
+ * Câu có vẻ là nhờ làm gì đó với công việc nhưng code chưa đọc được (viết tự do: "dời cái báo cáo sang thứ 6",
+ * "phân công việc thiết kế cho An"): gửi cho AI chọn công cụ (xem backend AiTaskTools). Câu hỏi thì không.
+ */
+const ACTION_RE =
+  /(^|\s)(tao|them|lap|giao|phan cong|xoa|go bo|huy bo|sua|doi|chuyen|dat|danh dau|gia han|lui|dai|day|hoan|cap nhat|ghi lai|len lich|bo giao|huy giao|giao lai|dua|nhan|keo)\b/
+const TASK_WORD_RE = /\b(viec|cong viec|task|tf\s*-?\s*\d+|nhiem vu|deadline|han|bao cao|slide|ke hoach)\b/
+
+export function looksLikeCommand(question: string): boolean {
+  const f = fold(question.trim())
+  if (!f || HOW_RE.test(f) || isQuestion(f)) return false
+  return ACTION_RE.test(f) && (TASK_WORD_RE.test(f) || /(^|\s)(giao|phan cong|xoa|gia han|danh dau)\b/.test(f))
+}
+
+export interface ServerCommandResult {
+  command: TaskCommand | null
+  reply: string | null
+  tool: string | null
+  notCommand: boolean
+  note: string | null
+}
+
+const PRIORITIES = ['high', 'medium', 'low']
+const STATUSES = ['todo', 'doing', 'review', 'done']
+const isDay = (s: unknown) => typeof s === 'string' && (s === '' || /^\d{4}-\d{2}-\d{2}$/.test(s))
+
+/** Kiểm lại khuôn lệnh máy chủ trả về trước khi hiện thẻ (máy chủ đã soát nội dung với dữ liệu thật). */
+export function toTaskCommand(raw: unknown): TaskCommand | null {
+  if (!raw || typeof raw !== 'object') return null
+  const c = raw as Record<string, unknown>
+  if (c.kind === 'create') {
+    if (typeof c.title !== 'string' || !c.title.trim() || !isDay(c.due ?? '')) return null
+    return {
+      kind: 'create',
+      title: c.title.trim().slice(0, 200),
+      projectId: typeof c.projectId === 'string' ? c.projectId : null,
+      due: typeof c.due === 'string' ? c.due : '',
+      priority: (PRIORITIES.includes(String(c.priority)) ? c.priority : 'medium') as TaskPriority,
+      assigneeId: typeof c.assigneeId === 'string' ? c.assigneeId : null,
+    }
+  }
+  if (c.kind === 'update') {
+    const ch = c.changes as Record<string, unknown> | undefined
+    if (typeof c.taskId !== 'string' || !ch || typeof ch !== 'object') return null
+    const changes: TaskChanges = {}
+    if (typeof ch.title === 'string' && ch.title.trim()) changes.title = ch.title.trim().slice(0, 200)
+    if (typeof ch.due === 'string' && isDay(ch.due)) changes.due = ch.due
+    if (PRIORITIES.includes(String(ch.priority))) changes.priority = ch.priority as TaskPriority
+    if (STATUSES.includes(String(ch.status))) changes.status = ch.status as TaskStatus
+    if ('assigneeId' in ch && (ch.assigneeId === null || typeof ch.assigneeId === 'string')) changes.assigneeId = ch.assigneeId as string | null
+    return Object.keys(changes).length ? { kind: 'update', taskId: c.taskId, changes } : null
+  }
+  if (c.kind === 'delete') {
+    const ids = Array.isArray(c.taskIds) ? c.taskIds.filter((x): x is string => typeof x === 'string') : []
+    return ids.length ? { kind: 'delete', taskIds: ids } : null
+  }
+  return null
+}

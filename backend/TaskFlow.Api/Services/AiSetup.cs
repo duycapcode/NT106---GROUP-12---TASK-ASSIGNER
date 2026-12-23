@@ -20,6 +20,7 @@ public static class AiSetup
         });
         services.AddScoped<TaskAnalyzer>();
         services.AddScoped<TaskAnalysisService>();
+        services.AddScoped<AiCommandService>();   // AI Function Calling: câu lệnh tự do → lệnh công việc đã soát
         services.AddScoped<GroupAssistant>();
         services.AddScoped<AiChannelBot>();
 
