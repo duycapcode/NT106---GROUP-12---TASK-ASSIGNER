@@ -664,6 +664,26 @@ button.todo__mark:hover {
   filter: brightness(1.08);
 }
 
+/* Cột hẹp (laptop): hôm nay đã có viền và nền riêng nên bỏ chữ, nhường chỗ cho trạng thái việc */
+.week > .day {
+  container-type: inline-size;
+}
+
+@container (max-width: 6rem) {
+  .day__tag {
+    display: none;
+  }
+
+  .entry {
+    padding-right: 0.25rem;
+    padding-left: 0.5rem;
+  }
+
+  .entry__meta {
+    white-space: normal;
+  }
+}
+
 @media (max-width: 90rem) {
   .todo__row {
     grid-template-columns: auto minmax(0, 1fr) 8.5rem 8.25rem;
