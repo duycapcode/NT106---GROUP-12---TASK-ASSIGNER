@@ -34,7 +34,7 @@ const MAX = 8
 
 /** Hỏi việc của riêng mình. "nhóm mình", "nhóm của tụi mình" là nói về cả nhóm nên không tính. */
 const isMine = (q: string) =>
-  /\b(toi|minh)\b/.test(q.replace(/\bnhom (cua )?((tui|bon|chung) )?(toi|minh|em|ta)\b/g, 'nhom'))
+  /\b(toi|minh|t)\b/.test(q.replace(/\bnhom (cua )?((tui|bon|chung) )?(toi|minh|em|ta)\b/g, 'nhom'))
 /** Hỏi về cả nhóm ("hôm nay nhóm có gì"): xét việc của mọi người, không chỉ của người hỏi. */
 const wholeTeam = (q: string) => !isMine(q) && /\b(nhom|moi nguoi|team|thanh vien|ca doi)\b/.test(q)
 
