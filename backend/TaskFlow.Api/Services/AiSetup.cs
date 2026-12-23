@@ -28,6 +28,9 @@ public static class AiSetup
         services.AddHttpClient();
         services.AddSingleton<AiRuntimeState>();
         services.AddHostedService<OllamaStarter>();
+        services.AddSingleton<AiGroupSettings>();        // nhóm nào tự bật hai phần chạy nền dưới đây
+        services.AddHostedService<AutoTaskAnalyzer>();   // AI tự phân tích việc lúc rảnh
+        services.AddHostedService<DeadlineDigest>();     // bot nhắc hạn hằng ngày trong kênh đã bật AI
 
         // Quét buổi sáng: nhắc việc trễ hạn / sắp hạn / quá tải (mục "DailyScan" của cấu hình)
         services.Configure<DailyScanOptions>(builder.Configuration.GetSection("DailyScan"));

@@ -7,6 +7,7 @@ import { useToast } from '../../composables/useToast'
 import { useGroups } from '../useGroups'
 import type { Channel, Group } from '../types'
 import CreateChannelModal from '../components/CreateChannelModal.vue'
+import AiBackgroundSettings from './AiBackgroundSettings.vue'
 
 const props = defineProps<{ group: Group }>()
 const store = useGroups()
@@ -131,6 +132,7 @@ function openCreate(categoryId: string | null): void {
       </div>
       <span class="gs-badge gs-badge--ok">{{ group.channels.filter((c) => c.aiAccess).length }} kênh đã bật</span>
     </section>
+    <AiBackgroundSettings :group-id="group.id" :can-manage="canManage" />
 
     <section v-for="s in sections" :key="s.id ?? 'none'" class="gs-card">
       <div class="cat">
