@@ -40,7 +40,7 @@ public class AiCommandService(AppDbContext db, AiClient ai)
             .ToListAsync(ct);
         var members = await db.ProjectMembers.AsNoTracking()
             .Where(m => projectIds.Contains(m.ProjectId))
-            .Select(m => new { m.ProjectId, m.UserId, Name = m.Nickname ?? m.User.Username })
+            .Select(m => new { m.ProjectId, m.UserId, Name = m.Nickname ?? m.User.Username, m.User.Username })
             .ToListAsync(ct);
         var tasks = await db.Tasks.AsNoTracking()
             .Where(t => projectIds.Contains(t.ProjectId) && t.Title != null)
@@ -53,7 +53,7 @@ public class AiCommandService(AppDbContext db, AiClient ai)
             me, today,
             string.Join("\n", history.TakeLast(4).Append(text)),
             projects.Select(p => new CmdProject(p.ProjectId, p.ProjectName ?? $"Nhóm {p.ProjectId}",
-                members.Where(m => m.ProjectId == p.ProjectId).Select(m => new CmdPerson(m.UserId, m.Name)).ToList())).ToList(),
+                members.Where(m => m.ProjectId == p.ProjectId).Select(m => new CmdPerson(m.UserId, m.Name, m.Username)).ToList())).ToList(),
             tasks.Select(t => new CmdTask(t.TaskId, t.Title!, t.ProjectId, t.AssignedToUserId, t.Status ?? "todo",
                 t.DueDate is { } d ? NotificationService.ToVietnamDate(d) : null)).ToList());
     }

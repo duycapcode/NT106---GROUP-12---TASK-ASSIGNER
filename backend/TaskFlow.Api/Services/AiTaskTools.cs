@@ -15,7 +15,8 @@ namespace TaskFlow.Api.Services;
  * Không có gì được ghi vào DB ở đây: người dùng bấm Xác nhận trên thẻ thì frontend mới gọi API công việc.
  * ============================================================= */
 
-public record CmdPerson(Guid Id, string Name);
+/// <summary>Alias: tên tài khoản, khi trong nhóm người đó dùng biệt danh khác (tài khoản "testAI", biệt danh "NhanAI").</summary>
+public record CmdPerson(Guid Id, string Name, string? Alias = null);
 public record CmdProject(int Id, string Name, IReadOnlyList<CmdPerson> Members);
 public record CmdTask(int Id, string Title, int ProjectId, Guid? AssigneeId, string Status, DateOnly? Due);
 
@@ -336,10 +337,14 @@ public static class AiTaskTools
             var me = members.FirstOrDefault(m => m.Id == ctx.Me);
             return me is null ? (null, false, "Bạn không ở trong nhóm của việc này.") : (me, false, null);
         }
-        var hits = members.Where(m => Plain(m.Name) == p).ToList();
+        static IEnumerable<string> Names(CmdPerson m) => new[] { m.Name, m.Alias }.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => Plain(n!));
+        var hits = members.Where(m => Names(m).Contains(p)).ToList();
         if (hits.Count == 0)
-            hits = members.Where(m => Plain(m.Name).Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(w => w.Length >= 2 && w == p)
-                                      || (p.Contains(' ') && Plain(m.Name).Contains(p))).ToList();
+            hits = members.Where(m => Names(m).Any(n => n.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(w => w.Length >= 2 && w == p)
+                                                        || (p.Contains(' ') && n.Contains(p)))).ToList();
+        // Gõ thiếu chữ cuối ("testA"): nhận khi chỉ một người có tên bắt đầu như vậy
+        if (hits.Count == 0 && p.Length >= 3)
+            hits = members.Where(m => Names(m).Any(n => n.StartsWith(p, StringComparison.Ordinal))).ToList();
         return hits.Count switch
         {
             1 => (hits[0], false, null),
@@ -351,7 +356,11 @@ public static class AiTaskTools
     private static readonly Regex DuePhrase = new(
         @"\b(han|deadline|truoc|hom nay|ngay mai|ngay kia|thu\s*(2|3|4|5|6|7|hai|ba|tu|nam|sau|bay)|chu nhat|cuoi tuan|tuan sau|\d{1,2}\s*[/-]\s*\d{1,2}|\d{1,3}\s*ngay\s*(nua|toi))\b");
 
-    private static bool HasDuePhrase(string text) => DuePhrase.IsMatch(Plain(LastLine(text)));
+    private static bool HasDuePhrase(string text) => DuePhrase.IsMatch(DayWords(Plain(LastLine(text))));
+
+    /// <summary>Viết tắt trong chat: "t7" → "thu 7", "cn" → "chu nhat".</summary>
+    private static string DayWords(string plain) =>
+        Regex.Replace(Regex.Replace(plain, @"\bt([2-7])\b", "thu $1"), @"\bcn\b", "chu nhat");
 
     /// <summary>
     /// Hạn chót: code đọc từ cụm chữ model chép lại; model đổi sẵn ra ngày (2026-12-25) thì vẫn ưu tiên đọc
@@ -377,7 +386,7 @@ public static class AiTaskTools
         var t = text.Trim();
         if (t.Length == 0) return null;
         if (DateOnly.TryParseExact(t, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var iso)) return iso;
-        var s = Plain(t);
+        var s = DayWords(Plain(t));
         var full = Regex.Match(s, @"\b(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})\b");
         if (full.Success)
         {
@@ -388,6 +397,9 @@ public static class AiTaskTools
         if (n.Success) return today.AddDays(int.Parse(n.Groups[1].Value));
         if (Regex.IsMatch(s, @"\b(ngay kia|ngay mot)\b")) return today.AddDays(2);
         if (Regex.IsMatch(s, @"\b(han|truoc|den|toi|vao)\s+mai\b|^mai$")) return today.AddDays(1);
+        // "Chủ nhật 27/12": có ngày ghi rõ thì theo ngày đó, không tính theo thứ
+        var dm = Regex.Match(s, @"\b\d{1,2}\s*[/-]\s*\d{1,2}\b");
+        if (dm.Success && GroupAssistant.ParseDeadline(dm.Value, today) is { } exact) return exact;
         // "thứ 2 tuần sau" = thứ 2 của tuần lịch kế tiếp (không phải thứ 2 gần nhất + 7 ngày)
         var wd = Regex.Match(s, @"\b(thu\s*(2|3|4|5|6|7|hai|ba|tu|nam|sau|bay)|chu nhat)\b(\s+(tuan sau|tuan toi))?");
         if (wd.Success)
