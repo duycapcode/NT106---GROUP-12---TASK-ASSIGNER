@@ -271,7 +271,7 @@ function openGroup(groupId: string): void {
             <span class="day__events">
               <span v-for="e in c.shownEvents" :key="e.id" class="day__event" :style="{ '--c': e.color }">
                 <AppIcon v-if="e.groupId" name="users" :size="10" />
-                {{ e.start }} {{ e.title }}
+                <span class="day__label">{{ e.start }} {{ e.title }}</span>
               </span>
               <span
                 v-for="t in c.shownTasks"
@@ -279,9 +279,10 @@ function openGroup(groupId: string): void {
                 class="day__task"
                 :class="{ 'is-done': t.status === 'done', 'is-late': t.status !== 'done' && t.due < today }"
                 :style="{ '--c': projectOf(t.projectId)?.color ?? '#7060fa' }"
+                :title="`${taskCode(t)} · ${t.title}`"
               >
                 <AppIcon name="check-square" :size="10" />
-                {{ taskCode(t) }} · {{ t.title }}
+                <span class="day__label">{{ t.title }}</span>
               </span>
               <span v-if="c.more > 0" class="day__more">+{{ c.more }} mục</span>
             </span>
@@ -622,8 +623,14 @@ function openGroup(groupId: string): void {
   border-radius: 0.3125rem;
   font-size: 0.6875rem;
   font-weight: 600;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* text-overflow không có tác dụng với chữ nằm thẳng trong khung flex */
+.day__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .day__event {
