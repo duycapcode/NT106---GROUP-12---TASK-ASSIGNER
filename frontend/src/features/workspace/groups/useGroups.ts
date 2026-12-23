@@ -77,7 +77,7 @@ import {
   VOICE_SEED,
   type GroupsSeed,
 } from './data'
-import { FEATURES, VOICE_SOON_MESSAGE } from './features'
+import { FEATURES, isHiddenChannel, VOICE_SOON_MESSAGE } from './features'
 import type {
   Attachment,
   AuditEntry,
@@ -929,7 +929,7 @@ export function useGroups() {
 
   function visibleChannels(groupId: string): Channel[] {
     const g = findGroup(groupId)
-    return g ? g.channels.filter((c) => canSee(g, c, meId.value)) : []
+    return g ? g.channels.filter((c) => !isHiddenChannel(c) && canSee(g, c, meId.value)) : []
   }
 
   function canSeeChannel(groupId: string, channelId: string, userId = meId.value): boolean {
