@@ -462,6 +462,7 @@ function openGroup(groupId: string): void {
 .cal {
   height: 100%;
   min-height: 0;
+  padding-bottom: 0; /* cột bên phải tự cuộn, chừa chỗ ở .agenda */
 }
 
 .cal__actions {
@@ -661,6 +662,7 @@ function openGroup(groupId: string): void {
   flex-direction: column;
   gap: var(--ws-gap);
   min-height: 0;
+  padding-bottom: 5.5rem;
   overflow-y: auto;
 }
 
