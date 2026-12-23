@@ -35,6 +35,7 @@ public class AiClient
 
     public async Task<string> ChatJsonAsync(string system, string user, CancellationToken ct)
     {
+        Touch();
         AiProgress.Report("reading");
         var messages = new[]
         {
@@ -107,6 +108,28 @@ public class AiClient
         }
     }
 
+    private static readonly AsyncLocal<bool> Background = new();
+
+    /// <summary>Lần cuối người dùng gọi AI (không tính việc chạy nền), để việc nền chỉ chạy lúc AI rảnh.</summary>
+    public static DateTime LastInteractiveUtc { get; private set; } = DateTime.MinValue;
+
+    /// <summary>Đánh dấu các lời gọi AI trong khối using là việc chạy nền (không tính là người dùng đang hỏi).</summary>
+    public static IDisposable AsBackground()
+    {
+        Background.Value = true;
+        return new EndBackground();
+    }
+
+    private sealed class EndBackground : IDisposable
+    {
+        public void Dispose() => Background.Value = false;
+    }
+
+    private static void Touch()
+    {
+        if (!Background.Value) LastInteractiveUtc = DateTime.UtcNow;
+    }
+
     private bool IsOllama => _opt.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
@@ -117,6 +140,7 @@ public class AiClient
     /// </summary>
     public async Task<bool> WarmUpAsync(string systemPrompt, CancellationToken ct)
     {
+        Touch();
         if (!IsOllama) return true;
         var body = new
         {
@@ -147,6 +171,7 @@ public class AiClient
     public async Task<IAsyncEnumerable<string>> OpenChatStreamAsync(
         IReadOnlyList<(string Role, string Content)> messages, CancellationToken ct, int? maxTokens = null)
     {
+        Touch();
         var msgs = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray();
         var limit = maxTokens ?? _opt.ChatMaxTokens;
         string url;
@@ -266,6 +291,7 @@ public class AiClient
     public async Task<AiToolReply> ChatToolsAsync(
         IReadOnlyList<(string Role, string Content)> messages, IReadOnlyList<object> tools, CancellationToken ct)
     {
+        Touch();
         AiProgress.Report("reading");
         var msgs = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray();
         string url;
