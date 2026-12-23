@@ -113,6 +113,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--ws-gap);
+  /* Chừa chỗ cho robot trợ lý ở góc dưới: cuộn hết trang thì nó không che nút hay dòng cuối */
+  padding-bottom: 5.5rem;
 }
 
 .ws-page-header {
