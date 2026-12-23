@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TaskFlow – Kết nối máy chủ</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f1117; color: #e6e8ef;
+         font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  .card { width: min(460px, 92vw); background: #171a23; border: 1px solid #262b38; border-radius: 14px; padding: 28px; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  p { margin: 0 0 18px; color: #9aa1b3; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #30364a; background: #0f1117; color: inherit; font: inherit; }
+  input:focus { outline: 2px solid #6c7cff; border-color: transparent; }
+  .row { display: flex; gap: 10px; margin-top: 14px; }
+  button { flex: 1; padding: 10px; border-radius: 8px; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+  .primary { background: #6c7cff; color: #fff; }
+  .ghost { background: #232838; color: #e6e8ef; }
+  button:disabled { opacity: .6; cursor: default; }
+  .status { margin-top: 16px; min-height: 24px; font-size: 14px; }
+  .err { color: #ff8a8a; }
+  .ok { color: #7ee2a8; }
+  .warn { color: #ffd27a; }
+  small { display: block; margin-top: 18px; color: #6f7690; }
+</style>
+</head>
+<body>
+<form class="card" id="form">
+  <h1>TaskFlow</h1>
+  <p>Nhập địa chỉ máy chủ TaskFlow của nhóm (máy chạy backend và AI).</p>
+  <label for="server">Địa chỉ máy chủ</label>
+  <input id="server" autocomplete="off" spellcheck="false" placeholder="192.168.1.10:7000">
+  <div class="row">
+    <button type="button" class="ghost" id="test">Kiểm tra</button>
+    <button type="submit" class="primary" id="go">Kết nối</button>
+  </div>
+  <div class="status" id="status" role="status"></div>
+  <small>Cùng máy với máy chủ thì dùng localhost:7000. Máy khác dùng IP của máy chủ, ví dụ 192.168.1.10:7000.</small>
+</form>
+<script>
+  const q = new URLSearchParams(location.search)
+  const input = document.getElementById('server')
+  const status = document.getElementById('status')
+  const buttons = [document.getElementById('test'), document.getElementById('go')]
+  input.value = q.get('server') || 'http://localhost:7000'
+  if (q.get('message')) show('err', q.get('message'))
+
+  function show(kind, text) { status.className = 'status ' + kind; status.textContent = text }
+  function aiText(r) {
+    if (r.aiReady) return 'AI đang chạy.'
+    if (r.ai === 'pulling') return 'Máy chủ đang tải model AI lần đầu, AI sẽ chạy khi tải xong.'
+    if (r.ai === 'starting') return 'AI đang khởi động.'
+    return 'AI chưa chạy: ' + (r.detail || '')
+  }
+  async function run(fn) {
+    buttons.forEach(b => b.disabled = true)
+    show('', 'Đang kết nối…')
+    try {
+      const r = await fn(input.value)
+      if (!r.ok) show('err', r.error)
+      else show(r.aiReady ? 'ok' : 'warn', 'Kết nối được máy chủ. ' + aiText(r))
+    } finally {
+      buttons.forEach(b => b.disabled = false)
+    }
+  }
+  document.getElementById('test').onclick = () => run(window.taskflowDesktop.check)
+  document.getElementById('form').onsubmit = (e) => { e.preventDefault(); run(window.taskflowDesktop.connect) }
+</script>
+</body>
+</html>
