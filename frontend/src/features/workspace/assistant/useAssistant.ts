@@ -179,14 +179,22 @@ export function useAssistant() {
 
   function pushAction(command: TaskCommand, note?: string, lead = ''): AssistantMessage {
     const c = withProject(command)
+    // Nhắn lại cùng một việc: thẻ mới thay thẻ cũ, khỏi bấm nhầm thành hai việc
+    if (c.kind === 'create')
+      for (const m of messages.value)
+        if (isWaiting(m) && m.action?.command.kind === 'create' && fold(m.action.command.title) === fold(c.title))
+          m.action = { ...m.action, state: 'cancelled', note: 'Đã thay bằng thẻ mới bên dưới.' }
     return push({ role: 'bot', kind: 'action', text: lead + describe(c), action: { command: c, state: 'pending', note } })
   }
 
   const say = (text: string, extra: Partial<AssistantMessage> = {}) => push({ role: 'bot', kind: 'quick', text, ...extra })
   const lastBot = () => [...messages.value].reverse().find((m) => m.role === 'bot')
-  /** Thẻ còn chờ trong vài lượt gần đây; thẻ cũ hơn thì người dùng đã nói sang chuyện khác */
-  const pendingCard = () =>
-    [...messages.value.slice(-12)].reverse().find((m) => m.action && (m.action.state === 'pending' || m.action.state === 'error'))
+  const isWaiting = (m: AssistantMessage) => m.action?.state === 'pending' || m.action?.state === 'error'
+  /** Thẻ mới nhất trong vài lượt gần đây, nếu còn chờ. Không lùi về thẻ cũ hơn: "thôi" rồi "tạo đi" không được chạy thẻ khác */
+  const pendingCard = () => {
+    const card = [...messages.value.slice(-12)].reverse().find((m) => m.action)
+    return card && isWaiting(card) ? card : undefined
+  }
 
   async function runPending(id: number): Promise<void> {
     const m = messages.value.find((x) => x.id === id)!
