@@ -158,8 +158,8 @@ async function download(file: Attachment): Promise<void> {
   if (!r.ok) toast.show(r.error, 'error')
 }
 
-function createTasks(): void {
-  const r = store.createPlanTasks(props.message.id)
+async function createTasks(): Promise<void> {
+  const r = await store.createPlanTasksRemote(props.message.id)
   if (r.ok) toast.show(`Đã tạo ${r.value} công việc trong mục Công việc.`)
   else toast.show(r.error, 'error')
 }
