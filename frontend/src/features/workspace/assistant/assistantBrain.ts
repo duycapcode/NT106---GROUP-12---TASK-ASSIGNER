@@ -225,6 +225,15 @@ export function needsTeam(text: string, all: Task[], me: string): boolean {
   return false
 }
 
+/** Số ngày từ hôm nay tới Chủ nhật tuần này. */
+export const daysToSunday = (today: string) => (7 - new Date(`${today}T00:00:00Z`).getUTCDay()) % 7
+
+/** ", trong tuần này" / ", tuần sau": ghi sẵn vì model nhỏ hay tính sai tuần. */
+function weekNote(daysLeft: number, today: string): string {
+  const toSunday = daysToSunday(today)
+  return daysLeft <= toSunday ? ', trong tuần này' : daysLeft <= toSunday + 7 ? ', tuần sau' : ''
+}
+
 export interface ContextOptions {
   /** Gửi chi tiết việc của người khác (mặc định có) */
   includeTeam?: boolean
@@ -244,7 +253,7 @@ export function buildContext(all: Task[], projects: Project[], me: string, opts:
   const line = (t: Task) => {
     const d = daysUntil(t.due, today)
     // Ghi rõ bằng chữ để model nhỏ khỏi phải tự so ngày
-    const when = d < 0 ? `ĐÃ TRỄ ${-d} ngày` : d === 0 ? 'HẠN HÔM NAY' : `còn ${d} ngày`
+    const when = d < 0 ? `ĐÃ TRỄ ${-d} ngày` : d === 0 ? 'HẠN HÔM NAY' : `còn ${d} ngày${weekNote(d, today)}`
     const subs = t.subtasks.length ? ` | việc con ${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}` : ''
     const who = !nameOf ? '' : ` | người làm: ${!t.assigneeId ? 'chưa giao' : t.assigneeId === me ? 'tôi' : nameOf(t.assigneeId)}`
     return `- TF-${t.key} | ${t.title.slice(0, 120)} | ${when} (hạn ${shortDate(t.due)}) | ${STATUS_LABELS[t.status]} | ${PRIORITY_LABELS[t.priority]} | ${projectName(t.projectId)}${who}${subs}`

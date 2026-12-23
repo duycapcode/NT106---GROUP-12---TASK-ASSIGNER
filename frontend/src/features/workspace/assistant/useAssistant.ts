@@ -1,7 +1,7 @@
 import { ref, shallowRef, watch } from 'vue'
 import { useProfile } from '../composables/useProfile'
 import { useTasks } from '../tasks/taskStore'
-import { QUICK_LABELS, buildContext, greet, needsTeam, quickAnswer, type QuickKind, type TaskRef } from './assistantBrain'
+import { QUICK_LABELS, buildContext, daysToSunday, greet, needsTeam, quickAnswer, type QuickKind, type TaskRef } from './assistantBrain'
 import { useGroups } from '../groups/useGroups'
 import { factAnswer } from './assistantFacts'
 import { checkAnswer, retryNote, unsureText } from './answerCheck'
@@ -150,6 +150,7 @@ export function useAssistant() {
       // Không gồm chính người dùng: AI gọi họ là "bạn", tên họ có thể trùng đại từ
       people: peopleInTasks().filter((p) => p.id !== store.meId.value).map((p) => p.name),
       today: shortDate(todayISO()),
+      toSunday: daysToSunday(todayISO()),
     })
   /** Người có thể nhận việc: thành viên các nhóm mình ở, cộng những người đang có việc */
   const assignable = () => {

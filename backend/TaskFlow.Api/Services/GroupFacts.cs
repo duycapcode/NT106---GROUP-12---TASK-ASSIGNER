@@ -93,7 +93,16 @@ public static class GroupFacts
         }
 
         /// <summary>Người hỏi tự nói về mình ("tôi", "của mình"): xét có dấu, để "mình" không thành "Minh".</summary>
-        private bool MineOnly => Regex.IsMatch(raw.ToLowerInvariant(), @"(^|[^\p{L}])(tôi|mình|tớ|em)([^\p{L}]|$)");
+        private bool MineOnly => Regex.IsMatch(OurGroup.Replace(raw.ToLowerInvariant(), "nhóm"), @"(^|[^\p{L}])(tôi|mình|tớ|em)([^\p{L}]|$)");
+
+        /// <summary>"nhóm mình", "nhóm của tụi em": nói về cả nhóm, không phải việc riêng của người hỏi.</summary>
+        private static readonly Regex OurGroup = new(@"nhóm\s+(của\s+)?((tụi|bọn|chúng)\s+)?(mình|tôi|tớ|em|ta)(?!\p{L})");
+
+        /// <summary>Hỏi về cả nhóm ("hôm nay nhóm có gì"): xét việc của mọi người, không chỉ của người hỏi.</summary>
+        private bool WholeTeam(string q) => !MineOnly && Has(q, @"\b(nhom|moi nguoi|team|thanh vien|ca doi)\b");
+
+        /// <summary>Số ngày từ hôm nay tới Chủ nhật tuần này.</summary>
+        private int ToSunday => (7 - (int)today.DayOfWeek) % 7;
 
         /// <summary>Người được nhắc tên trong câu hỏi (không tính người hỏi).</summary>
         private FactPerson? Person()
@@ -229,23 +238,31 @@ public static class GroupFacts
                 var doing = openPool.Where(t => t.Status == "doing").ToList();
                 return List($"Có {doing.Count} việc{whose} đang làm:", doing, $"Không có việc{whose} nào đang làm.");
             }
-            if (Has(q, @"\b(nguy co|rui ro)\b")) return Risk();
+            if (Has(q, @"\b(nguy co|rui ro)\b")) return Risk(WholeTeam(q));
             if (Has(q, @"\b(qua han|tre han|bi tre|da tre|dang tre)\b"))
             {
-                var late = ByDue(tasks.Where(Overdue));
+                var late = ByDue(tasks.Where(t => Overdue(t) && (!MineOnly || t.Assignee == me)));
                 var own = late.Count(t => t.Assignee == me);
-                return List($"Có {late.Count} việc đã quá hạn{(own > 0 ? $", trong đó {own} việc của {MeName}" : "")}:", late,
-                    "Không có việc nào quá hạn. Tốt lắm! 🎉");
+                return List($"Có {late.Count} việc{whose} đã quá hạn{(own > 0 && !MineOnly ? $", trong đó {own} việc của {MeName}" : "")}:", late,
+                    $"Không có việc{whose} nào quá hạn. Tốt lắm! 🎉");
             }
             if (Has(q, @"\b(lam gi truoc|bat dau tu|bat dau voi|nen lam gi|uu tien lam|lam viec nao truoc|viec nao truoc)\b"))
-                return First();
-            if (Has(q, @"\b(sap den han|sap het han|sap toi han|\d+ ngay toi|tuan nay)\b"))
+                return First(WholeTeam(q));
+            if (Has(q, @"\btuan nay\b"))
             {
-                var soon = ByDue(tasks.Where(t => DueWithin(t, SoonDays)));
-                return List($"Có {soon.Count} việc đến hạn trong {SoonDays} ngày tới (tính cả hôm nay):", soon,
-                    $"Không có việc nào đến hạn trong {SoonDays} ngày tới.");
+                // Tuần này = tới hết Chủ nhật, không phải 3 ngày tới
+                var sunday = Short(today.AddDays(ToSunday));
+                var week = ByDue(tasks.Where(t => DueWithin(t, ToSunday) && (!MineOnly || t.Assignee == me)));
+                return List($"Có {week.Count} việc{whose} đến hạn trong tuần này (tới Chủ nhật {sunday}):", week,
+                    $"Không có việc{whose} nào đến hạn trong tuần này (tới Chủ nhật {sunday}).");
             }
-            if (Has(q, @"\bhom nay\b")) return Today();
+            if (Has(q, @"\b(sap den han|sap het han|sap toi han|\d+ ngay toi)\b"))
+            {
+                var soon = ByDue(tasks.Where(t => DueWithin(t, SoonDays) && (!MineOnly || t.Assignee == me)));
+                return List($"Có {soon.Count} việc{whose} đến hạn trong {SoonDays} ngày tới (tính cả hôm nay):", soon,
+                    $"Không có việc{whose} nào đến hạn trong {SoonDays} ngày tới.");
+            }
+            if (Has(q, @"\bhom nay\b")) return Today(WholeTeam(q));
             if (Has(q, @"\btien do\b")) return Progress();
             return null;
         }
@@ -254,17 +271,18 @@ public static class GroupFacts
         private List<FactTask> MyQueue() =>
             ByDue(tasks.Where(t => Open(t) && (t.Assignee == me || (t.Reviewer == me && t.Status == "review"))));
 
-        private string First()
+        private string First(bool team)
         {
-            var queue = MyQueue();
-            if (queue.Count == 0) return $"{MeName} không có việc nào đang mở hay chờ duyệt.";
+            var queue = team ? ByDue(tasks.Where(Open)) : MyQueue();
+            var who = team ? "Nhóm" : MeName;
+            if (queue.Count == 0) return $"{who} không có việc nào đang mở hay chờ duyệt.";
             var top = queue[0];
             var d = Days(top);
             var due = top.Due is null ? "chưa đặt hạn" : d < 0 ? $"đã trễ {-d} ngày" : d == 0 ? "hạn hôm nay" : d == 1 ? "hạn ngày mai" : $"còn {d} ngày";
-            return List($"{MeName} nên bắt đầu với TF-{top.Code} ({due}). Thứ tự gấp nhất trước:", queue.Take(5).ToList(), "");
+            return List($"{who} nên bắt đầu với TF-{top.Code} ({due}). Thứ tự gấp nhất trước:", queue.Take(5).ToList(), "");
         }
 
-        private string Risk()
+        private string Risk(bool team)
         {
             string Reason(FactTask t)
             {
@@ -278,16 +296,37 @@ public static class GroupFacts
                 if (d == 1 && t.Status != "review") return "hạn ngày mai, vẫn đang làm";
                 return "";
             }
-            var atRisk = MyQueue().Select(t => (t, why: Reason(t))).Where(x => x.why.Length > 0).ToList();
-            var teamLate = tasks.Count(t => Open(t) && t.Assignee != me && Days(t) <= 0);
-            var team = teamLate > 0 ? $"\nTrong nhóm còn {teamLate} việc của người khác đã trễ hoặc hạn hôm nay." : "";
-            if (atRisk.Count == 0) return $"Không có việc nào của {MeName} có nguy cơ trễ hạn trong {SoonDays} ngày tới.{team}";
+            var whose = team ? "của nhóm" : $"của {MeName}";
+            var atRisk = (team ? ByDue(tasks.Where(Open)) : MyQueue()).Select(t => (t, why: Reason(t))).Where(x => x.why.Length > 0).ToList();
+            var teamLate = team ? 0 : tasks.Count(t => Open(t) && t.Assignee != me && Days(t) <= 0);
+            var others = teamLate > 0 ? $"\nTrong nhóm còn {teamLate} việc của người khác đã trễ hoặc hạn hôm nay." : "";
+            if (atRisk.Count == 0) return $"Không có việc nào {whose} có nguy cơ trễ hạn trong {SoonDays} ngày tới.{others}";
             var lines = atRisk.Take(Max).Select(x => $"{Line(x.t)} · {x.why}");
-            return string.Join('\n', new[] { $"Có {atRisk.Count} việc của {MeName} có nguy cơ trễ hạn:" }.Concat(lines)) + team;
+            return string.Join('\n', new[] { $"Có {atRisk.Count} việc {whose} có nguy cơ trễ hạn:" }.Concat(lines)) + others;
         }
 
-        private string Today()
+        /// <summary>Hôm nay của cả nhóm: việc trễ / hạn hôm nay, đang làm, sắp đến hạn; nói rõ còn bao nhiêu việc hạn xa hơn.</summary>
+        private string TeamToday()
         {
+            var open = ByDue(tasks.Where(Open));
+            if (open.Count == 0) return "Nhóm không có việc nào đang mở.";
+            var urgent = open.Where(t => Days(t) <= 0).ToList();
+            var doing = open.Except(urgent).Where(t => t.Status == "doing").ToList();
+            var soon = open.Except(urgent).Except(doing).Where(t => DueWithin(t, SoonDays)).ToList();
+            List<FactTask> shown = [.. urgent, .. doing, .. soon];
+            if (shown.Count == 0)
+                return List("Hôm nay nhóm không có việc nào gấp. Các việc gần hạn nhất:", open.Take(5).ToList(), "");
+            var parts = new List<string>();
+            if (urgent.Count > 0) parts.Add($"{urgent.Count} việc trễ hạn hoặc đến hạn hôm nay");
+            if (doing.Count > 0) parts.Add($"{doing.Count} việc đang làm");
+            if (soon.Count > 0) parts.Add($"{soon.Count} việc đến hạn trong {SoonDays} ngày tới");
+            var rest = open.Count - shown.Count;
+            return List($"Hôm nay nhóm có {string.Join(", ", parts)}{(rest > 0 ? $" (còn {rest} việc khác hạn xa hơn)" : "")}:", shown, "");
+        }
+
+        private string Today(bool team)
+        {
+            if (team) return TeamToday();
             var own = tasks.Where(t => t.Assignee == me && Open(t)).ToList();
             if (own.Count == 0) return $"{MeName} chưa được giao việc nào đang mở.";
             var urgent = ByDue(own.Where(t => Days(t) <= 0));
