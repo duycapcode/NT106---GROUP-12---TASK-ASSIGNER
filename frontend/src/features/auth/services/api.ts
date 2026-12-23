@@ -1,6 +1,15 @@
 import { getClient } from '@/features/auth/services/supabaseAuthService'
 
-export const API_ORIGIN = 'https://taskflowapp-aabbhmgcc2d2fqfa.malaysiawest-01.azurewebsites.net'
+/** Máy chủ chung của nhóm (Azure). */
+const DEFAULT_API_ORIGIN = 'https://taskflowapp-aabbhmgcc2d2fqfa.malaysiawest-01.azurewebsites.net'
+
+// Ghi đè bằng VITE_API_ORIGIN (frontend/.env.local, không đưa lên git), ví dụ http://localhost:7000 để dùng
+// backend chạy AI trên máy. "same-origin": gọi về đúng máy đã mở trang (backend tự phục vụ frontend, app desktop).
+const override = import.meta.env.VITE_API_ORIGIN?.trim()
+export const API_ORIGIN: string =
+    override === 'same-origin' && typeof window !== 'undefined' ? window.location.origin
+    : override && override !== 'same-origin' ? override.replace(/\/+$/, '')
+    : DEFAULT_API_ORIGIN
 const API_BASE_URL = `${API_ORIGIN}/api`
 
 export class ApiError extends Error {

@@ -152,5 +152,6 @@ app.UseAuthorization();
 
 app.MapControllers();
 app.MapHub<ChatHub>("/hubs/chat");
+app.UseTaskFlowFrontend(); // máy chủ chung: phục vụ luôn frontend/dist (Services/FrontendHosting.cs)
 
 app.Run();
