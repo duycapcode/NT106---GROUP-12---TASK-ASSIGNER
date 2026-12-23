@@ -258,5 +258,88 @@ public class AiClient
         return sb.ToString().Trim();
     }
 
+    /// <summary>
+    /// Function calling: gửi kèm danh sách công cụ (JSON schema), model chọn công cụ và điền tham số.
+    /// Trả về các lần gọi công cụ (tên + tham số dạng JSON) và chữ model viết nếu nó không gọi công cụ nào.
+    /// Ollama trả tham số dạng đối tượng, API kiểu OpenAI trả dạng chuỗi JSON: cả hai đều đổi về chuỗi JSON.
+    /// </summary>
+    public async Task<AiToolReply> ChatToolsAsync(
+        IReadOnlyList<(string Role, string Content)> messages, IReadOnlyList<object> tools, CancellationToken ct)
+    {
+        AiProgress.Report("reading");
+        var msgs = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray();
+        string url;
+        object body;
+        if (IsOllama)
+        {
+            url = $"{_opt.BaseUrl.TrimEnd('/')}/api/chat";
+            body = new
+            {
+                model = _opt.Model, stream = false, think = false, keep_alive = _opt.KeepAlive,
+                options = new { temperature = 0.1, num_predict = 300, num_ctx = _opt.NumCtx },
+                messages = msgs, tools
+            };
+        }
+        else
+        {
+            url = $"{_opt.BaseUrl.TrimEnd('/')}/chat/completions";
+            body = new { model = _opt.Model, temperature = 0.1, max_tokens = 300, messages = msgs, tools };
+        }
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
+        };
+        if (!string.IsNullOrEmpty(_opt.ApiKey))
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _opt.ApiKey);
+
+        try
+        {
+            using var res = await _http.SendAsync(req, ct);
+            var text = await res.Content.ReadAsStringAsync(ct);
+            if (!res.IsSuccessStatusCode)
+                throw new AiException(AiFailure.Unavailable, $"AI trả về mã {(int)res.StatusCode}: {Truncate(text, 300)}");
+            return ParseToolReply(text, IsOllama);
+        }
+        catch (AiException) { throw; }
+        catch (HttpRequestException ex)
+        {
+            throw new AiException(AiFailure.Unavailable, $"Không kết nối được AI tại {_opt.BaseUrl}. Ollama đã chạy chưa?", ex);
+        }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new AiException(AiFailure.Unavailable, $"AI không trả lời trong {_opt.TimeoutSeconds} giây.", ex);
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            throw new AiException(AiFailure.BadOutput, "Phản hồi của AI không đúng cấu trúc mong đợi.", ex);
+        }
+    }
+
+    /// <summary>Đọc phản hồi có tool_calls (Ollama: message.tool_calls, OpenAI: choices[0].message.tool_calls).</summary>
+    public static AiToolReply ParseToolReply(string json, bool ollama)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var msg = ollama ? doc.RootElement.GetProperty("message") : doc.RootElement.GetProperty("choices")[0].GetProperty("message");
+        var calls = new List<AiToolCall>();
+        if (msg.TryGetProperty("tool_calls", out var tc) && tc.ValueKind == JsonValueKind.Array)
+            foreach (var c in tc.EnumerateArray())
+            {
+                if (!c.TryGetProperty("function", out var f) || !f.TryGetProperty("name", out var n) || n.ValueKind != JsonValueKind.String)
+                    continue;
+                var args = f.TryGetProperty("arguments", out var a)
+                    ? a.ValueKind == JsonValueKind.String ? a.GetString() ?? "{}" : a.GetRawText()
+                    : "{}";
+                calls.Add(new AiToolCall(n.GetString()!, args));
+            }
+        var content = msg.TryGetProperty("content", out var ct) && ct.ValueKind == JsonValueKind.String ? ct.GetString() ?? "" : "";
+        return new AiToolReply(calls, content.Trim());
+    }
+
     private static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";
 }
+
+/// <summary>Một lần model gọi công cụ: tên công cụ và tham số (chuỗi JSON).</summary>
+public record AiToolCall(string Name, string ArgumentsJson);
+
+public record AiToolReply(IReadOnlyList<AiToolCall> Calls, string Text);
