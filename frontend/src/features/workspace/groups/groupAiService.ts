@@ -66,7 +66,7 @@ export const CONTEXT_TASKS = 30
 
 const PRIORITIES = new Set(['high', 'medium', 'low'])
 
-type GroupAiResponse = { text: string; plan: { title: string; due: string; priority: string }[] | null; saved?: ChannelMessageDto | null }
+type GroupAiResponse = { text: string; plan: { title: string; due: string; priority: string; existing?: string | null }[] | null; saved?: ChannelMessageDto | null }
 
 /**
  * Gọi máy chủ ở chế độ stream: mỗi dòng JSON là một bước tiến độ {stage, text}, dòng cuối {status, body}
@@ -138,6 +138,7 @@ export const askGroupAi: GroupAiResponder = async (req, onProgress) => {
           title: p.title,
           due: p.due,
           priority: (PRIORITIES.has(p.priority) ? p.priority : 'medium') as PlanItem['priority'],
+          existing: p.existing ?? null,
         }))
       : null,
     saved: res.saved ?? null,
