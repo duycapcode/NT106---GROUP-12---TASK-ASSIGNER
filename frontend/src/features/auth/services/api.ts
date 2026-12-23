@@ -30,18 +30,26 @@ export async function getAccessToken(): Promise<string> {
     return accessToken
 }
 
+/** Trang lỗi của máy chủ (stack trace, HTML) dài nhiều dòng và có thể chứa token: không đưa ra giao diện hay console. */
+function readableDetail(status: number, detail: string): string {
+    if (detail.length <= 300 && !detail.includes('\n') && !detail.startsWith('<')) return detail
+    return status >= 500
+        ? `Máy chủ đang gặp lỗi (${status}). Hãy thử lại sau ít phút.`
+        : `Yêu cầu không thực hiện được (${status}).`
+}
+
 async function throwIfError(response: Response): Promise<void> {
     if (response.ok) return
     const raw = (await response.text()).trim()
-    let detail = raw
+    let detail = readableDetail(response.status, raw)
     if (raw.startsWith('{') || raw.startsWith('"')) {
         try {
             const parsed = JSON.parse(raw)
             detail = typeof parsed === 'string'
                 ? parsed
-                : (parsed?.detail ?? parsed?.title ?? parsed?.message ?? raw)
+                : (parsed?.detail ?? parsed?.title ?? parsed?.message ?? detail)
         } catch {
-            // Giữ nguyên raw nếu không parse được JSON
+            // Không phải JSON: giữ detail ở trên
         }
     }
     throw new ApiError(response.status, detail || `API Error: ${response.status} ${response.statusText}`)
