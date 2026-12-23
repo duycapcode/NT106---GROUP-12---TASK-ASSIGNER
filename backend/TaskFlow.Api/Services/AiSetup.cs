@@ -22,6 +22,11 @@ public static class AiSetup
         services.AddScoped<GroupAssistant>();
         services.AddScoped<AiChannelBot>();
 
+        // Bật backend là có AI: tự chạy Ollama, tự tải model lần đầu (Services/OllamaStarter.cs)
+        services.AddHttpClient();
+        services.AddSingleton<AiRuntimeState>();
+        services.AddHostedService<OllamaStarter>();
+
         // Quét buổi sáng: nhắc việc trễ hạn / sắp hạn / quá tải (mục "DailyScan" của cấu hình)
         services.Configure<DailyScanOptions>(builder.Configuration.GetSection("DailyScan"));
         services.AddScoped<DailyScanner>();
