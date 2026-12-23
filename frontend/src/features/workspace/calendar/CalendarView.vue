@@ -461,7 +461,7 @@ function openGroup(groupId: string): void {
 <style scoped>
 .cal {
   height: 100%;
-  min-height: 0;
+  min-height: 44.5rem; /* đủ 6 tuần, mỗi ngày 2 mục; màn thấp hơn thì cả trang cuộn */
   padding-bottom: 0; /* cột bên phải tự cuộn, chừa chỗ ở .agenda */
 }
 
@@ -525,6 +525,7 @@ function openGroup(groupId: string): void {
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr) minmax(18rem, 23rem);
+  grid-template-rows: minmax(auto, 1fr); /* không thấp hơn 6 tuần của tháng; thiếu chỗ thì cả trang cuộn */
   gap: var(--ws-gap);
   min-height: 0;
 }
@@ -532,7 +533,6 @@ function openGroup(groupId: string): void {
 .month {
   display: flex;
   flex-direction: column;
-  min-height: 0;
   padding: 0.75rem;
   border: 1px solid var(--ws-border);
   border-radius: var(--ws-radius);
