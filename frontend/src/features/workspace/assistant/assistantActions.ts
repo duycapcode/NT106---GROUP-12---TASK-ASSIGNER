@@ -14,13 +14,15 @@ import { todayISO } from '../utils/format'
 export interface TaskChanges {
   title?: string
   due?: string
+  /** Ngày bắt đầu ("từ hôm nay tới Chủ nhật"): công việc chỉ lưu hạn, nên khoảng này ghi vào mô tả */
+  start?: string
   priority?: TaskPriority
   assigneeId?: string | null
   status?: TaskStatus
 }
 
 export type TaskCommand =
-  | { kind: 'create'; title: string; projectId: string | null; due: string; priority: TaskPriority; assigneeId: string | null }
+  | { kind: 'create'; title: string; projectId: string | null; due: string; priority: TaskPriority; assigneeId: string | null; start?: string }
   | { kind: 'update'; taskId: string; changes: TaskChanges }
   | { kind: 'delete'; taskIds: string[] }
 
@@ -81,7 +83,7 @@ export interface Found<T> {
 
 /** Hạn chót trong câu (đã bỏ dấu): "hạn thứ 6", "mai", "20/12", "3 ngày nữa", "cuối tuần", "tuần sau". */
 export function findDue(f: string, today: string): Found<string> | null {
-  const lead = String.raw`(?:(?:tu nay\s+)?(?:han chot|han|deadline|truoc|vao|(?:den|toi)(?:\s+het)?|het|lam xong|xong)\s+)?(?:la\s+)?(?:ngay\s+)?`
+  const lead = String.raw`(?:(?:tu nay\s+)?(?:(?:han chot|han|deadline)(?:\s+(?:sang|thanh|den|toi))?|truoc|vao|(?:den|toi)(?:\s+het)?|het|lam xong|xong)\s+)?(?:la\s+)?(?:ngay\s+)?`
   const hits: Found<string>[] = []
   const add = (re: RegExp, value: (m: RegExpExecArray) => string | null) => {
     const m = re.exec(f)
@@ -122,11 +124,28 @@ export function findDue(f: string, today: string): Found<string> | null {
   return exact ? { value: exact.value, at: first.at, end: exact.end } : first
 }
 
+const START_RE = /(^|\s)(?:(?:trong\s+)?(?:khoang\s+)?thoi gian\s+(?:dien ra\s+)?(?:la\s+)?)?(?:tu|bat dau tu)\s+(?:(bay gio|bay h|gio|gioi|hom nay|nay)|(ngay \d{1,2}[/-]\d{1,2}|\d{1,2}[/-]\d{1,2}|ngay mai|mai|ngay kia|thu\s*(?:[2-7]|hai|ba|tu|nam|sau|bay)|t[2-7]|chu nhat|cn))(?=\s+(?:cho\s+)?(?:toi|den)\b)/
+
+/** Khoảng thời gian "từ bây giờ tới chủ nhật": ngày bắt đầu và hạn. null nếu câu không có "từ … tới …". */
+export function findRange(f: string, today: string): { start: Found<string>; due: Found<string> } | null {
+  const m = START_RE.exec(f)
+  if (!m) return null
+  const at = m.index + m[1].length
+  const end = m.index + m[0].length
+  const start = m[2] ? today : findDue(`han ${m[3]}`, today)?.value
+  // Hạn đọc từ phần sau, giữ nguyên vị trí chữ
+  const due = findDue(' '.repeat(end) + f.slice(end), today)
+  if (!start || !due) return null
+  // "từ thứ 2 tới thứ 6" nói giữa tuần: thứ 6 là của tuần có thứ 2 đó
+  const value = due.value < start ? addDays(due.value, 7) : due.value
+  return value < start ? null : { start: { value: start, at, end }, due: { ...due, value } }
+}
+
 /* ---------------- Người, nhóm, ưu tiên ---------------- */
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-const ME = /^(toi|minh|em|tao|tui|ban than toi)\b/
+const ME = /^(toi|minh|em|tao|tui|t|mk|mik|ban than toi)\b/
 
 /** "giao cho Huy", "cho mình", "người làm là An": id người nhận (null = bỏ giao) và vị trí cụm chữ. */
 export function findAssignee(f: string, ctx: CommandContext): Found<string | null> | null {
@@ -280,7 +299,8 @@ function parseCreate(text: string, f: string, ctx: CommandContext, today: string
   const intro = INTRO_RE.exec(f.slice(start))
   const from = start + (intro?.[0].length ?? 0)
   const later = intro ? findDue(' '.repeat(from) + f.slice(from), today) : null
-  const due = later ?? findDue(f, today)
+  const range = findRange(f, today)
+  const due = range?.due ?? later ?? findDue(f, today)
   const who = findAssignee(f, ctx)
   const unknown = who ? null : findUnknownPerson(text, f)
   const project = findProject(f, ctx.projects)
@@ -289,7 +309,7 @@ function parseCreate(text: string, f: string, ctx: CommandContext, today: string
   let title = quoted(text)
   if (!title) {
     // Tên việc là phần sau "tạo việc", cắt ở cụm đầu tiên nói về hạn/người/nhóm/ưu tiên
-    const cuts = [due?.at, who?.at, unknown?.at, project?.at, pr?.at].filter((x): x is number => x !== undefined && x >= from)
+    const cuts = [range?.start.at, due?.at, who?.at, unknown?.at, project?.at, pr?.at].filter((x): x is number => x !== undefined && x >= from)
     const end = Math.min(text.length, ...cuts)
     const raw = text.slice(from, end)
     title = clean(raw.replace(/^\s*(:|-|–)?\s*/, '').replace(/^(là|tên là|tên|về|để)\s+/iu, ''))
@@ -306,6 +326,7 @@ function parseCreate(text: string, f: string, ctx: CommandContext, today: string
     due: due?.value ?? '',
     priority: pr?.value ?? 'medium',
     assigneeId: who ? who.value : unknown ? null : ctx.me,
+    ...(range && { start: range.start.value }),
   }
   if (!title || title.length < 2) {
     return {

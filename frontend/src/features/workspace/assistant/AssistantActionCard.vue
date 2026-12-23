@@ -64,6 +64,9 @@ const title = computed(() =>
           <option v-for="p in store.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
         </select>
       </label>
+      <label v-if="draft.start !== undefined">Bắt đầu (ghi vào mô tả)
+        <input v-model="draft.start" type="date" :disabled="!editable" data-test="action-start" />
+      </label>
       <div class="card__row">
         <label>Hạn chót
           <input v-model="draft.due" type="date" :disabled="!editable" data-test="action-due" />
@@ -90,6 +93,9 @@ const title = computed(() =>
       </p>
       <label v-if="draft.changes.title !== undefined">Tên mới
         <input v-model="draft.changes.title" maxlength="200" :disabled="!editable" />
+      </label>
+      <label v-if="draft.changes.start !== undefined">Bắt đầu (ghi vào mô tả)
+        <input v-model="draft.changes.start" type="date" :disabled="!editable" />
       </label>
       <label v-if="draft.changes.due !== undefined">Hạn mới
         <input v-model="draft.changes.due" type="date" :disabled="!editable" />
