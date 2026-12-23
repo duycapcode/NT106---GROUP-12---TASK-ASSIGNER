@@ -8,7 +8,8 @@ namespace TaskFlow.Api.Services;
 /// <summary>Một tin nhắn trong kênh, do frontend gửi lên (tin nhắn nhóm hiện còn lưu ở trình duyệt).</summary>
 public record GroupChatLine(string Author, string Text, DateTime? At);
 
-public record GroupPlanItem(string Title, string Due, string Priority);
+/// <param name="Existing">Mã việc đã có trùng với bước này ("TF-32"), null nếu là việc mới.</param>
+public record GroupPlanItem(string Title, string Due, string Priority, string? Existing = null);
 
 /// <param name="Clarify">true: câu hỏi chưa rõ, Text là câu bot hỏi lại người dùng (chưa phải câu trả lời).</param>
 public record GroupAiResult(string Text, IReadOnlyList<GroupPlanItem>? Plan, bool Clarify = false);
@@ -106,7 +107,11 @@ public class GroupAssistant
         "Bạn là trợ lý lập kế hoạch cho nhóm. Chia mục tiêu được giao thành các việc cụ thể. " +
         "Chỉ trả về MỘT đối tượng JSON, đúng khuôn: " +
         "{\"items\": [{\"title\": \"chuỗi\", \"daysFromNow\": số, \"priority\": \"high|medium|low\"}]}. " +
-        "items có 3 đến 7 việc theo thứ tự nên làm; title là một việc cụ thể, ngắn (dưới 80 ký tự), bắt đầu bằng động từ; " +
+        "items có 4 đến 7 việc theo thứ tự nên làm; title là một việc cụ thể, ngắn (dưới 80 ký tự), bắt đầu bằng động từ; " +
+        "mỗi việc làm ra MỘT kết quả riêng, một người làm xong trong một buổi hoặc một ngày; không lấy nguyên mục tiêu làm một việc. " +
+        "Ví dụ mục tiêu \"viết báo cáo\" thì chia theo từng phần: lập dàn ý, viết phần giới thiệu, viết phần thiết kế, " +
+        "chụp ảnh kết quả chạy thử, soát lỗi và định dạng; KHÔNG viết chung một việc \"viết nội dung báo cáo\". " +
+        "Nếu có danh sách VIỆC NHÓM ĐÃ CÓ thì không lập lại các việc đó, chỉ nêu phần còn thiếu hoặc bước nhỏ hơn. " +
         "daysFromNow là số ngày kể từ hôm nay đến hạn của việc đó (0 = hôm nay), tăng dần hợp lý; " +
         "priority là high, medium hoặc low. Viết tiếng Việt. " +
         "Ngày hôm nay (kèm thứ) được cho ở đầu yêu cầu. " +
@@ -202,8 +207,11 @@ public class GroupAssistant
 
     /// <summary>Lập kế hoạch. Model sai khuôn thì thử lại một lần, vẫn sai thì ném AiException(BadOutput).</summary>
     public async Task<GroupAiResult> PlanAsync(
-        string topic, IReadOnlyList<GroupChatLine> lines, DateTime today, CancellationToken ct)
+        string topic, IReadOnlyList<GroupChatLine> lines, DateTime today, CancellationToken ct, GroupTaskData? data = null)
     {
+        // Chỉ đưa việc liên quan tới mục tiêu: đưa hết thì AI chậm và lan man
+        var related = PlanTasks.Related(topic, data?.Tasks ?? []);
+        string Describe(FactTask t) => PlanTasks.Describe(t, data!.NameOf);
         var day = DateOnly.FromDateTime(today);
         // Model 4B tính ngày sai (thử thật: "thứ 6" mà xếp việc tới tận 21/12), nên code tự đọc hạn chót
         var deadline = ParseDeadline(topic, day);
@@ -212,6 +220,7 @@ public class GroupAssistant
             : "";
         var prompt = $"Hôm nay: {DayLabel(today)}\n" + limit +
                      $"Mục tiêu: {topic}\n" +
+                     (related.Count > 0 ? $"VIỆC NHÓM ĐÃ CÓ:\n- {string.Join("\n- ", related.Select(Describe))}\n" : "") +
                      (lines.Count > 0 ? $"Trao đổi gần đây trong kênh (để hiểu bối cảnh):\n{Chat(lines.TakeLast(15).ToList())}" : "");
         string? problem = null;
         for (var attempt = 1; attempt <= 2; attempt++)
@@ -219,8 +228,17 @@ public class GroupAssistant
             var user = problem is null ? prompt : $"{prompt}\n\nLần trước câu trả lời bị lỗi: {problem}. Hãy trả lại JSON đúng khuôn.";
             var raw = await _ai.ChatJsonAsync(PlanPrompt, user, ct);
             var (items, p) = ParsePlan(raw, day, deadline);
+            // Một bước chính là cả mục tiêu thì chưa chia được gì: cho làm lại một lần
+            if (items?.FirstOrDefault(i => PlanTasks.SameWork(i.Title, topic)) is { } whole && attempt == 1)
+                (items, p) = (null, $"việc \"{whole.Title}\" là cả mục tiêu, hãy tách nó thành 2 đến 4 việc nhỏ cụ thể");
             if (items is not null)
-                return new GroupAiResult($"Mình đã lập kế hoạch {items.Count} bước cho “{topic}”.", items);
+            {
+                items = PlanTasks.MarkExisting(items, data?.Tasks ?? []);
+                var note = related.Count == 0 ? ""
+                    : $"\nNhóm đang có việc liên quan: {string.Join(", ", related.Select(Describe))}. Xem lại trước khi tạo để khỏi trùng.";
+                return new GroupAiResult($"Mình đã lập kế hoạch {items.Count} bước cho “{topic}”.{note}", items);
+            }
+            AiProgress.Report("retrying");
             problem = p;
         }
         throw new AiException(AiFailure.BadOutput, $"AI trả lời không đúng định dạng: {problem}");

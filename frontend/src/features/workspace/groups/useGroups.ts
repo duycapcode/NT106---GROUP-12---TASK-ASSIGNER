@@ -2395,11 +2395,13 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     if (!g || !hasPerm(g, meId.value, 'EDIT_TASKS')) return fail('Bạn không có quyền tạo công việc.')
     const { addTask } = useWorkspace()
     const projectId = ensureProject(g).id
-    for (const item of m.embed.items) addTask({ title: item.title, projectId, priority: item.priority, due: item.due, assigneeId: null })
-    m.embed.createdTaskCount = m.embed.items.length
+    const todo = m.embed.items.filter((i) => !i.existing)
+    if (!todo.length) return fail('Các việc trong kế hoạch này đã có trong mục Công việc.')
+    for (const item of todo) addTask({ title: item.title, projectId, priority: item.priority, due: item.due, assigneeId: null })
+    m.embed.createdTaskCount = todo.length
     audit(g, 'đã tạo công việc từ kế hoạch AI', m.embed.title, 'check-square')
     commit()
-    return ok(m.embed.items.length)
+    return ok(todo.length)
   }
 
   /**
@@ -2417,9 +2419,9 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     const embed = m.embed
     const key = (s: string) => s.trim().toLocaleLowerCase('vi')
     const existing = new Set(allTasks.value.filter((t) => t.projectId === g.id && t.status !== 'done').map((t) => key(t.title)))
-    const todo = embed.items.filter((i) => !existing.has(key(i.title)))
+    const todo = embed.items.filter((i) => !i.existing && !existing.has(key(i.title)))
     if (!todo.length) return fail('Các việc trong kế hoạch này đã có trong mục Công việc.')
-    embed.createdTaskCount = embed.items.length // chặn bấm hai lần trong lúc đang tạo
+    embed.createdTaskCount = todo.length // chặn bấm hai lần trong lúc đang tạo
     let made = 0
     for (const item of todo) {
       const r = await submitTask({ title: item.title, projectId: g.id, priority: item.priority, due: item.due, assigneeId: null })

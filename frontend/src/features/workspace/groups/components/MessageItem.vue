@@ -158,6 +158,9 @@ async function download(file: Attachment): Promise<void> {
   if (!r.ok) toast.show(r.error, 'error')
 }
 
+/** Số bước chưa có trong mục Công việc */
+const newPlanSteps = computed(() => (props.message.embed?.type === 'plan' ? props.message.embed.items.filter((i) => !i.existing).length : 0))
+
 async function createTasks(): Promise<void> {
   const r = await store.createPlanTasksRemote(props.message.id)
   if (r.ok) toast.show(`Đã tạo ${r.value} công việc trong mục Công việc.`)
@@ -297,7 +300,8 @@ function profile(event: MouseEvent): void {
               <span class="embed__step-title">{{ item.title }}</span>
               <span class="embed__meta">
                 <span class="embed__prio" :class="`is-${item.priority}`">{{ PRIORITY_LABELS[item.priority] }}</span>
-                {{ shortDay(item.due) }}
+                <template v-if="item.existing">Đã có {{ item.existing }}, không tạo lại</template>
+                <template v-else>{{ shortDay(item.due) }}</template>
               </span>
             </li>
           </ol>
@@ -305,13 +309,13 @@ function profile(event: MouseEvent): void {
             <AppIcon name="check" :size="15" /> Đã tạo {{ message.embed.createdTaskCount }} công việc
           </p>
           <button
-            v-else-if="store.can(groupId, 'EDIT_TASKS')"
+            v-else-if="newPlanSteps && store.can(groupId, 'EDIT_TASKS')"
             type="button"
             class="embed__btn"
             data-test="plan-create"
             @click="createTasks"
           >
-            <AppIcon name="plus" :size="16" /> Tạo {{ message.embed.items.length }} công việc
+            <AppIcon name="plus" :size="16" /> Tạo {{ newPlanSteps }} công việc
           </button>
         </div>
 

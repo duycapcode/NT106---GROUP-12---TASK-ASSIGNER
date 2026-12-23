@@ -216,7 +216,7 @@ public class GroupAssistantController : ControllerBase
             {
                 _ when fact is not null => new GroupAiResult(fact, null),
                 "summary" => await _assistant.SummarizeAsync(channel, lines, ct),
-                "plan" => await _assistant.PlanAsync(req.Topic!.Trim(), lines, today, ct),
+                "plan" => await _assistant.PlanAsync(req.Topic!.Trim(), lines, today, ct, data),
                 "message" => await _assistant.ExplainMessageAsync(channel, target!, req.Question, lines, today, ct),
                 _ => data is not null
                     ? await AskCheckedAsync(channel, question, lines, data.Context(), data.CheckFacts(),

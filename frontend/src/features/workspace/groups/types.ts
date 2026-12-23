@@ -102,6 +102,8 @@ export interface PlanItem {
   title: string
   due: string
   priority: 'high' | 'medium' | 'low'
+  /** Mã việc nhóm đã có trùng với bước này ("TF-32"): không tạo lại */
+  existing?: string | null
 }
 
 export type MessageEmbed =

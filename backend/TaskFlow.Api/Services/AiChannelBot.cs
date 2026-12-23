@@ -95,7 +95,7 @@ public class AiChannelBot
             {
                 type = "plan",
                 title = $"Kế hoạch: {topic}",
-                items = plan.Select(p => new { title = p.Title, due = p.Due, priority = p.Priority }),
+                items = plan.Select(p => new { title = p.Title, due = p.Due, priority = p.Priority, existing = p.Existing }),
             })
             : null;
 }
