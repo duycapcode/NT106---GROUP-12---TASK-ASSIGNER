@@ -6,6 +6,7 @@ import { useGroups } from '../groups/useGroups'
 import { factAnswer } from './assistantFacts'
 import { checkAnswer, retryNote, unsureText } from './answerCheck'
 import { shortDate } from '../tasks/taskFormat'
+import { taskLabel } from '../tasks/taskNames'
 import { STATUS_LABELS } from '../data/constants'
 import { todayISO } from '../utils/format'
 import type { AiStage } from './aiProgress'
@@ -286,7 +287,7 @@ export function useAssistant() {
   function describe(c: TaskCommand): string {
     const code = (id: string) => {
       const t = store.taskById(id)
-      return t ? `${store.taskCode(t)} "${t.title}"` : 'việc đã xoá'
+      return t ? taskLabel(t) : 'việc đã xoá'
     }
     if (c.kind === 'delete') return `Xoá ${c.taskIds.length} công việc: ${c.taskIds.map(code).join(', ')}.`
     if (c.kind === 'create') {
@@ -322,13 +323,13 @@ export function useAssistant() {
           assigneeId: command.assigneeId,
         })
         ok = r.ok
-        note = r.ok ? `Đã tạo ${store.taskCode(r.value)} "${r.value.title}".` : r.error
+        note = r.ok ? `Đã tạo việc ${taskLabel(r.value)}.` : r.error
       }
     } else if (command.kind === 'update') {
       const { status, ...patch } = command.changes
       const r = await store.updateTaskRemote(command.taskId, status ? { ...patch, status } : patch)
       ok = r.ok
-      note = r.ok ? `Đã cập nhật ${store.taskCode(r.value)}.` : r.error
+      note = r.ok ? `Đã cập nhật ${taskLabel(r.value)}.` : r.error
     } else {
       // Xoá từng việc: máy chủ cho người tạo tự xoá việc của mình, còn xoá hàng loạt cần quyền xoá của nhóm
       const failed: string[] = []
@@ -339,7 +340,7 @@ export function useAssistant() {
         const r = await store.deleteTasksRemote([id])
         if (r.ok) done += r.value
         else {
-          failed.push(t ? store.taskCode(t) : id)
+          failed.push(t ? taskLabel(t) : 'một việc')
           error = r.error
         }
       }
@@ -466,7 +467,7 @@ export function useAssistant() {
         await run([...turns, { role: 'assistant', content: first }, { role: 'user', content: retryNote(issues) }], true)
         if (reply.text === RETRYING) reply.text = ''
         issues = reply.text.trim() ? verify(q, reply.text) : []
-        if (issues.length) reply.text = unsureText(issues)
+        if (issues.length) reply.text = unsureText()
       }
       if (!reply.text.trim()) {
         reply.kind = 'error'

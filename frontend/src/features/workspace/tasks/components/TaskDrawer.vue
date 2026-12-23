@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { taskLabel } from '../taskNames'
 import { useRouter } from 'vue-router'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { useToast } from '../../composables/useToast'
@@ -122,20 +123,20 @@ async function approve(): Promise<void> {
   const t = task.value
   if (!t) return
   if (store.remoteTasks.value) {
-    await actions.undoableAsync(`Đã duyệt và hoàn tất ${taskCode(t)}.`, [t.id], () => store.approveTaskRemote(t.id))
+    await actions.undoableAsync(`Đã duyệt và hoàn tất ${taskLabel(t)}.`, [t.id], () => store.approveTaskRemote(t.id))
     return
   }
-  actions.undoable(`Đã duyệt và hoàn tất ${taskCode(t)}.`, () => store.approveTask(t.id).ok)
+  actions.undoable(`Đã duyệt và hoàn tất ${taskLabel(t)}.`, () => store.approveTask(t.id).ok)
 }
 
 async function requestChanges(): Promise<void> {
   const t = task.value
   if (!t) return
   if (store.remoteTasks.value) {
-    const r = await actions.undoableAsync(`Đã trả ${taskCode(t)} về Đang làm để sửa.`, [t.id], () => store.requestChangesRemote(t.id))
+    const r = await actions.undoableAsync(`Đã trả ${taskLabel(t)} về Đang làm để sửa.`, [t.id], () => store.requestChangesRemote(t.id))
     if (!r.ok) return
   } else {
-    actions.undoable(`Đã trả ${taskCode(t)} về Đang làm để sửa.`, () => store.requestChanges(t.id).ok)
+    actions.undoable(`Đã trả ${taskLabel(t)} về Đang làm để sửa.`, () => store.requestChanges(t.id).ok)
   }
   // Gợi ý ghi rõ cần sửa gì cho người phụ trách
   tab.value = 'comments'
@@ -202,7 +203,7 @@ async function setProject(projectId: string, close: () => void): Promise<void> {
   close()
   const t = task.value
   if (!t || t.projectId === projectId) return
-  const msg = `Đã chuyển ${taskCode(t)} sang ${store.projectOf(projectId)?.name}.`
+  const msg = `Đã chuyển ${taskLabel(t)} sang ${store.projectOf(projectId)?.name}.`
   if (store.remoteTasks.value) {
     await actions.undoableAsync(msg, [t.id], () => store.updateTaskRemote(t.id, { projectId }))
     return
@@ -437,7 +438,7 @@ async function duplicate(close: () => void): Promise<void> {
     ? await store.duplicateTaskRemote(task.value.id)
     : store.duplicateTask(task.value.id)
   if (r.ok) {
-    toast.show(`Đã nhân bản thành ${taskCode(r.value)}.`)
+    toast.show(`Đã nhân bản thành ${taskLabel(r.value)}.`)
     emit('open', r.value)
   } else {
     toast.show(r.error, 'error')
@@ -462,7 +463,7 @@ async function share(close: () => void): Promise<void> {
     return
   }
   const r = groups.postTaskCard(channel.value.groupId, {
-    title: `${taskCode(t)} · ${t.title}`,
+    title: t.title,
     status: STATUS_LABELS[t.status],
     due: fullDate(t.due),
   })
@@ -519,7 +520,7 @@ watch(task, (t) => !t && emit('close'))
       class="drawer"
       role="dialog"
       aria-modal="false"
-      :aria-label="`Chi tiết ${taskCode(task)}`"
+      :aria-label="`Chi tiết ${task.title}`"
       tabindex="-1"
       data-test="task-drawer"
     >
@@ -527,7 +528,6 @@ watch(task, (t) => !t && emit('close'))
         <span v-if="project" class="tk-code" :style="{ '--c': project.color }">{{ project.code }}</span>
         <span class="drawer__crumb">
           {{ project?.name }}
-          <span class="drawer__key" data-test="drawer-key">/ {{ taskCode(task) }}</span>
         </span>
         <span class="drawer__tools">
           <button type="button" class="tk-icon-btn" aria-label="Sao chép liên kết" title="Sao chép liên kết" data-test="drawer-copy" @click="copyLink">
@@ -967,12 +967,6 @@ watch(task, (t) => !t && emit('close'))
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.drawer__key {
-  margin-left: 0.25rem;
-  color: var(--ws-text-3);
-  font-weight: 600;
 }
 
 .drawer__tools {

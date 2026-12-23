@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { taskLabel } from '../taskNames'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { useToast } from '../../composables/useToast'
 import type { AiFeasibility } from '../../types'
 import { analyzeTask, analyzing, describeAiError, fetchAnalysis, httpStatus, isServerTask, openTasksOf } from '../aiService'
 import { formatStamp } from '../taskFormat'
-import { taskCode, useTasks } from '../taskStore'
+import { useTasks } from '../taskStore'
 
 const props = defineProps<{ taskId: string }>()
 
@@ -56,7 +57,7 @@ async function run(silent = false): Promise<void> {
     const result = await analyzeTask(t, openTasksOf(t, store.tasks.value))
     store.setAiAnalysis(t.id, result)
     autoPending.value = false
-    if (!silent) toast.show(`AI đã phân tích xong ${taskCode(t)}.`)
+    if (!silent) toast.show(`AI đã phân tích xong ${taskLabel(t)}.`)
   } catch (e) {
     // AI đang tự phân tích đúng việc này: chờ kết quả thay vì báo lỗi
     if (httpStatus(e) === 409 && isServerTask(t)) {

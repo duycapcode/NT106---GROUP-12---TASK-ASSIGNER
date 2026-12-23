@@ -229,7 +229,7 @@ function suggest(q: string) {
   void assistant.askAi(q)
 }
 
-const exists = (code: string) => !!store.taskByCode(code)
+const exists = (code: string) => store.taskByCode(code)?.title ?? false
 function openTask(code: string) {
   void router.push({ name: 'tasks', query: { task: code } })
   if (mobile.value) close()
@@ -326,7 +326,7 @@ onBeforeUnmount(() => {
             </template>
             <template v-else-if="m.role === 'bot'">
               <template v-for="(s, i) in segment(m.text, exists)" :key="i">
-                <button v-if="s.kind === 'task'" type="button" class="asst-code" @click="openTask(s.code)">{{ s.code }}</button>
+                <button v-if="s.kind === 'task'" type="button" class="asst-code" @click="openTask(s.code)">{{ s.title ?? s.code }}</button>
                 <strong v-else-if="s.kind === 'bold'">{{ s.text }}</strong>
                 <template v-else>{{ s.text }}</template>
               </template>
@@ -348,7 +348,6 @@ onBeforeUnmount(() => {
             <ul v-if="m.tasks?.length" class="asst-tasks">
               <li v-for="t in m.tasks" :key="t.id">
                 <button type="button" class="asst-task" data-test="assistant-task" @click="openTask(t.code)">
-                  <span class="asst-task__code">{{ t.code }}</span>
                   <span class="asst-task__title">
                     {{ t.title }}
                     <small v-if="t.note" class="asst-task__note">{{ t.note }}</small>
@@ -616,11 +615,6 @@ onBeforeUnmount(() => {
 }
 .asst-task:hover {
   border-color: var(--ws-accent);
-}
-.asst-task__code {
-  color: var(--ws-text-3);
-  font-size: 0.75rem;
-  font-weight: 600;
 }
 .asst-task__title {
   flex: 1;

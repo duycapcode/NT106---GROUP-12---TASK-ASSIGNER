@@ -1,4 +1,5 @@
 import type { Project, Task, TaskPriority, TaskStatus } from '../types'
+import { taskLabel } from '../tasks/taskNames'
 import { todayISO } from '../utils/format'
 
 /* =============================================================
@@ -217,14 +218,27 @@ function codesIn(f: string, ctx: CommandContext): { tasks: Task[]; missing: numb
   return { tasks, missing, at }
 }
 
-/** Việc được nhắc bằng tên (không có mã): tên việc (≥ 2 chữ) nằm trọn trong câu, chỉ nhận khi đúng một việc. */
-function taskByTitle(f: string, ctx: CommandContext): Task | null {
-  const hits = ctx.tasks.filter((t) => {
-    const name = fold(t.title).trim()
-    return name.split(/\s+/).length >= 2 && f.includes(name)
+/** Các việc được nhắc bằng tên. Tên một chữ ("123") phải đứng sau chữ "việc" hoặc trong ngoặc kép. */
+function tasksByTitle(f: string, ctx: CommandContext): Task[] {
+  const hits = ctx.tasks.map((t) => ({ t, name: fold(t.title).trim() })).filter(({ name }) => {
+    if (!name) return false
+    const lead = name.split(/\s+/).length >= 2 ? String.raw`(^|[^\p{L}\p{N}])` : String.raw`(\b(viec|task)\s+["“«]?|["“«])`
+    return new RegExp(lead + esc(name) + String.raw`(?![\p{L}\p{N}])`, 'u').test(f)
   })
+  // "Sửa lỗi chat" cũng chứa "Sửa lỗi": lấy tên dài hơn
+  return hits.filter((h) => !hits.some((o) => o.name !== h.name && o.name.includes(h.name))).map((h) => h.t)
+}
+
+function taskByTitle(f: string, ctx: CommandContext): Task | null {
+  const hits = tasksByTitle(f, ctx)
   return hits.length === 1 ? hits[0] : null
 }
+
+/** Nhiều việc trùng tên: không đoán, nhất là khi xoá. */
+const sameName = (list: Task[]): ParseResult => ({
+  ok: false,
+  reply: `Có ${list.length} việc tên ${taskLabel(list[0])} (hạn ${list.slice(0, 4).map((t) => (t.due ? dueText(t.due).slice(0, 5) : 'chưa đặt')).join(', ')}). Bạn mở đúng việc đó trong mục Công việc để làm giúp mình, cho khỏi nhầm.`,
+})
 
 /**
  * Che tên việc có sẵn (giữ nguyên độ dài) trước khi tìm động từ: việc tên "gỡ bỏ tính năng thừa" mà người dùng
@@ -337,7 +351,7 @@ function parseUpdate(text: string, f: string, task: Task, ctx: CommandContext, t
   if (!Object.keys(changes).length) {
     return {
       ok: false,
-      reply: `Bạn muốn đổi gì của TF-${task.key}? Ví dụ: "đổi hạn TF-${task.key} sang thứ 6", "giao TF-${task.key} cho Huy", "đánh dấu TF-${task.key} xong".`,
+      reply: `Bạn muốn đổi gì của ${taskLabel(task)}: tên, hạn, người làm, ưu tiên hay trạng thái? Ví dụ: đổi hạn ${taskLabel(task)} sang thứ 6.`,
     }
   }
   return { ok: true, command: { kind: 'update', taskId: task.id, changes } }
@@ -361,8 +375,10 @@ export function parseCommand(question: string, ctx: CommandContext): ParseResult
     const byName = coded.length ? null : taskByTitle(f, ctx)
     if (missing.length && !coded.length) return { ok: false, reply: `Không có công việc nào mã ${missing.map((n) => `TF-${n}`).join(', ')}.` }
     if (coded.length || byName) return { ok: true, command: { kind: 'delete', taskIds: (coded.length ? coded : [byName!]).map((t) => t.id) } }
+    const twins = tasksByTitle(f, ctx)
+    if (twins.length > 1) return new Set(twins.map((t) => fold(t.title).trim())).size === 1 ? sameName(twins) : { ok: true, command: { kind: 'delete', taskIds: twins.map((t) => t.id) } }
     if (/\b(cong viec|viec|task)\b/.test(f.slice(del.index)))
-      return { ok: false, reply: 'Bạn muốn xoá việc nào? Ghi mã việc giúp mình, ví dụ: "xoá TF-12".' }
+      return { ok: false, reply: 'Bạn muốn xoá việc nào? Ghi đúng tên việc giúp mình, ví dụ: xoá việc "Viết báo cáo".' }
     return null
   }
 
@@ -373,12 +389,20 @@ export function parseCommand(question: string, ctx: CommandContext): ParseResult
 
   // "dời hạn cái việc kia đi": không mã, không tên việc thì hỏi lại ngay, khỏi chờ AI
   if (!coded.length && !missing.length && VAGUE_TASK_RE.test(verbs) && ACTION_RE.test(verbs) && !taskByTitle(f, ctx))
-    return { ok: false, reply: 'Bạn nói việc nào? Ghi mã việc giúp mình, ví dụ: "dời hạn TF-12 sang thứ 6".' }
+    return { ok: false, reply: 'Bạn nói việc nào? Ghi tên việc giúp mình, ví dụ: dời hạn việc "Viết báo cáo" sang thứ 6.' }
 
   if (UPDATE_RE.test(f) && (coded.length || missing.length)) {
     if (missing.length && !coded.length) return { ok: false, reply: `Không có công việc nào mã ${missing.map((n) => `TF-${n}`).join(', ')}.` }
-    if (coded.length > 1) return { ok: false, reply: 'Mỗi lần mình sửa một việc thôi, bạn ghi một mã việc giúp mình nhé.' }
+    if (coded.length > 1) return { ok: false, reply: 'Mỗi lần mình sửa một việc thôi, bạn ghi tên một việc giúp mình nhé.' }
     return parseUpdate(text, verbs, coded[0], ctx, today)
+  }
+  // Nhắc việc bằng tên: "đổi hạn Viết báo cáo sang thứ 6"
+  if (UPDATE_RE.test(verbs)) {
+    const named = tasksByTitle(f, ctx)
+    if (named.length === 1) {
+      const r = parseUpdate(text, verbs, named[0], ctx, today)
+      if (r?.ok) return r
+    } else if (named.length > 1 && new Set(named.map((t) => fold(t.title).trim())).size === 1) return sameName(named)
   }
   return null
 }

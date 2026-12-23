@@ -5,6 +5,9 @@ import { useToast } from '../../composables/useToast'
 import { useProfile } from '../../composables/useProfile'
 import { eventDisplayInTimezone, safeTimezone } from '../../calendar/timezone'
 import { PRIORITY_LABELS } from '../../data/constants'
+import { withoutCodes } from '../../tasks/taskNames'
+import { useTasks } from '../../tasks/taskStore'
+import { AI_BOT_ID } from '../data'
 import { formatBytes, formatClock, formatMessageTime, shortDay } from '../format'
 import { useGroups } from '../useGroups'
 import type { Attachment, Message } from '../types'
@@ -45,7 +48,11 @@ let previewAbort: AbortController | null = null
 const author = computed(() => store.person(props.message.authorId))
 const name = computed(() => store.displayName(props.groupId, props.message.authorId))
 const color = computed(() => store.nameColor(props.groupId, props.message.authorId))
-const parts = computed(() => store.splitMentions(props.groupId, props.message.text))
+/** Bot trả lời (và tin cũ) còn ghi mã TF-…: hiện tên việc thay cho mã. Tin của người thì giữ nguyên chữ họ gõ. */
+const { tasks: allTasks } = useTasks()
+const titleOf = (key: number) => allTasks.value.find((t) => t.key === key)?.title
+const plainText = (m: { authorId: string; text: string }) => (m.authorId === AI_BOT_ID ? withoutCodes(m.text, titleOf) : m.text)
+const parts = computed(() => store.splitMentions(props.groupId, plainText(props.message)))
 const replyTo = computed(() => (props.message.replyToId ? store.findMessage(props.message.replyToId) : null))
 const replies = computed(() => (props.inThread ? [] : store.threadReplies(props.message.id)))
 const mentioned = computed(() => store.mentionsMe(props.groupId, props.message))
@@ -191,7 +198,7 @@ function profile(event: MouseEvent): void {
       <span class="msg__reply-line" aria-hidden="true" />
       <PersonAvatar :person="store.person(replyTo.authorId)" :size="16" />
       <strong>{{ store.displayName(groupId, replyTo.authorId) }}</strong>
-      <span class="msg__reply-text">{{ replyTo.text || 'Tệp đính kèm' }}</span>
+      <span class="msg__reply-text">{{ plainText(replyTo) || 'Tệp đính kèm' }}</span>
     </div>
 
     <div class="msg__row">
@@ -288,7 +295,7 @@ function profile(event: MouseEvent): void {
         <div v-if="message.embed?.type === 'task'" class="embed embed--task">
           <AppIcon name="check-square" :size="18" />
           <div>
-            <strong>{{ message.embed.title }}</strong>
+            <strong>{{ withoutCodes(message.embed.title, titleOf) }}</strong>
             <span>{{ message.embed.status }} · Hạn: {{ message.embed.due }}</span>
           </div>
         </div>
@@ -300,7 +307,7 @@ function profile(event: MouseEvent): void {
               <span class="embed__step-title">{{ item.title }}</span>
               <span class="embed__meta">
                 <span class="embed__prio" :class="`is-${item.priority}`">{{ PRIORITY_LABELS[item.priority] }}</span>
-                <template v-if="item.existing">Đã có {{ item.existing }}, không tạo lại</template>
+                <template v-if="item.existing">Nhóm đã có việc này, không tạo lại</template>
                 <template v-else>{{ shortDay(item.due) }}</template>
               </span>
             </li>
