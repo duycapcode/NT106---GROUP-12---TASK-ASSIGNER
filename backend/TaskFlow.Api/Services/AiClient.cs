@@ -169,7 +169,7 @@ public class AiClient
     /// để controller còn trả được mã 503; sau đó đọc từng đoạn chữ qua kết quả trả về.
     /// </summary>
     public async Task<IAsyncEnumerable<string>> OpenChatStreamAsync(
-        IReadOnlyList<(string Role, string Content)> messages, CancellationToken ct, int? maxTokens = null)
+        IReadOnlyList<(string Role, string Content)> messages, CancellationToken ct, int? maxTokens = null, double temperature = 0.4)
     {
         Touch();
         var msgs = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray();
@@ -180,12 +180,12 @@ public class AiClient
         {
             url = $"{_opt.BaseUrl.TrimEnd('/')}/api/chat";
             body = new { model = _opt.Model, stream = true, think = false, keep_alive = _opt.KeepAlive,
-                         options = new { temperature = 0.4, num_predict = limit, num_ctx = _opt.NumCtx }, messages = msgs };
+                         options = new { temperature, num_predict = limit, num_ctx = _opt.NumCtx }, messages = msgs };
         }
         else
         {
             url = $"{_opt.BaseUrl.TrimEnd('/')}/chat/completions";
-            body = new { model = _opt.Model, stream = true, temperature = 0.4, max_tokens = limit, messages = msgs };
+            body = new { model = _opt.Model, stream = true, temperature, max_tokens = limit, messages = msgs };
         }
 
         var req = new HttpRequestMessage(HttpMethod.Post, url)
@@ -270,10 +270,10 @@ public class AiClient
     }
 
     /// <summary>Hỏi một câu và chờ lấy trọn câu trả lời dạng chữ (không phải JSON). Lỗi kết nối ném AiException.</summary>
-    public async Task<string> ChatTextAsync(string system, string user, int maxTokens, CancellationToken ct)
+    public async Task<string> ChatTextAsync(string system, string user, int maxTokens, CancellationToken ct, double temperature = 0.4)
     {
         AiProgress.Report("reading");
-        var chunks = await OpenChatStreamAsync(new[] { ("system", system), ("user", user) }, ct, maxTokens);
+        var chunks = await OpenChatStreamAsync(new[] { ("system", system), ("user", user) }, ct, maxTokens, temperature);
         var sb = new StringBuilder();
         await foreach (var piece in chunks.WithCancellation(ct))
         {
