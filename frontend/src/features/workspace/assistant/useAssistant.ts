@@ -9,6 +9,7 @@ import { shortDate } from '../tasks/taskFormat'
 import { STATUS_LABELS } from '../data/constants'
 import { todayISO } from '../utils/format'
 import { describeAssistantError, streamChat, warmUp as requestWarmUp, type ChatTurn } from './assistantService'
+import type { AiStage } from './aiProgress'
 
 /* =============================================================
  * Trạng thái cuộc trò chuyện với trợ lý. Đặt ở module nên chuyển trang
@@ -26,6 +27,10 @@ export interface AssistantMessage {
   streaming?: boolean
   /** Câu trả lời của AI chưa soát xong với dữ liệu: hiện mờ kèm "Đang soát…" */
   checking?: boolean
+  /** Lúc AI đang trả lời: đang làm bước nào (xem aiProgress.ts), bắt đầu lúc nào, và câu báo bước đọc dữ liệu */
+  stage?: AiStage
+  since?: number
+  reading?: string
 }
 
 /** Số tin gần nhất gửi kèm cho AI để nó hiểu ngữ cảnh (model nhỏ đọc prompt dài rất chậm). */
@@ -173,7 +178,14 @@ export function useAssistant() {
     // Chỉ gửi việc của người khác khi câu hỏi (hoặc câu hỏi ngay trước) nhắc tới nhóm
     const recentAsks = turns.filter((t) => t.role === 'user').slice(-2).map((t) => t.content).join('\n')
     const includeTeam = needsTeam(recentAsks, store.tasks.value, store.meId.value)
-    const reply = push({ role: 'bot', kind: 'ai', text: '', streaming: true, checking: true })
+    const sent = store.tasks.value.filter(
+      (t) => t.status !== 'done' && (includeTeam || t.assigneeId === store.meId.value || t.reviewerId === store.meId.value),
+    ).length
+    const reply = push({
+      role: 'bot', kind: 'ai', text: '', streaming: true, checking: true,
+      stage: 'reading', since: Date.now(),
+      reading: sent ? `Đang đọc ${sent} công việc${includeTeam ? ' của nhóm' : ' của bạn'}…` : 'Đang đọc câu hỏi…',
+    })
     lastWarmUp = Date.now()
 
     busy.value = true
@@ -191,16 +203,19 @@ export function useAssistant() {
             reply.text = ''
             replaceFirst = false
           }
+          if (reply.stage === 'reading' || reply.stage === 'retrying') reply.stage = 'writing'
           reply.text += t
         },
       })
     try {
       await run(turns)
+      reply.stage = 'checking'
       // Có chỗ không khớp dữ liệu: hỏi lại một lần, chỉ rõ chỗ sai; vẫn sai thì không hiện câu bịa
       let issues = reply.text.trim() ? verify(q, reply.text) : []
       if (issues.length) {
         const first = reply.text
         reply.text = RETRYING
+        reply.stage = 'retrying'
         await run([...turns, { role: 'assistant', content: first }, { role: 'user', content: retryNote(issues) }], true)
         if (reply.text === RETRYING) reply.text = ''
         issues = reply.text.trim() ? verify(q, reply.text) : []
@@ -221,6 +236,7 @@ export function useAssistant() {
     } finally {
       reply.checking = false
       reply.streaming = false
+      reply.stage = undefined
       busy.value = false
       controller.value = null
     }

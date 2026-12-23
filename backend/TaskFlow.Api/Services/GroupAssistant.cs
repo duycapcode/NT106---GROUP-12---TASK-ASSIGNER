@@ -279,9 +279,11 @@ public class GroupAssistant
         var authors = chat.Select(l => l.Author).Distinct().ToList();
         List<string> Check(string t) => PromptShield.Unsupported(t, user).Concat(PromptShield.Unattributed(t, trusted, authors)).ToList();
         var text = clean(first ?? await _ai.ChatTextAsync(system, user, maxTokens, ct));
+        AiProgress.Report("checking");
         var issues = Check(text);
         if (issues.Count == 0) return text;
-       
+
+        AiProgress.Report("retrying");
         text = clean(await _ai.ChatTextAsync(system, user + PromptShield.RetryNote(issues), maxTokens, ct));
         var again = Check(text);
         // Không trích lại chỗ sai: đó có thể chính là lời tấn công, trích ra là bot đăng nó cho cả nhóm

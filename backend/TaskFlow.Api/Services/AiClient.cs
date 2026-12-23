@@ -35,6 +35,7 @@ public class AiClient
 
     public async Task<string> ChatJsonAsync(string system, string user, CancellationToken ct)
     {
+        AiProgress.Report("reading");
         var messages = new[]
         {
             new { role = "system", content = system },
@@ -246,9 +247,14 @@ public class AiClient
     /// <summary>Hỏi một câu và chờ lấy trọn câu trả lời dạng chữ (không phải JSON). Lỗi kết nối ném AiException.</summary>
     public async Task<string> ChatTextAsync(string system, string user, int maxTokens, CancellationToken ct)
     {
+        AiProgress.Report("reading");
         var chunks = await OpenChatStreamAsync(new[] { ("system", system), ("user", user) }, ct, maxTokens);
         var sb = new StringBuilder();
-        await foreach (var piece in chunks.WithCancellation(ct)) sb.Append(piece);
+        await foreach (var piece in chunks.WithCancellation(ct))
+        {
+            sb.Append(piece);
+            AiProgress.Report("writing", sb.ToString());   // người hỏi thấy chữ hiện dần (xem AiProgress)
+        }
         return sb.ToString().Trim();
     }
 
