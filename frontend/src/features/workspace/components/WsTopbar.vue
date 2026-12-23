@@ -793,6 +793,25 @@ async function onLogout(): Promise<void> {
   }
 }
 
+/* Neo bảng thả xuống vào cả thanh trên cùng: neo vào chuông thì mép trái tràn khỏi màn hình */
+@media (max-width: 40rem) {
+  .topbar {
+    position: relative;
+  }
+
+  .topbar__anchor {
+    position: static;
+  }
+
+  .topbar__panel {
+    right: 1rem;
+  }
+
+  .topbar__panel:not(.topbar__panel--menu) {
+    width: min(22.5rem, calc(100vw - 2rem));
+  }
+}
+
 @media (max-width: 30rem) {
   .topbar {
     gap: 0.5rem;
@@ -800,10 +819,6 @@ async function onLogout(): Promise<void> {
 
   .topbar__actions > .ws-icon-btn {
     display: none;
-  }
-
-  .topbar__panel {
-    width: min(21rem, calc(100vw - 2rem));
   }
 }
 </style>
