@@ -67,7 +67,9 @@ public class GroupAssistant
     public const string ClarifyHead = "Mình cần hỏi thêm: ";
     public const string ClarifyTail = "\n(Bấm Trả lời vào tin này để bổ sung, mình sẽ trả lời tiếp.)";
 
-    private static readonly Regex ClarifyLine = new(@"(?im)^\W*h[oỏ]i l[aạ]i\W*:?\s*(.+)$");
+    // Đầu dòng, hoặc giữa đoạn sau một câu lập luận ("… nên cần hỏi lại để tránh đoán sai. HỎI LẠI: Bạn muốn …?"):
+    // giữa đoạn thì bắt buộc có dấu hai chấm, để "bạn có thể hỏi lại sau" không bị hiểu nhầm
+    private static readonly Regex ClarifyLine = new(@"(?im)(?:^\W*h[oỏ]i l[aạ]i\W*:?|(?<=[.!?…])\s+h[oỏ]i l[aạ]i\s*:)\s*(.+)$");
 
     // AI hỏi lại mà không theo dạng "HỎI LẠI:" ("Câu hỏi … chưa rõ … Vui lòng chỉ rõ việc nào…"): so trên chữ bỏ dấu
     private static readonly Regex Unclear = new(
