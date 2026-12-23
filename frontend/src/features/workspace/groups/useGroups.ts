@@ -5,7 +5,7 @@ import { normalizeText } from '@/shared/utils/text'
 import { loadJSON, saveJSON } from '../composables/storage'
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
-import { ensureProject, releaseProject, syncProject, syncTaskProjects } from '../tasks/taskStore'
+import { ensureProject, projects as taskProjects, releaseProject, remoteTasks, submitTask, syncProject, syncTaskProjects, tasks as allTasks } from '../tasks/taskStore'
 import { ApiError } from '@/features/auth/services/api'
 import { chatRealtime } from '@/services/ChatRealtimeService'
 import { resolveAvatarUrl } from '@/services/UserService'
@@ -2402,6 +2402,39 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     return ok(m.embed.items.length)
   }
 
+  /**
+   * Nhóm trên máy chủ: tạo việc thật qua API để cả nhóm thấy và không mất khi tải lại trang
+   * (createPlanTasks chỉ tạo trong máy, dùng cho nhóm cục bộ). Việc trùng tên với việc chưa xong
+   * của nhóm thì bỏ qua, nên bấm lại sau khi tải lại trang cũng không tạo trùng.
+   */
+  async function createPlanTasksRemote(messageId: string): Promise<ActionResult<number>> {
+    const m = findMessage(messageId)
+    if (!m || m.embed?.type !== 'plan') return fail('Không tìm thấy kế hoạch.')
+    const g = groupOfChannel(m.channelId)
+    if (!remoteTasks.value || !g || !taskProjects.some((p) => p.id === g.id)) return createPlanTasks(messageId)
+    if (m.embed.createdTaskCount) return fail('Kế hoạch này đã được tạo công việc.')
+    if (!hasPerm(g, meId.value, 'EDIT_TASKS')) return fail('Bạn không có quyền tạo công việc.')
+    const embed = m.embed
+    const key = (s: string) => s.trim().toLocaleLowerCase('vi')
+    const existing = new Set(allTasks.value.filter((t) => t.projectId === g.id && t.status !== 'done').map((t) => key(t.title)))
+    const todo = embed.items.filter((i) => !existing.has(key(i.title)))
+    if (!todo.length) return fail('Các việc trong kế hoạch này đã có trong mục Công việc.')
+    embed.createdTaskCount = embed.items.length // chặn bấm hai lần trong lúc đang tạo
+    let made = 0
+    for (const item of todo) {
+      const r = await submitTask({ title: item.title, projectId: g.id, priority: item.priority, due: item.due, assigneeId: null })
+      if (!r.ok) {
+        embed.createdTaskCount = made || undefined
+        return fail(made ? `Đã tạo ${made}/${todo.length} việc rồi bị lỗi: ${r.error}` : r.error)
+      }
+      made++
+    }
+    embed.createdTaskCount = made
+    audit(g, 'đã tạo công việc từ kế hoạch AI', embed.title, 'check-square')
+    commit()
+    return ok(made)
+  }
+
   /** Đăng thẻ sự kiện (từ Lịch) vào kênh chung của nhóm. */
   function postEventCard(groupId: string, event: { id: string; title: string; date: string; start: string; end: string }): void {
     const g = findGroup(groupId)
@@ -3243,6 +3276,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
     fetchAttachmentBlob,
     downloadAttachment,
     createPlanTasks,
+    createPlanTasksRemote,
     ...groupAi.api,
     postEventCard,
     postTaskCard,
