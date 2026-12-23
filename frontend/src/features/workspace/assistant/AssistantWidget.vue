@@ -375,7 +375,7 @@ onBeforeUnmount(() => {
         >
           ✦ {{ q }}
         </button>
-        <button type="button" class="asst-chip" title="Ví dụ: tạo việc Viết báo cáo hạn thứ 6 giao cho Huy · xoá TF-12 · đổi hạn TF-9 sang mai" data-test="assistant-hint-command" @click="hintCommand">
+        <button type="button" class="asst-chip" title="Ví dụ: tạo việc Viết báo cáo hạn thứ 6 giao cho Huy · xoá việc Viết báo cáo · đổi hạn Viết báo cáo sang mai" data-test="assistant-hint-command" @click="hintCommand">
           + Tạo / sửa / xoá việc
         </button>
       </div>
@@ -386,7 +386,7 @@ onBeforeUnmount(() => {
           v-model="input"
           rows="1"
           maxlength="1500"
-          placeholder="Hỏi, hoặc nhờ: tạo việc… / xoá TF-12…"
+          placeholder="Hỏi, hoặc nhờ tạo, xoá việc…"
           aria-label="Câu hỏi cho trợ lý"
           data-test="assistant-input"
           @keydown="onKeydown"
