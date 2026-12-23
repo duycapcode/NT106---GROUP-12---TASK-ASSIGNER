@@ -7,10 +7,13 @@ import { useTasks } from '../tasks/taskStore'
 import { QUICK_LABELS, segment, type QuickKind } from './assistantBrain'
 import { useAssistant } from './useAssistant'
 import robotUrl from './robot.webp'
+import AiProgressLine from './AiProgressLine.vue'
+import AssistantActionCard from './AssistantActionCard.vue'
+import { progressLabel } from './aiProgress'
 
 /* =============================================================
  * Robot trợ lý nổi trên khu làm việc: kéo đi đâu cũng được (thả ra tự dạt vào mép
- * gần nhất, nhớ vị trí), bấm để mở ô chat. Chỉ trả lời, không sửa công việc.
+ * gần nhất, nhớ vị trí), bấm để mở ô chat. Trả lời câu hỏi; tạo/sửa/xoá việc khi được nhờ, sau khi người dùng xác nhận.
  * ============================================================= */
 
 /** Cỡ robot (px). CSS dùng chung số này qua v-bind, chỉ cần sửa ở đây. */
@@ -209,6 +212,13 @@ function onKeydown(e: KeyboardEvent) {
 // Hai câu hay hỏi nhất do code trả lời ngay (dữ liệu đã xếp sẵn); AI để cho câu hỏi tự do
 const QUICK: QuickKind[] = ['first', 'today', 'risk', 'overdue', 'soon', 'progress']
 const AI_SUGGESTIONS = ['Lên kế hoạch tuần này giúp tôi']
+/** Gợi ý câu lệnh: điền vào ô gõ (chưa gửi) để người dùng sửa tên việc cho đúng */
+const COMMAND_HINT = 'tạo việc '
+
+function hintCommand() {
+  input.value = COMMAND_HINT
+  nextTick(() => inputEl.value?.focus())
+}
 
 function quick(kind: QuickKind) {
   assistant.askQuick(kind)
@@ -219,14 +229,18 @@ function suggest(q: string) {
   void assistant.askAi(q)
 }
 
-const exists = (code: string) => !!store.taskByCode(code)
+const exists = (code: string) => store.taskByCode(code)?.title ?? false
 function openTask(code: string) {
   void router.push({ name: 'tasks', query: { task: code } })
   if (mobile.value) close()
 }
 
 const myOverdue = computed(() => assistant.greeting().myOverdue)
-const statusText = computed(() => (busy.value ? 'Đang trả lời…' : 'AI chạy trên máy · chỉ gợi ý'))
+const statusText = computed(() => {
+  if (!busy.value) return 'AI chạy trên máy · chỉ gợi ý'
+  const stage = messages.value[messages.value.length - 1]?.stage
+  return stage ? progressLabel(stage) : 'Đang trả lời…'
+})
 
 function onGlobalKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && open.value) close()
@@ -308,24 +322,32 @@ onBeforeUnmount(() => {
         >
           <div class="asst-msg__bubble">
             <template v-if="m.streaming && !m.text">
-              <span class="asst-typing" aria-label="Đang suy nghĩ"><i /><i /><i /></span>
-              <small class="asst-msg__hint">AI chạy trên máy nên có thể mất 10–30 giây.</small>
+              <AiProgressLine :stage="m.stage ?? 'reading'" :since="m.since ?? Date.now()" :reading="m.reading" />
             </template>
             <template v-else-if="m.role === 'bot'">
               <template v-for="(s, i) in segment(m.text, exists)" :key="i">
-                <button v-if="s.kind === 'task'" type="button" class="asst-code" @click="openTask(s.code)">{{ s.code }}</button>
+                <button v-if="s.kind === 'task'" type="button" class="asst-code" @click="openTask(s.code)">{{ s.title ?? s.code }}</button>
                 <strong v-else-if="s.kind === 'bold'">{{ s.text }}</strong>
                 <template v-else>{{ s.text }}</template>
               </template>
               <span v-if="m.streaming" class="asst-caret" aria-hidden="true" />
-              <small v-if="m.checking && m.text" class="asst-msg__hint" data-test="assistant-checking">Đang soát với dữ liệu…</small>
+              <AiProgressLine v-if="m.streaming && m.stage" :stage="m.stage" :since="m.since ?? Date.now()" :reading="m.reading" />
+              <small v-else-if="m.checking && m.text" class="asst-msg__hint" data-test="assistant-checking">Đang soát với dữ liệu…</small>
             </template>
             <template v-else>{{ m.text }}</template>
+
+            <AssistantActionCard
+              v-if="m.action"
+              :action="m.action"
+              :people="assistant.assignable()"
+              @confirm="(c) => assistant.confirmAction(m.id, c)"
+              @cancel="assistant.cancelAction(m.id)"
+              @edit="(c) => assistant.editAction(m.id, c)"
+            />
 
             <ul v-if="m.tasks?.length" class="asst-tasks">
               <li v-for="t in m.tasks" :key="t.id">
                 <button type="button" class="asst-task" data-test="assistant-task" @click="openTask(t.code)">
-                  <span class="asst-task__code">{{ t.code }}</span>
                   <span class="asst-task__title">
                     {{ t.title }}
                     <small v-if="t.note" class="asst-task__note">{{ t.note }}</small>
@@ -353,6 +375,9 @@ onBeforeUnmount(() => {
         >
           ✦ {{ q }}
         </button>
+        <button type="button" class="asst-chip" title="Ví dụ: tạo việc Viết báo cáo hạn thứ 6 giao cho Huy · xoá việc Viết báo cáo · đổi hạn Viết báo cáo sang mai" data-test="assistant-hint-command" @click="hintCommand">
+          + Tạo / sửa / xoá việc
+        </button>
       </div>
 
       <form class="asst-panel__form" @submit.prevent="send">
@@ -361,7 +386,7 @@ onBeforeUnmount(() => {
           v-model="input"
           rows="1"
           maxlength="1500"
-          placeholder="Hỏi về công việc của bạn…"
+          placeholder="Hỏi, hoặc nhờ tạo, xoá việc…"
           aria-label="Câu hỏi cho trợ lý"
           data-test="assistant-input"
           @keydown="onKeydown"
@@ -382,7 +407,7 @@ onBeforeUnmount(() => {
   position: fixed;
   top: 0;
   left: 0;
-  z-index: 60;
+  z-index: 48; /* trên ngăn chi tiết công việc (46), dưới hộp thoại (50) */
   width: v-bind(sizePx);
   height: v-bind(sizePx);
   padding: 0;
@@ -442,7 +467,7 @@ onBeforeUnmount(() => {
 
 .asst-panel {
   position: fixed;
-  z-index: 61;
+  z-index: 49;
   display: flex;
   flex-direction: column;
   width: 380px;
@@ -590,11 +615,6 @@ onBeforeUnmount(() => {
 }
 .asst-task:hover {
   border-color: var(--ws-accent);
-}
-.asst-task__code {
-  color: var(--ws-text-3);
-  font-size: 0.75rem;
-  font-weight: 600;
 }
 .asst-task__title {
   flex: 1;

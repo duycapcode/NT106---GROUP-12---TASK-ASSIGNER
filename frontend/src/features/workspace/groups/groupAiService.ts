@@ -1,4 +1,5 @@
-import { ApiError, apiFetch } from '@/features/auth/services/api'
+import { API_ORIGIN, ApiError, apiFetch, getAccessToken } from '@/features/auth/services/api'
+import { isAiStage, type AiStage } from '../assistant/aiProgress'
 import type { ChannelMessageDto } from '@/services/ProjectService'
 import { STATUS_LABELS } from '../data/constants'
 import { daysUntil, shortDate } from '../tasks/taskFormat'
@@ -50,7 +51,13 @@ export interface GroupAiReply {
   saved?: ChannelMessageDto | null
 }
 
-export type GroupAiResponder = (req: GroupAiRequest) => Promise<GroupAiReply>
+/** Tiến độ khi AI đang trả lời: bước hiện tại và (khi đang viết) phần chữ đã có. Chỉ người hỏi nhận được. */
+export interface GroupAiProgress {
+  stage: AiStage
+  text?: string | null
+}
+
+export type GroupAiResponder = (req: GroupAiRequest, onProgress?: (p: GroupAiProgress) => void) => Promise<GroupAiReply>
 
 /** Số tin gần nhất gửi kèm. Model chạy CPU: gửi ít cho nhanh. */
 export const CONTEXT_MESSAGES = 40
@@ -59,11 +66,70 @@ export const CONTEXT_TASKS = 30
 
 const PRIORITIES = new Set(['high', 'medium', 'low'])
 
-export const askGroupAi: GroupAiResponder = async (req) => {
-  const res = (await apiFetch('/ai/group', {
+type GroupAiResponse = { text: string; plan: { title: string; due: string; priority: string; existing?: string | null }[] | null; saved?: ChannelMessageDto | null }
+
+/**
+ * Gọi máy chủ ở chế độ stream: mỗi dòng JSON là một bước tiến độ {stage, text}, dòng cuối {status, body}
+ * là kết quả như lời gọi thường. Lỗi (status khác 200) ném ApiError để báo lỗi như cũ.
+ */
+async function streamGroupAi(req: GroupAiRequest, onProgress: (p: GroupAiProgress) => void): Promise<GroupAiResponse> {
+  const token = await getAccessToken()
+  const res = await fetch(`${API_ORIGIN}/api/ai/group`, {
     method: 'POST',
-    body: JSON.stringify({ ...req, today: todayISO() }),
-  })) as { text: string; plan: { title: string; due: string; priority: string }[] | null; saved?: ChannelMessageDto | null }
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...req, today: todayISO(), stream: true }),
+  })
+  if (!res.ok || !res.body) {
+    let detail = ''
+    try {
+      detail = ((await res.json()) as { error?: string }).error ?? ''
+    } catch {
+      /* không phải JSON */
+    }
+    throw new ApiError(res.status, detail || `API Error: ${res.status}`)
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let final: { status: number; body: unknown } | null = null
+  const handle = (line: string) => {
+    if (!line.trim()) return
+    let row: { stage?: unknown; text?: unknown; status?: unknown; body?: unknown }
+    try {
+      row = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (typeof row.status === 'number') final = { status: row.status, body: row.body }
+    else if (isAiStage(row.stage)) onProgress({ stage: row.stage, text: typeof row.text === 'string' ? row.text : null })
+  }
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let at: number
+    while ((at = buffer.indexOf('\n')) >= 0) {
+      handle(buffer.slice(0, at))
+      buffer = buffer.slice(at + 1)
+    }
+  }
+  handle(buffer + decoder.decode())
+  const result = final as { status: number; body: unknown } | null
+  if (!result) throw new TypeError('Failed to fetch')
+  if (result.status !== 200) {
+    const error = (result.body as { error?: string } | null)?.error ?? ''
+    throw new ApiError(result.status, error || `API Error: ${result.status}`)
+  }
+  return result.body as GroupAiResponse
+}
+
+export const askGroupAi: GroupAiResponder = async (req, onProgress) => {
+  const res = onProgress
+    ? await streamGroupAi(req, onProgress)
+    : ((await apiFetch('/ai/group', {
+        method: 'POST',
+        body: JSON.stringify({ ...req, today: todayISO() }),
+      })) as GroupAiResponse)
 
   return {
     text: res.text,
@@ -72,6 +138,7 @@ export const askGroupAi: GroupAiResponder = async (req) => {
           title: p.title,
           due: p.due,
           priority: (PRIORITIES.has(p.priority) ? p.priority : 'medium') as PlanItem['priority'],
+          existing: p.existing ?? null,
         }))
       : null,
     saved: res.saved ?? null,

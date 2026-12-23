@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { taskLabel } from '../taskNames'
 import { useRouter } from 'vue-router'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { useToast } from '../../composables/useToast'
@@ -7,7 +8,7 @@ import { STATUS_LABELS, STATUS_ORDER } from '../../data/constants'
 import { useGroups } from '../../groups/useGroups'
 import type { Task, TaskStatus } from '../../types'
 import { dayFromToday } from '../taskFormat'
-import { taskCode, useTasks, type MoveTarget } from '../taskStore'
+import { useTasks, type MoveTarget } from '../taskStore'
 import { useTaskActions } from '../useTaskActions'
 import { type CreateDefaults, type Lane, useTaskView } from '../useTaskView'
 import TaskAvatar from './TaskAvatar.vue'
@@ -252,7 +253,7 @@ async function submitAdd(lane: Lane, status: TaskStatus): Promise<void> {
     return
   }
   draft.value = ''
-  toast.show(`Đã tạo ${taskCode(r.value)}.`, 'success', { label: 'Mở', run: () => emit('open', r.value) })
+  toast.show(`Đã tạo ${taskLabel(r.value)}.`, 'success', { label: 'Mở', run: () => emit('open', r.value) })
 }
 
 const isAdding = (lane: Lane, status: TaskStatus) => adding.value?.lane === lane.key && adding.value.status === status

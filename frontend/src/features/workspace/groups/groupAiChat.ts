@@ -17,6 +17,7 @@ import {
   detectMode,
   getAiBot,
   tasksContext,
+  type GroupAiProgress,
   type GroupAiReply,
   type GroupAiRequest,
   type GroupAiResponder,
@@ -25,6 +26,7 @@ import type { Channel, Group, GroupMember, Message, MessageEmbed, Permission, Pe
 import { normalizeText } from '@/shared/utils/text'
 import { factAnswer } from '../assistant/assistantFacts'
 import { shortDate } from '../tasks/taskFormat'
+import { draftText } from '../assistant/aiProgress'
 
 /** Gọi bot: @AI TaskFlow, @Trợ lý AI hoặc @AI (tên dài đứng trước để bỏ trọn cả tag). */
 export const AI_MENTION = /@(ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
@@ -73,6 +75,30 @@ export function createGroupAi(host: GroupAiHost) {
   function setTyping(channelId: string, on: boolean): void {
     const others = (host.typing.value[channelId] ?? []).filter((id) => id !== AI_BOT_ID)
     host.typing.value = { ...host.typing.value, [channelId]: on ? [...others, AI_BOT_ID] : others }
+  }
+
+  /**
+   * Tin nháp "Trợ lý AI đang viết…" ngay trong kênh, chỉ người hỏi thấy (không lưu): hiện bước AI đang làm,
+   * số giây và chữ AI đang viết dần. Xong thì gỡ, câu trả lời thật (đã soát) thay vào.
+   */
+  function startDraft(channelId: string, extra: Partial<Message>): { progress?: (p: GroupAiProgress) => void; stop: () => void } {
+    if (host.isLocal()) return { stop: () => {} }
+    const draft = host.newMessage(channelId, AI_BOT_ID, '', { ...extra, onlyMe: true, aiDraft: { stage: 'reading', since: Date.now() } })
+    messages().push(draft)
+    const live = () => messages().find((m) => m.id === draft.id)
+    return {
+      progress: (p) => {
+        const m = live()
+        if (!m?.aiDraft) return
+        m.aiDraft = { ...m.aiDraft, stage: p.stage }
+        if (p.stage === 'retrying') m.text = ''
+        else if (p.text != null) m.text = draftText(p.text)
+      },
+      stop: () => {
+        const i = messages().findIndex((m) => m.id === draft.id)
+        if (i >= 0) messages().splice(i, 1)
+      },
+    }
   }
 
   /** Nhóm/kênh trên máy chủ có id dạng số; gửi kèm để backend lưu câu trả lời dưới tên bot. */
@@ -200,7 +226,8 @@ export function createGroupAi(host: GroupAiHost) {
     const ownerKey = host.owner()
     const req = buildRequest(group, channel, text, threadParentId, sent)
     setTyping(channelId, true)
-    responder(req)
+    const draft = startDraft(channelId, { threadParentId, replyToId: replyToId ?? (req.askedId ? sent?.id ?? null : null) })
+    responder(req, draft.progress)
       .then((r) => ({
         text: r.text,
         saved: r.saved,
@@ -214,6 +241,7 @@ export function createGroupAi(host: GroupAiHost) {
         return { text: `${why} Tạm trả lời bằng mẫu có sẵn:\n${local.text}`, embed: local.embed, saved: null }
       })
       .then((r) => {
+        draft.stop()
         setTyping(channelId, false)
         // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá thì bỏ câu trả lời
         if (ownerKey !== host.owner() || !host.findGroup(group.id)) return
@@ -266,10 +294,12 @@ export function createGroupAi(host: GroupAiHost) {
     }
 
     setTyping(channelId, true)
-    const answer: Promise<GroupAiReply> = responder ? responder(req) : Promise.reject(new Error('User chưa đăng nhập'))
+    const draft = startDraft(channelId, { replyToId: messageId, threadParentId: target.threadParentId ?? null })
+    const answer: Promise<GroupAiReply> = responder ? responder(req, draft.progress) : Promise.reject(new Error('User chưa đăng nhập'))
     answer
       .catch((e: unknown): GroupAiReply => ({ text: describeGroupAiError(e), plan: null, saved: null }))
       .then((r) => {
+        draft.stop()
         setTyping(channelId, false)
         if (ownerKey !== host.owner() || !messages().some((m) => m.id === messageId)) return
         postReply(channelId, r, r.text, { replyToId: messageId, threadParentId: target.threadParentId ?? null })

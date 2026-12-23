@@ -271,7 +271,7 @@ function openGroup(groupId: string): void {
             <span class="day__events">
               <span v-for="e in c.shownEvents" :key="e.id" class="day__event" :style="{ '--c': e.color }">
                 <AppIcon v-if="e.groupId" name="users" :size="10" />
-                {{ e.start }} {{ e.title }}
+                <span class="day__label">{{ e.start }} {{ e.title }}</span>
               </span>
               <span
                 v-for="t in c.shownTasks"
@@ -279,9 +279,10 @@ function openGroup(groupId: string): void {
                 class="day__task"
                 :class="{ 'is-done': t.status === 'done', 'is-late': t.status !== 'done' && t.due < today }"
                 :style="{ '--c': projectOf(t.projectId)?.color ?? '#7060fa' }"
+                :title="t.title"
               >
                 <AppIcon name="check-square" :size="10" />
-                {{ taskCode(t) }} · {{ t.title }}
+                <span class="day__label">{{ t.title }}</span>
               </span>
               <span v-if="c.more > 0" class="day__more">+{{ c.more }} mục</span>
             </span>
@@ -392,7 +393,6 @@ function openGroup(groupId: string): void {
                 :style="{ '--c': projectOf(t.projectId)?.color ?? '#7060fa' }"
               >
                 <div class="dt__top">
-                  <span class="dt__code">{{ taskCode(t) }}</span>
                   <span class="dt__status">
                     <template v-if="t.status !== 'done' && t.due < today">Quá hạn · </template>
                     {{ STATUS_LABELS[t.status] }}
@@ -435,7 +435,7 @@ function openGroup(groupId: string): void {
                     <small>Th{{ Number(t.due.slice(5, 7)) }}</small>{{ Number(t.due.slice(8)) }}
                   </span>
                   <span class="up__text">
-                    <strong>{{ taskCode(t) }} · {{ t.title }}</strong>
+                    <strong>{{ t.title }}</strong>
                     <small>{{ t.time ? `${t.time} · ` : '' }}{{ projectOf(t.projectId)?.name ?? 'Nhóm' }}</small>
                   </span>
                 </RouterLink>
@@ -461,7 +461,8 @@ function openGroup(groupId: string): void {
 <style scoped>
 .cal {
   height: 100%;
-  min-height: 0;
+  min-height: 44.5rem; /* đủ 6 tuần, mỗi ngày 2 mục; màn thấp hơn thì cả trang cuộn */
+  padding-bottom: 0; /* cột bên phải tự cuộn, chừa chỗ ở .agenda */
 }
 
 .cal__actions {
@@ -524,6 +525,7 @@ function openGroup(groupId: string): void {
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr) minmax(18rem, 23rem);
+  grid-template-rows: minmax(auto, 1fr); /* không thấp hơn 6 tuần của tháng; thiếu chỗ thì cả trang cuộn */
   gap: var(--ws-gap);
   min-height: 0;
 }
@@ -531,7 +533,6 @@ function openGroup(groupId: string): void {
 .month {
   display: flex;
   flex-direction: column;
-  min-height: 0;
   padding: 0.75rem;
   border: 1px solid var(--ws-border);
   border-radius: var(--ws-radius);
@@ -621,8 +622,14 @@ function openGroup(groupId: string): void {
   border-radius: 0.3125rem;
   font-size: 0.6875rem;
   font-weight: 600;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* text-overflow không có tác dụng với chữ nằm thẳng trong khung flex */
+.day__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .day__event {
@@ -661,6 +668,7 @@ function openGroup(groupId: string): void {
   flex-direction: column;
   gap: var(--ws-gap);
   min-height: 0;
+  padding-bottom: 5.5rem;
   overflow-y: auto;
 }
 
@@ -954,11 +962,6 @@ function openGroup(groupId: string): void {
   justify-content: space-between;
   gap: 0.5rem;
   font-size: 0.75rem;
-}
-
-.dt__code {
-  color: var(--ws-text-3);
-  font-weight: 700;
 }
 
 .dt__status {

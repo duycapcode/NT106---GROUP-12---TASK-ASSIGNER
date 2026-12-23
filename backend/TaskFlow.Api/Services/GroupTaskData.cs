@@ -131,10 +131,17 @@ public sealed record GroupTaskData(List<FactTask> Tasks, List<FactPerson> People
     public string Context() => string.Join('\n', Open().Select(t =>
     {
         var d = t.Due is DateOnly x ? x.DayNumber - Today.DayNumber : (int?)null;
-        var when = d is null ? "chưa đặt hạn" : d < 0 ? $"ĐÃ TRỄ {-d} ngày" : d == 0 ? "HẠN HÔM NAY" : $"còn {d} ngày";
+        var when = d is null ? "chưa đặt hạn" : d < 0 ? $"ĐÃ TRỄ {-d} ngày" : d == 0 ? "HẠN HÔM NAY" : $"còn {d} ngày{WeekNote(d.Value, Today)}";
         var title = t.Title.Length > 120 ? t.Title[..120] : t.Title;
         return $"- TF-{t.Code} | {title} | {GroupFacts.StatusText(t.Status)} | {when} (hạn {Short(t.Due)}) | {NameOf(t.Assignee)}";
     }));
+
+    /// <summary>", trong tuần này" / ", tuần sau": ghi sẵn vì model nhỏ hay tính sai tuần.</summary>
+    public static string WeekNote(int daysLeft, DateOnly today)
+    {
+        var toSunday = (7 - (int)today.DayOfWeek) % 7;
+        return daysLeft <= toSunday ? ", trong tuần này" : daysLeft <= toSunday + 7 ? ", tuần sau" : "";
+    }
 
     /// <summary>Dữ liệu để soát câu trả lời của AI: đúng những việc đã đưa cho AI.</summary>
     public List<AnswerCheck.TaskFact> CheckFacts() => Open()

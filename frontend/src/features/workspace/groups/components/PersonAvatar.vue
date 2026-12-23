@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import type { Person } from '../types'
 
@@ -8,6 +8,13 @@ const props = withDefaults(defineProps<{ person: Person; size?: number; status?:
   status: false,
   ring: 'var(--ws-surface)',
 })
+
+// Ảnh không tải được (tệp nằm ở máy chủ khác, đã xoá...): hiện chữ cái đầu thay vì biểu tượng ảnh vỡ
+const imgError = ref(false)
+watch(
+  () => props.person.avatar,
+  () => (imgError.value = false),
+)
 
 const initials = computed(() => {
   const words = props.person.name.trim().split(/\s+/)
@@ -20,7 +27,7 @@ const STATUS_LABEL = { online: 'Trực tuyến', idle: 'Vắng mặt', dnd: 'Kh�
 <template>
   <span class="pa" :style="{ '--s': `${size}px`, '--c': person.color, '--ring': ring }">
     <span class="pa__img" :class="{ 'pa__img--bot': person.bot }">
-      <img v-if="person.avatar" :src="person.avatar" alt="" />
+      <img v-if="person.avatar && !imgError" :src="person.avatar" alt="" @error="imgError = true" />
       <AppIcon v-else-if="person.bot" name="sparkles" :size="Math.round(size * 0.5)" />
       <template v-else>{{ initials }}</template>
     </span>

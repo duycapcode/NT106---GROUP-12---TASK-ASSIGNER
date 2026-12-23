@@ -5,7 +5,7 @@ import type { Project, Task } from '../types'
 import { normalizeText } from '@/shared/utils/text'
 import { todayISO } from '../utils/format'
 import { peopleIn } from './answerCheck'
-import { quickAnswer, SOON_DAYS, toRef, type QuickAnswer, type QuickKind } from './assistantBrain'
+import { daysToSunday, quickAnswer, SOON_DAYS, toRef, type QuickAnswer, type QuickKind } from './assistantBrain'
 
 /* =============================================================
  * Câu hỏi về DỮ KIỆN (hạn, ai làm, trạng thái, đếm, danh sách) được trả lời bằng code
@@ -31,6 +31,12 @@ const ADVICE =
 
 const has = (q: string, re: RegExp) => re.test(q)
 const MAX = 8
+
+/** Hỏi việc của riêng mình. "nhóm mình", "nhóm của tụi mình" là nói về cả nhóm nên không tính. */
+const isMine = (q: string) =>
+  /\b(toi|minh|t)\b/.test(q.replace(/\bnhom (cua )?((tui|bon|chung) )?(toi|minh|em|ta)\b/g, 'nhom'))
+/** Hỏi về cả nhóm ("hôm nay nhóm có gì"): xét việc của mọi người, không chỉ của người hỏi. */
+const wholeTeam = (q: string) => !isMine(q) && /\b(nhom|moi nguoi|team|thanh vien|ca doi)\b/.test(q)
 
 function dueText(t: Task, today: string): string {
   const d = daysUntil(t.due, today)
@@ -88,7 +94,7 @@ function count(q: string, inp: FactInput): QuickAnswer | null {
   const project = findProject(q, inp.projects)
   const scope = project ? all.filter((t) => t.projectId === project.id) : all
   const where = project ? ` trong dự án ${project.name}` : ''
-  const mineOnly = has(q, /\b(toi|cua toi|minh|cua minh)\b/) && !project
+  const mineOnly = isMine(q) && !project
   const pool = mineOnly ? scope.filter((t) => t.assigneeId === inp.me) : scope
   const whose = mineOnly ? ' của bạn' : ''
   if (has(q, /\b(qua han|tre han|bi tre|da tre)\b/)) {
@@ -138,7 +144,7 @@ function quickKindOf(q: string): QuickKind | null {
   if (has(q, /\b(nguy co|rui ro)\b/)) return 'risk'
   if (has(q, /\b(qua han|tre han|bi tre|da tre|dang tre)\b/)) return 'overdue'
   if (has(q, /\b(lam gi truoc|bat dau tu|bat dau voi|nen lam gi|uu tien lam|lam viec nao truoc|viec nao truoc)\b/)) return 'first'
-  if (has(q, /\b(sap den han|sap het han|sap toi han|\d+ ngay toi|tuan nay)\b/)) return 'soon'
+  if (has(q, /\b(sap den han|sap het han|sap toi han|\d+ ngay toi)\b/)) return 'soon'
   if (has(q, /\bhom nay\b/)) return 'today'
   if (has(q, /\btien do\b/)) return 'progress'
   return null
@@ -149,7 +155,7 @@ function quickKindOf(q: string): QuickKind | null {
  */
 /** "Tóm tắt tình hình các việc": đếm theo trạng thái; hỏi riêng việc đang làm thì liệt kê việc đang làm. */
 function overview(q: string, inp: FactInput, today: string): QuickAnswer {
-  const mineOnly = has(q, /\b(toi|cua toi|minh)\b/)
+  const mineOnly = isMine(q)
   const open = inp.tasks.filter((t) => isOpen(t) && (!mineOnly || t.assigneeId === inp.me)).sort(byDue)
   const whose = mineOnly ? ' của bạn' : ''
   const of = (s: Task['status']) => open.filter((t) => t.status === s)
@@ -170,6 +176,35 @@ function reviewList(inp: FactInput): QuickAnswer {
   const pool = inp.tasks.filter((t) => t.status === 'review').sort(byDue)
   const who = pool.map((t) => `TF-${t.key}: ${t.reviewerId ? inp.nameOf(t.reviewerId) : 'chưa chỉ định'}`).join('; ')
   return list(`Có ${pool.length} việc chờ duyệt. Người duyệt: ${who}.`, pool, 'Không có việc nào đang chờ duyệt.')
+}
+
+/** Câu hỏi về cả nhóm: hôm nay có gì, làm gì trước, việc nào dễ trễ. Kèm tên người làm từng việc. */
+function teamAnswer(kind: 'today' | 'first' | 'risk', inp: FactInput, today: string): QuickAnswer {
+  const open = inp.tasks.filter(isOpen).sort(byDue)
+  if (!open.length) return { text: 'Nhóm không có việc nào đang mở.', tasks: [] }
+  const left = (t: Task) => daysUntil(t.due, today)
+  const who = (t: Task) => (!t.assigneeId ? 'Chưa giao ai' : t.assigneeId === inp.me ? 'Bạn' : inp.nameOf(t.assigneeId))
+  const show = (head: string, items: Task[], empty = ''): QuickAnswer => {
+    const a = list(head, items, empty)
+    return { ...a, tasks: a.tasks.map((ref, i) => ({ ...ref, note: who(items[i]) })) }
+  }
+  if (kind === 'risk') {
+    const risky = open.filter((t) => left(t) <= 0 || (left(t) <= SOON_DAYS && t.status === 'todo') || (left(t) === 1 && t.status === 'doing'))
+    return show(`Có ${risky.length} việc của nhóm có nguy cơ trễ hạn:`, risky, `Nhóm không có việc nào có nguy cơ trễ hạn trong ${SOON_DAYS} ngày tới. 👍`)
+  }
+  if (kind === 'first') return show(`Nhóm nên bắt đầu với TF-${open[0].key} (${dueText(open[0], today)}). Thứ tự gấp nhất trước:`, open.slice(0, 5))
+  const urgent = open.filter((t) => left(t) <= 0)
+  const doing = open.filter((t) => left(t) > 0 && t.status === 'doing')
+  const soon = open.filter((t) => !urgent.includes(t) && !doing.includes(t) && left(t) <= SOON_DAYS)
+  const shown = [...urgent, ...doing, ...soon]
+  if (!shown.length) return show('Hôm nay nhóm không có việc nào gấp. Các việc gần hạn nhất:', open.slice(0, 5))
+  const parts = [
+    urgent.length ? `${urgent.length} việc trễ hạn hoặc đến hạn hôm nay` : '',
+    doing.length ? `${doing.length} việc đang làm` : '',
+    soon.length ? `${soon.length} việc đến hạn trong ${SOON_DAYS} ngày tới` : '',
+  ].filter(Boolean)
+  const rest = open.length - shown.length
+  return show(`Hôm nay nhóm có ${parts.join(', ')}${rest ? ` (còn ${rest} việc khác hạn xa hơn)` : ''}:`, shown)
 }
 
 export function factAnswer(inp: FactInput): QuickAnswer | null {
@@ -194,7 +229,7 @@ export function factAnswer(inp: FactInput): QuickAnswer | null {
 
   if (has(q, /\buu tien cao\b/)) {
     const pool = inp.tasks.filter((t) => isOpen(t) && t.priority === 'high')
-    const mine = has(q, /\b(toi|cua toi|minh)\b/) ? pool.filter((t) => t.assigneeId === inp.me) : pool
+    const mine = isMine(q) ? pool.filter((t) => t.assigneeId === inp.me) : pool
     return list(`Có ${mine.length} việc ưu tiên cao chưa xong${mine === pool ? '' : ' của bạn'}:`, mine.sort(byDue),
       'Không có việc ưu tiên cao nào chưa xong.')
   }
@@ -202,13 +237,13 @@ export function factAnswer(inp: FactInput): QuickAnswer | null {
   // "Hôm nay có việc gì đến hạn?": chỉ việc hạn đúng hôm nay (khác câu "hôm nay nên lo gì")
   if (has(q, /\bhom nay\b/) && has(q, /\b(den han|het han|han)\b/) && !has(q, /\b(nen|lam gi truoc)\b/)) {
     const pool = inp.tasks.filter((t) => isOpen(t) && daysUntil(t.due, today) === 0)
-    const mineOnly = has(q, /\b(toi|cua toi|minh)\b/)
+    const mineOnly = isMine(q)
     const due = (mineOnly ? pool.filter((t) => t.assigneeId === inp.me) : pool).sort(byDue)
     const whose = mineOnly ? ' của bạn' : ''
     return list(`Có ${due.length} việc${whose} hạn hôm nay:`, due, `Không có việc${whose} nào hạn hôm nay.`)
   }
 
-  const mineOnly = has(q, /\b(toi|cua toi|minh)\b/)
+  const mineOnly = isMine(q)
   const openPool = inp.tasks.filter((t) => isOpen(t) && (!mineOnly || t.assigneeId === inp.me)).sort(byDue)
   const whose = mineOnly ? ' của bạn' : ''
   if (has(q, /\b(han gan nhat|sap toi nhat|gap nhat)\b/)) {
@@ -223,5 +258,16 @@ export function factAnswer(inp: FactInput): QuickAnswer | null {
   }
 
   const kind = quickKindOf(q)
-  return kind ? quickAnswer(kind, inp.tasks, inp.me) : null
+  // Tuần này = tới hết Chủ nhật, không phải 3 ngày tới
+  if (!kind && has(q, /\btuan nay\b/)) {
+    const toSunday = daysToSunday(today)
+    const week = openPool.filter((t) => daysUntil(t.due, today) >= 0 && daysUntil(t.due, today) <= toSunday)
+    return list(`Có ${week.length} việc${whose} đến hạn trong tuần này (tới hết Chủ nhật):`, week,
+      `Không có việc${whose} nào đến hạn trong tuần này (tới hết Chủ nhật).`)
+  }
+  if (!kind) return null
+  if (wholeTeam(q) && (kind === 'today' || kind === 'first' || kind === 'risk')) return teamAnswer(kind, inp, today)
+  // "Việc của tôi sắp đến hạn / quá hạn": không liệt kê việc của người khác
+  const pool = mineOnly && (kind === 'soon' || kind === 'overdue') ? inp.tasks.filter((t) => t.assigneeId === inp.me) : inp.tasks
+  return quickAnswer(kind, pool, inp.me)
 }

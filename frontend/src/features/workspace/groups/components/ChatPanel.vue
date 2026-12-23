@@ -128,6 +128,19 @@ watch(
   },
 )
 
+// Tin cuối dài thêm (AI đang viết) hoặc bản nháp được thay bằng câu trả lời thật: số tin không đổi nên watch ở trên
+// không chạy. Đang ở gần cuối thì cuộn theo; đang đọc tin cũ thì để yên.
+watch(
+  () => {
+    const last = all.value[all.value.length - 1]
+    return last ? `${last.id}|${last.text.length}|${last.aiDraft?.stage ?? ''}|${last.embed ? 1 : 0}` : ''
+  },
+  () => {
+    const el = scroller.value // watch chạy trước khi vẽ lại, nên đây là vị trí trước khi tin dài ra
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 240) scrollToBottom()
+  },
+)
+
 function jumpTo(message: Message): void {
   pinsOpen.value = false
   query.value = ''

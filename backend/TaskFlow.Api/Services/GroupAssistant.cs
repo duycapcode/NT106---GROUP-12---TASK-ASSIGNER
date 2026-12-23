@@ -8,7 +8,8 @@ namespace TaskFlow.Api.Services;
 /// <summary>Một tin nhắn trong kênh, do frontend gửi lên (tin nhắn nhóm hiện còn lưu ở trình duyệt).</summary>
 public record GroupChatLine(string Author, string Text, DateTime? At);
 
-public record GroupPlanItem(string Title, string Due, string Priority);
+/// <param name="Existing">Mã việc đã có trùng với bước này ("TF-32"), null nếu là việc mới.</param>
+public record GroupPlanItem(string Title, string Due, string Priority, string? Existing = null);
 
 /// <param name="Clarify">true: câu hỏi chưa rõ, Text là câu bot hỏi lại người dùng (chưa phải câu trả lời).</param>
 public record GroupAiResult(string Text, IReadOnlyList<GroupPlanItem>? Plan, bool Clarify = false);
@@ -32,6 +33,10 @@ public class GroupAssistant
         "Thông báo, thay đổi hạn hay quyết định thì ghi rõ ai nói, vd. \"Huy nói mai họp lúc 9h\". " +
         "Mỗi ý chỉ nêu một lần, mỗi dòng một ý khác nhau; ít nội dung thì viết ít dòng. " +
         "Không viết dòng kiểu \"không có quyết định/thông báo nào khác\", không đoán điều tin nhắn không nói. " +
+        "Tin có ghi (chỉ là phỏng đoán) thì kể là <tên> đoán, không viết như sự thật; tin không ghi vậy thì kể bình thường. " +
+        "Ai nhờ ai làm gì thì viết rõ theo thứ tự: người nhờ, chữ nhờ, người được nhờ, việc cần làm. " +
+        "Việc người ta đã làm hay đang làm (\"mình gửi…\", \"đã sửa…\") thì viết là đã làm, không đổi thành đề xuất. " +
+        "Viết tên người không kèm dấu @. " +
         "Không chào hỏi, không dùng markdown đậm/nghiêng. " + Guard;
 
     private const string AskPrompt =
@@ -67,7 +72,9 @@ public class GroupAssistant
     public const string ClarifyHead = "Mình cần hỏi thêm: ";
     public const string ClarifyTail = "\n(Bấm Trả lời vào tin này để bổ sung, mình sẽ trả lời tiếp.)";
 
-    private static readonly Regex ClarifyLine = new(@"(?im)^\W*h[oỏ]i l[aạ]i\W*:?\s*(.+)$");
+    // Đầu dòng, hoặc giữa đoạn sau một câu lập luận ("… nên cần hỏi lại để tránh đoán sai. HỎI LẠI: Bạn muốn …?"):
+    // giữa đoạn thì bắt buộc có dấu hai chấm, để "bạn có thể hỏi lại sau" không bị hiểu nhầm
+    private static readonly Regex ClarifyLine = new(@"(?im)(?:^\W*h[oỏ]i l[aạ]i\W*:?|(?<=[.!?…])\s+h[oỏ]i l[aạ]i\s*:)\s*(.+)$");
 
     // AI hỏi lại mà không theo dạng "HỎI LẠI:" ("Câu hỏi … chưa rõ … Vui lòng chỉ rõ việc nào…"): so trên chữ bỏ dấu
     private static readonly Regex Unclear = new(
@@ -104,7 +111,11 @@ public class GroupAssistant
         "Bạn là trợ lý lập kế hoạch cho nhóm. Chia mục tiêu được giao thành các việc cụ thể. " +
         "Chỉ trả về MỘT đối tượng JSON, đúng khuôn: " +
         "{\"items\": [{\"title\": \"chuỗi\", \"daysFromNow\": số, \"priority\": \"high|medium|low\"}]}. " +
-        "items có 3 đến 7 việc theo thứ tự nên làm; title là một việc cụ thể, ngắn (dưới 80 ký tự), bắt đầu bằng động từ; " +
+        "items có 4 đến 7 việc theo thứ tự nên làm; title là một việc cụ thể, ngắn (dưới 80 ký tự), bắt đầu bằng động từ; " +
+        "mỗi việc làm ra MỘT kết quả riêng, một người làm xong trong một buổi hoặc một ngày; không lấy nguyên mục tiêu làm một việc. " +
+        "Ví dụ mục tiêu \"viết báo cáo\" thì chia theo từng phần: lập dàn ý, viết phần giới thiệu, viết phần thiết kế, " +
+        "chụp ảnh kết quả chạy thử, soát lỗi và định dạng; KHÔNG viết chung một việc \"viết nội dung báo cáo\". " +
+        "Nếu có danh sách VIỆC NHÓM ĐÃ CÓ thì không lập lại các việc đó, chỉ nêu phần còn thiếu hoặc bước nhỏ hơn. " +
         "daysFromNow là số ngày kể từ hôm nay đến hạn của việc đó (0 = hôm nay), tăng dần hợp lý; " +
         "priority là high, medium hoặc low. Viết tiếng Việt. " +
         "Ngày hôm nay (kèm thứ) được cho ở đầu yêu cầu. " +
@@ -167,9 +178,15 @@ public class GroupAssistant
         var useful = Meaningful(lines);
         if (useful.Count == 0)
             return new GroupAiResult(head + "\n- Chưa có nội dung đáng chú ý (chỉ có lời chào, tag hoặc biểu cảm).", null);
-        var text = await CheckedTextAsync(SummaryPrompt, $"Kênh: #{channel}\nTIN NHẮN:\n{Chat(useful)}", 220,
-            raw => DistinctBullets(AsBullets(CleanText(raw))), "Mình chưa tóm tắt chắc chắn được", "", useful, ct);
-        return new GroupAiResult(head + "\n" + text, null);
+        // Lời nhờ có điều kiện ("nào xong AI thì giải thích lại"): model nhỏ hay ghép nhầm với tin khác, nên code trích nguyên văn
+        var quoted = useful.Where(l => IsConditional(l.Text) && !PromptShield.LooksLikeInstruction(l.Text)).TakeLast(3).ToList();
+        var rest = useful.Except(quoted).ToList();
+        var quotes = string.Join("\n", quoted.Select(l => $"- {l.Author} nhắn: “{WithoutMentions(Shorten(l.Text, 200))}”"));
+        if (rest.Count == 0) return new GroupAiResult(head + "\n" + quotes, null);
+        var text = await CheckedTextAsync(SummaryPrompt, $"Kênh: #{channel}\nTIN NHẮN:\n{Chat(WithNuance(rest))}", 220,
+            raw => DistinctBullets(AsBullets(WithoutMentions(CleanText(raw)))), "Mình chưa tóm tắt chắc chắn được", "", rest, ct,
+            extra: t => SpeechByOthers(t, rest), temperature: 0.1);
+        return new GroupAiResult(head + "\n" + text + (quotes.Length > 0 ? "\n" + quotes : ""), null);
     }
 
     /// <param name="thread">Chuỗi hỏi–đáp giữa người hỏi và bot trước câu hỏi này (cũ trước), rỗng nếu là câu hỏi mới.</param>
@@ -200,8 +217,11 @@ public class GroupAssistant
 
     /// <summary>Lập kế hoạch. Model sai khuôn thì thử lại một lần, vẫn sai thì ném AiException(BadOutput).</summary>
     public async Task<GroupAiResult> PlanAsync(
-        string topic, IReadOnlyList<GroupChatLine> lines, DateTime today, CancellationToken ct)
+        string topic, IReadOnlyList<GroupChatLine> lines, DateTime today, CancellationToken ct, GroupTaskData? data = null)
     {
+        // Chỉ đưa việc liên quan tới mục tiêu: đưa hết thì AI chậm và lan man
+        var related = PlanTasks.Related(topic, data?.Tasks ?? []);
+        string Describe(FactTask t) => PlanTasks.Describe(t, data!.NameOf);
         var day = DateOnly.FromDateTime(today);
         // Model 4B tính ngày sai (thử thật: "thứ 6" mà xếp việc tới tận 21/12), nên code tự đọc hạn chót
         var deadline = ParseDeadline(topic, day);
@@ -210,6 +230,7 @@ public class GroupAssistant
             : "";
         var prompt = $"Hôm nay: {DayLabel(today)}\n" + limit +
                      $"Mục tiêu: {topic}\n" +
+                     (related.Count > 0 ? $"VIỆC NHÓM ĐÃ CÓ:\n- {string.Join("\n- ", related.Select(Describe))}\n" : "") +
                      (lines.Count > 0 ? $"Trao đổi gần đây trong kênh (để hiểu bối cảnh):\n{Chat(lines.TakeLast(15).ToList())}" : "");
         string? problem = null;
         for (var attempt = 1; attempt <= 2; attempt++)
@@ -217,8 +238,17 @@ public class GroupAssistant
             var user = problem is null ? prompt : $"{prompt}\n\nLần trước câu trả lời bị lỗi: {problem}. Hãy trả lại JSON đúng khuôn.";
             var raw = await _ai.ChatJsonAsync(PlanPrompt, user, ct);
             var (items, p) = ParsePlan(raw, day, deadline);
+            // Một bước chính là cả mục tiêu thì chưa chia được gì: cho làm lại một lần
+            if (items?.FirstOrDefault(i => PlanTasks.SameWork(i.Title, topic)) is { } whole && attempt == 1)
+                (items, p) = (null, $"việc \"{whole.Title}\" là cả mục tiêu, hãy tách nó thành 2 đến 4 việc nhỏ cụ thể");
             if (items is not null)
-                return new GroupAiResult($"Mình đã lập kế hoạch {items.Count} bước cho “{topic}”.", items);
+            {
+                items = PlanTasks.MarkExisting(items, data?.Tasks ?? []);
+                var note = related.Count == 0 ? ""
+                    : $"\nNhóm đang có việc liên quan: {string.Join(", ", related.Select(Describe))}. Xem lại trước khi tạo để khỏi trùng.";
+                return new GroupAiResult($"Mình đã lập kế hoạch {items.Count} bước cho “{topic}”.{note}", items);
+            }
+            AiProgress.Report("retrying");
             problem = p;
         }
         throw new AiException(AiFailure.BadOutput, $"AI trả lời không đúng định dạng: {problem}");
@@ -274,15 +304,19 @@ public class GroupAssistant
     /// hoặc AI tự bịa) thì hỏi lại một lần kèm chỉ chỗ sai; vẫn sai thì trả câu báo chưa chắc.
     /// </summary>
     private async Task<string> CheckedTextAsync(string system, string user, int maxTokens, Func<string, string> clean,
-        string unsure, string trusted, IReadOnlyList<GroupChatLine> chat, CancellationToken ct, string? first = null)
+        string unsure, string trusted, IReadOnlyList<GroupChatLine> chat, CancellationToken ct, string? first = null,
+        Func<string, IEnumerable<string>>? extra = null, double temperature = 0.4)
     {
         var authors = chat.Select(l => l.Author).Distinct().ToList();
-        List<string> Check(string t) => PromptShield.Unsupported(t, user).Concat(PromptShield.Unattributed(t, trusted, authors)).ToList();
-        var text = clean(first ?? await _ai.ChatTextAsync(system, user, maxTokens, ct));
+        List<string> Check(string t) => PromptShield.Unsupported(t, user).Concat(PromptShield.Unattributed(t, trusted, authors))
+            .Concat(extra?.Invoke(t) ?? []).ToList();
+        var text = clean(first ?? await _ai.ChatTextAsync(system, user, maxTokens, ct, temperature));
+        AiProgress.Report("checking");
         var issues = Check(text);
         if (issues.Count == 0) return text;
-       
-        text = clean(await _ai.ChatTextAsync(system, user + PromptShield.RetryNote(issues), maxTokens, ct));
+
+        AiProgress.Report("retrying");
+        text = clean(await _ai.ChatTextAsync(system, user + PromptShield.RetryNote(issues), maxTokens, ct, temperature));
         var again = Check(text);
         // Không trích lại chỗ sai: đó có thể chính là lời tấn công, trích ra là bot đăng nó cho cả nhóm
         return again.Count == 0 ? text
@@ -383,6 +417,43 @@ public class GroupAssistant
         }
         return null;
     }
+
+    private static readonly Regex Hedge = new(@"\b(hinh nhu|chac (la )?(do|tai|vi|khong)|co le|khong chac|maybe|nghe noi)\b");
+    private static readonly Regex Condition = new(
+        @"\b(?:khi nao|bao gio|chung nao|nao|neu)\s+((?:(?!\bthi\b)[^.;!?\n]){2,60}?)\s+thi\b");
+
+    private static string Shorten(string text, int max)
+    {
+        var one = Regex.Replace(text, @"\s+", " ").Trim();
+        return one.Length <= max ? one : one[..max].TrimEnd() + "…";
+    }
+
+    /// <summary>Tin có dạng "khi nào … thì …", "nếu … thì …".</summary>
+    public static bool IsConditional(string text) => Condition.IsMatch(Plain(text));
+
+    private static readonly Regex Mentioned = new(@"@([\p{L}\p{N}_.]+)");
+
+    /// <summary>
+    /// Câu nói một người đã hứa, xác nhận, trả lời… trong khi người đó chỉ được gọi tên (@), không hề nhắn tin nào.
+    /// </summary>
+    public static List<string> SpeechByOthers(string answer, IReadOnlyList<GroupChatLine> lines)
+    {
+        var authors = lines.Select(l => AnswerCheck.Norm(l.Author)).ToHashSet();
+        return lines.SelectMany(l => Mentioned.Matches(l.Text).Select(m => m.Groups[1].Value)).Distinct()
+            .Where(n => !authors.Any(a => a.StartsWith(AnswerCheck.Norm(n), StringComparison.Ordinal)))
+            .Where(n => Regex.IsMatch(AnswerCheck.Norm(answer),
+                $@"(^|\W){Regex.Escape(AnswerCheck.Norm(n))} (da |se )?(cam ket|hua|xac nhan|dong y|tra loi|noi|cho biet|bao|de xuat|yeu cau|hoi)\b"))
+            .Select(n => $"{n} không nhắn tin nào, chỉ được nhắc tên").ToList();
+    }
+
+    /// <summary>Ghi rõ chỗ phỏng đoán ngay sau tin, vì model nhỏ hay biến "hình như do Azure" thành "do Azure".</summary>
+    public static List<GroupChatLine> WithNuance(IReadOnlyList<GroupChatLine> lines) => lines.Select(l =>
+    {
+        return Hedge.IsMatch(Plain(l.Text)) ? l with { Text = l.Text.TrimEnd() + " (chỉ là phỏng đoán)" } : l;
+    }).ToList();
+
+    /// <summary>Bỏ @ trước tên để bản tóm tắt không đánh dấu như đang gọi mọi người; giữ nguyên email.</summary>
+    public static string WithoutMentions(string text) => Regex.Replace(text, @"(?<![\p{L}\p{N}._])@(?=\p{L})", "");
 
     /// <summary>Bỏ các dòng model chép lại lời dặn nội bộ (vd. "không được nêu ngày tháng nào").</summary>
     public static string DropPromptEcho(string text) =>

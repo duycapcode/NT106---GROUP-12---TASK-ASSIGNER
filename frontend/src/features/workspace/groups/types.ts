@@ -102,6 +102,8 @@ export interface PlanItem {
   title: string
   due: string
   priority: 'high' | 'medium' | 'low'
+  /** Mã việc nhóm đã có trùng với bước này ("TF-32"): không tạo lại */
+  existing?: string | null
 }
 
 export type MessageEmbed =
@@ -137,6 +139,8 @@ export interface Message {
   system?: boolean
   /** Câu trả lời của Trợ lý AI chỉ người hỏi nhìn thấy (không lưu lên máy chủ) */
   onlyMe?: boolean
+  /** Tin nháp lúc Trợ lý AI đang trả lời (chỉ người hỏi thấy, không lưu): bước hiện tại và lúc bắt đầu */
+  aiDraft?: { stage: 'reading' | 'writing' | 'checking' | 'retrying'; since: number } | null
 }
 
 export interface Invite {

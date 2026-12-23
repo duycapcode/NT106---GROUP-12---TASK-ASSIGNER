@@ -1,4 +1,5 @@
 import { STATUS_LABELS, STATUS_ORDER } from '../data/constants'
+import { taskLabel } from './taskNames'
 import { useToast } from '../composables/useToast'
 import type { Task, TaskStatus } from '../types'
 import type { ActionResult } from '../groups/useGroups'
@@ -10,7 +11,6 @@ import {
   restoreRemote,
   saveTaskStatus,
   snapshot,
-  taskCode,
   tasks,
   type MoveTarget,
 } from './taskStore'
@@ -66,13 +66,13 @@ export function useTaskActions() {
     if (task.status === status) return
     if (remoteTasks.value) {
       await undoableAsync(
-        `Đã chuyển ${taskCode(task)} sang ${STATUS_LABELS[status]}.`,
+        `Đã chuyển ${taskLabel(task)} sang ${STATUS_LABELS[status]}.`,
         [task.id],
         () => saveTaskStatus(task, status),
       )
       return
     }
-    undoable(`Đã chuyển ${taskCode(task)} sang ${STATUS_LABELS[status]}.`, () => moveTask(task.id, { status }).ok)
+    undoable(`Đã chuyển ${taskLabel(task)} sang ${STATUS_LABELS[status]}.`, () => moveTask(task.id, { status }).ok)
   }
 
   /** Kéo thả: đổi trạng thái/làn/vị trí. Chỉ báo khi có thay đổi trạng thái hoặc làn. */
@@ -87,7 +87,7 @@ export function useTaskActions() {
       }
       const where = statusChanged ? `sang ${STATUS_LABELS[target.status!]}` : 'sang làn mới'
       void undoableAsync(
-        `Đã chuyển ${taskCode(task)} ${where}.`,
+        `Đã chuyển ${taskLabel(task)} ${where}.`,
         [task.id],
         () => moveTaskRemote(task.id, target),
       )
@@ -98,7 +98,7 @@ export function useTaskActions() {
       return
     }
     const where = statusChanged ? `sang ${STATUS_LABELS[target.status!]}` : 'sang làn mới'
-    undoable(`Đã chuyển ${taskCode(task)} ${where}.`, () => moveTask(task.id, target).ok)
+    undoable(`Đã chuyển ${taskLabel(task)} ${where}.`, () => moveTask(task.id, target).ok)
   }
 
   /** Alt + ←/→ trên thẻ: lùi / tiến một cột. */

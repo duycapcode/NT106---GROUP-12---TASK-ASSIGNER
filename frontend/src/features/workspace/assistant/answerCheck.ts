@@ -31,6 +31,8 @@ export interface CheckInput {
   people: string[]
   /** Hôm nay dạng dd/mm (được phép xuất hiện trong câu) */
   today: string
+  /** Số ngày tới Chủ nhật tuần này, để bắt câu xếp việc hạn tuần này sang tuần sau */
+  toSunday?: number
 }
 
 const norm = (s: string) => normalizeText(s).replace(/\s+/g, ' ').trim()
@@ -101,7 +103,7 @@ function daysLeft(today: string, due: string): number {
 }
 
 /** Câu nói về thời hạn trái với dữ liệu: "đã hết hạn" khi chưa trễ, "hạn hôm nay/ngày mai" khi không phải. */
-export function timeClaim(clause: string, due: string, today: string): string | null {
+export function timeClaim(clause: string, due: string, today: string, toSunday?: number): string | null {
   const t = ` ${norm(clause).replace(/[^\p{L}\p{N}]+/gu, ' ')} `
   const left = daysLeft(today, due)
   const DUE_WORD = '(han|han chot|het han|den han|chot)( la| vao)?'
@@ -109,6 +111,9 @@ export function timeClaim(clause: string, due: string, today: string): string | 
     return `chưa trễ hạn (hạn ${due})`
   if (new RegExp(` ${DUE_WORD} hom nay `).test(t) && left !== 0) return `hạn là ${due}, không phải hôm nay`
   if (new RegExp(` ${DUE_WORD} ngay mai `).test(t) && left !== 1) return `hạn là ${due}, không phải ngày mai`
+  // "làm TF-30 vào tuần tới" khi hạn ngay tuần này; bỏ qua lời dặn "đừng để sang tuần sau"
+  if (toSunday !== undefined && left >= 0 && left <= toSunday && / tuan (toi|sau) /.test(t) && !/ (dung|khong|tranh|truoc) /.test(t))
+    return `có hạn ${due} ngay trong tuần này, không để sang tuần sau`
   return null
 }
 
@@ -194,7 +199,7 @@ export function checkAnswer(inp: CheckInput): string[] {
     }
     const claim = t.status ? statusClaim(clause, t.status) : null
     if (claim) issues.push(`TF-${t.code} đang ở trạng thái ${t.status}, không phải ${claim}`)
-    const time = timeClaim(clause, t.due, inp.today)
+    const time = timeClaim(clause, t.due, inp.today, inp.toSunday)
     if (time) issues.push(`TF-${t.code} ${time}`)
     if (asked.length !== 1) {
       for (const p of peopleIn(clause, inp.people)) {
@@ -227,6 +232,6 @@ export const retryNote = (issues: string[]) =>
   'Hãy trả lời lại câu hỏi trước, chỉ dùng đúng mã việc, tên người và ngày có trong dữ liệu công việc.'
 
 /** Câu báo khi AI vẫn sai sau khi hỏi lại: không hiện câu bịa. */
-export const unsureText = (issues: string[]) =>
-  `Mình chưa trả lời chắc chắn được câu này (AI nhắc tới thông tin không khớp dữ liệu: ${issues.slice(0, 2).join('; ')}). ` +
-  'Bạn thử hỏi cụ thể hơn, ví dụ "Hạn của TF-… là ngày nào?" hoặc "Huy đang làm những việc gì?", mình sẽ trả lời từ dữ liệu thật.'
+export const unsureText = () =>
+  'Mình chưa trả lời chắc chắn được câu này vì có chỗ không khớp dữ liệu công việc. ' +
+  'Bạn thử hỏi cụ thể hơn, ví dụ "Việc nào sắp đến hạn?" hoặc "Huy đang làm những việc gì?", mình sẽ trả lời từ dữ liệu thật.'

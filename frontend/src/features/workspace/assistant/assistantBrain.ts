@@ -1,6 +1,7 @@
 import { PRIORITY_LABELS, STATUS_LABELS } from '../data/constants'
 import { isDueWithin, isOpen, isOverdue } from '../composables/useInsights'
 import { daysUntil, dueInfo, shortDate } from '../tasks/taskFormat'
+import { repeatedTitle } from '../tasks/taskNames'
 import type { Project, Task } from '../types'
 import { todayISO } from '../utils/format'
 
@@ -225,6 +226,15 @@ export function needsTeam(text: string, all: Task[], me: string): boolean {
   return false
 }
 
+/** Số ngày từ hôm nay tới Chủ nhật tuần này. */
+export const daysToSunday = (today: string) => (7 - new Date(`${today}T00:00:00Z`).getUTCDay()) % 7
+
+/** ", trong tuần này" / ", tuần sau": ghi sẵn vì model nhỏ hay tính sai tuần. */
+function weekNote(daysLeft: number, today: string): string {
+  const toSunday = daysToSunday(today)
+  return daysLeft <= toSunday ? ', trong tuần này' : daysLeft <= toSunday + 7 ? ', tuần sau' : ''
+}
+
 export interface ContextOptions {
   /** Gửi chi tiết việc của người khác (mặc định có) */
   includeTeam?: boolean
@@ -244,7 +254,7 @@ export function buildContext(all: Task[], projects: Project[], me: string, opts:
   const line = (t: Task) => {
     const d = daysUntil(t.due, today)
     // Ghi rõ bằng chữ để model nhỏ khỏi phải tự so ngày
-    const when = d < 0 ? `ĐÃ TRỄ ${-d} ngày` : d === 0 ? 'HẠN HÔM NAY' : `còn ${d} ngày`
+    const when = d < 0 ? `ĐÃ TRỄ ${-d} ngày` : d === 0 ? 'HẠN HÔM NAY' : `còn ${d} ngày${weekNote(d, today)}`
     const subs = t.subtasks.length ? ` | việc con ${t.subtasks.filter((s) => s.done).length}/${t.subtasks.length}` : ''
     const who = !nameOf ? '' : ` | người làm: ${!t.assigneeId ? 'chưa giao' : t.assigneeId === me ? 'tôi' : nameOf(t.assigneeId)}`
     return `- TF-${t.key} | ${t.title.slice(0, 120)} | ${when} (hạn ${shortDate(t.due)}) | ${STATUS_LABELS[t.status]} | ${PRIORITY_LABELS[t.priority]} | ${projectName(t.projectId)}${who}${subs}`
@@ -279,13 +289,14 @@ export function buildContext(all: Task[], projects: Project[], me: string, opts:
 export type Segment =
   | { kind: 'text'; text: string }
   | { kind: 'bold'; text: string }
-  | { kind: 'task'; code: string }
+  | { kind: 'task'; code: string; title?: string }
 
 /**
  * Tách câu trả lời của AI thành đoạn chữ, chữ đậm (**...**) và mã công việc (TF-123) để hiển thị
  * an toàn bằng template (không dùng v-html). Mã không tồn tại thì giữ nguyên là chữ.
+ * exists trả về tên việc thì nút hiện tên thay cho mã, và bỏ phần nhắc lại tên ngay sau mã ("TF-9 «Tên»").
  */
-export function segment(text: string, exists: (code: string) => boolean): Segment[] {
+export function segment(text: string, exists: (code: string) => boolean | string): Segment[] {
   const out: Segment[] = []
   // **đậm** | *nghiêng* (bỏ dấu sao, hiện như chữ thường) | TF-123
   const re = /\*\*(.+?)\*\*|(?<![*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])|\bTF-(\d+)\b/g
@@ -300,7 +311,9 @@ export function segment(text: string, exists: (code: string) => boolean): Segmen
         out.push(inner.kind === 'text' ? { kind: 'bold', text: inner.text } : inner)
     } else {
       const code = `TF-${m[3]}`
-      out.push(exists(code) ? { kind: 'task', code } : { kind: 'text', text: code })
+      const hit = exists(code)
+      out.push(!hit ? { kind: 'text', text: code } : typeof hit === 'string' ? { kind: 'task', code, title: hit } : { kind: 'task', code })
+      if (typeof hit === 'string') re.lastIndex += repeatedTitle(text.slice(re.lastIndex), hit)
     }
     last = re.lastIndex
   }
