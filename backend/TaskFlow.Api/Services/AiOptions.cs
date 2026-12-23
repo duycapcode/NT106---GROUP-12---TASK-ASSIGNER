@@ -12,6 +12,9 @@ public class AiOptions
 
     public string Model { get; set; } = "qwen3.5:4b";
 
+    /// <summary>Ollama trên chính máy này: tự chạy "ollama serve" và tự tải model nếu thiếu khi backend khởi động.</summary>
+    public bool AutoStart { get; set; } = true;
+
     /// <summary>Chỉ cần với provider "openai". Đặt bằng user-secrets, đừng ghi vào file cấu hình.</summary>
     public string ApiKey { get; set; } = "";
 
