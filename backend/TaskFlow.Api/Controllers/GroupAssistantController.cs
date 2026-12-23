@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -18,6 +20,9 @@ public class GroupAiRequest
 {
     /// <summary>summary | plan | ask | message</summary>
     [Required] public string Mode { get; set; } = "";
+    /// <summary>true: trả về từng dòng JSON (NDJSON) báo tiến độ và chữ AI đang viết, dòng cuối là kết quả.
+    /// Chỉ người hỏi nhận được bản nháp; cả nhóm chỉ thấy câu trả lời cuối đã soát.</summary>
+    public bool Stream { get; set; }
 
     /// <summary>Tin nhắn người dùng vừa gửi (đã bỏ phần "@Trợ lý AI"); với mode = message là câu hỏi thêm, có thể để trống.</summary>
     [StringLength(1500)] public string Question { get; set; } = "";
@@ -98,6 +103,7 @@ public class GroupAssistantController : ControllerBase
         if (issues.Count == 0) return result;
 
         _log.LogInformation("Câu trả lời AI không khớp dữ liệu, hỏi lại: {Issues}", string.Join("; ", issues));
+        AiProgress.Report("retrying");
         var retry = await _assistant.AskAsync(channel, question + "\n" + AnswerCheck.RetryNote(issues), lines, tasks, today, ct,
             thread, GroupAssistant.MaxClarify);
         var again = AnswerCheck.Check(retry.Text, asked, facts, people, today);
@@ -146,6 +152,12 @@ public class GroupAssistantController : ControllerBase
         if (!InFlight.TryAdd(user, 0))
             return Conflict(new { error = "Trợ lý đang trả lời yêu cầu trước của bạn, vui lòng chờ." });
 
+        if (!req.Stream) return await AnswerAsync();
+        await StreamAsync(AnswerAsync, ct);
+        return new EmptyResult();
+
+        async Task<IActionResult> AnswerAsync()
+        {
         try
         {
             var channel = string.IsNullOrWhiteSpace(req.ChannelName) ? "kênh" : req.ChannelName.Trim().TrimStart('#');
@@ -242,5 +254,55 @@ public class GroupAssistantController : ControllerBase
         {
             InFlight.TryRemove(user, out _);
         }
+        }
+    }
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// Chạy <paramref name="work"/> và trong lúc chờ, cứ ~300 ms gửi một dòng {"stage","text"} cho người hỏi
+    /// (AI đang đọc dữ liệu / đang viết / đang soát). Dòng cuối: {"status", "body"} giống câu trả lời thường.
+    /// </summary>
+    private async Task StreamAsync(Func<Task<IActionResult>> work, CancellationToken ct)
+    {
+        Response.StatusCode = StatusCodes.Status200OK;
+        Response.ContentType = "application/x-ndjson; charset=utf-8";
+        Response.Headers.CacheControl = "no-cache";
+        HttpContext.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+
+        var gate = new object();
+        AiDraft? latest = new("reading");
+        async Task Send(object line)
+        {
+            try
+            {
+                await Response.WriteAsync(JsonSerializer.Serialize(line, Json) + "\n", ct);
+                await Response.Body.FlushAsync(ct);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException)
+            {
+                // người hỏi đã đóng trang: AI vẫn chạy xong và bot vẫn đăng câu trả lời
+            }
+        }
+
+        Task<IActionResult> running;
+        using (AiProgress.Listen(d => { lock (gate) latest = d; }))
+            running = work();
+        while (!running.IsCompleted)
+        {
+            await Task.WhenAny(running, Task.Delay(300, CancellationToken.None));
+            AiDraft? next;
+            lock (gate) { next = latest; latest = null; }
+            if (next is not null && !ct.IsCancellationRequested) await Send(new { stage = next.Stage, text = next.Text });
+        }
+
+        var result = await running;
+        var (status, body) = result switch
+        {
+            ObjectResult o => (o.StatusCode ?? StatusCodes.Status200OK, o.Value),
+            StatusCodeResult c => (c.StatusCode, null),
+            _ => (StatusCodes.Status200OK, (object?)null),
+        };
+        if (!ct.IsCancellationRequested) await Send(new { status, body });
     }
 }

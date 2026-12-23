@@ -9,6 +9,7 @@ import { formatBytes, formatClock, formatMessageTime, shortDay } from '../format
 import { useGroups } from '../useGroups'
 import type { Attachment, Message } from '../types'
 import ImageLightbox from './ImageLightbox.vue'
+import AiProgressLine from '../../assistant/AiProgressLine.vue'
 import PersonAvatar from './PersonAvatar.vue'
 
 const props = withDefaults(defineProps<{ message: Message; groupId: string; compact?: boolean; inThread?: boolean }>(), {
@@ -179,7 +180,7 @@ function profile(event: MouseEvent): void {
   <article
     v-else
     class="msg"
-    :class="{ 'msg--compact': compact && !replyTo, 'msg--mention': mentioned, 'msg--pinned': message.pinned }"
+    :class="{ 'msg--compact': compact && !replyTo, 'msg--mention': mentioned, 'msg--pinned': message.pinned, 'msg--ai-draft': !!message.aiDraft }"
     :data-test="`msg-${message.id}`"
     @mouseleave="pickerOpen = false"
   >
@@ -232,6 +233,7 @@ function profile(event: MouseEvent): void {
           </template>
           <span v-if="message.edited" class="msg__edited">(đã sửa)</span>
         </p>
+        <AiProgressLine v-if="message.aiDraft" :stage="message.aiDraft.stage" :since="message.aiDraft.since" reading="Đang đọc tin nhắn và công việc của nhóm…" />
 
         <ul v-if="message.attachments.length" class="msg__files">
           <li v-for="file in message.attachments" :key="file.id ?? file.name" class="msg__file-item">
@@ -361,7 +363,7 @@ function profile(event: MouseEvent): void {
     </div>
 
     <!-- Thanh thao tác khi rê chuột -->
-    <div class="msg__tools" role="toolbar" :aria-label="`Thao tác với tin nhắn của ${name}`">
+    <div v-if="!message.aiDraft" class="msg__tools" role="toolbar" :aria-label="`Thao tác với tin nhắn của ${name}`">
       <button v-for="e in QUICK_EMOJI.slice(0, 3)" :key="e" type="button" class="msg__tool msg__tool--emoji" :title="`Thả ${e}`" @click="react(e)">
         {{ e }}
       </button>
@@ -403,6 +405,10 @@ function profile(event: MouseEvent): void {
 </template>
 
 <style scoped>
+/* Tin nháp lúc Trợ lý AI đang trả lời: chữ mờ, chưa phải câu trả lời cuối */
+.msg--ai-draft .msg__text {
+  opacity: 0.75;
+}
 .msg {
   position: relative;
   padding: 0.375rem 1.25rem 0.375rem 1rem;

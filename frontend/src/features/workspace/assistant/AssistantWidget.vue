@@ -7,6 +7,8 @@ import { useTasks } from '../tasks/taskStore'
 import { QUICK_LABELS, segment, type QuickKind } from './assistantBrain'
 import { useAssistant } from './useAssistant'
 import robotUrl from './robot.webp'
+import AiProgressLine from './AiProgressLine.vue'
+import { progressLabel } from './aiProgress'
 
 /* =============================================================
  * Robot trợ lý nổi trên khu làm việc: kéo đi đâu cũng được (thả ra tự dạt vào mép
@@ -226,7 +228,11 @@ function openTask(code: string) {
 }
 
 const myOverdue = computed(() => assistant.greeting().myOverdue)
-const statusText = computed(() => (busy.value ? 'Đang trả lời…' : 'AI chạy trên máy · chỉ gợi ý'))
+const statusText = computed(() => {
+  if (!busy.value) return 'AI chạy trên máy · chỉ gợi ý'
+  const stage = messages.value[messages.value.length - 1]?.stage
+  return stage ? progressLabel(stage) : 'Đang trả lời…'
+})
 
 function onGlobalKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && open.value) close()
@@ -308,8 +314,7 @@ onBeforeUnmount(() => {
         >
           <div class="asst-msg__bubble">
             <template v-if="m.streaming && !m.text">
-              <span class="asst-typing" aria-label="Đang suy nghĩ"><i /><i /><i /></span>
-              <small class="asst-msg__hint">AI chạy trên máy nên có thể mất 10–30 giây.</small>
+              <AiProgressLine :stage="m.stage ?? 'reading'" :since="m.since ?? Date.now()" :reading="m.reading" />
             </template>
             <template v-else-if="m.role === 'bot'">
               <template v-for="(s, i) in segment(m.text, exists)" :key="i">
@@ -318,7 +323,8 @@ onBeforeUnmount(() => {
                 <template v-else>{{ s.text }}</template>
               </template>
               <span v-if="m.streaming" class="asst-caret" aria-hidden="true" />
-              <small v-if="m.checking && m.text" class="asst-msg__hint" data-test="assistant-checking">Đang soát với dữ liệu…</small>
+              <AiProgressLine v-if="m.streaming && m.stage" :stage="m.stage" :since="m.since ?? Date.now()" :reading="m.reading" />
+              <small v-else-if="m.checking && m.text" class="asst-msg__hint" data-test="assistant-checking">Đang soát với dữ liệu…</small>
             </template>
             <template v-else>{{ m.text }}</template>
 
