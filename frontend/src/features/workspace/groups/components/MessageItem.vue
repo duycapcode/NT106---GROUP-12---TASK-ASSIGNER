@@ -653,13 +653,15 @@ function profile(event: MouseEvent): void {
 
 .msg__file-item {
   display: flex;
+  max-width: 100%;
 }
 
 .msg__file {
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  min-width: 14rem;
+  min-width: min(14rem, 100%);
+  max-width: 100%;
   padding: 0.625rem 0.875rem;
   border: 1px solid var(--ws-border);
   border-radius: 0.75rem;
@@ -750,6 +752,7 @@ function profile(event: MouseEvent): void {
 
 .msg__file-icon {
   display: grid;
+  flex: none;
   place-items: center;
   width: 2.25rem;
   height: 2.25rem;
@@ -761,9 +764,13 @@ function profile(event: MouseEvent): void {
 .msg__file-text {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .msg__file-text strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ws-info);
   font-size: 0.875rem;
 }
