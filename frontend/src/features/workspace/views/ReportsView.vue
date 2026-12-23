@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { taskLabel } from '../tasks/taskNames'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import FlowBarChart from '../components/FlowBarChart.vue'
 import GroupProgress from '../components/GroupProgress.vue'
@@ -147,13 +148,13 @@ function kindLabel(kind: AttentionKind, task: Task): string {
 function approve(task: Task): void {
   if (remoteTasks.value) {
     void actions.undoableAsync(
-      `Đã duyệt ${taskCode(task)} và chuyển sang ${STATUS_LABELS.done}.`,
+      `Đã duyệt ${taskLabel(task)} và chuyển sang ${STATUS_LABELS.done}.`,
       [task.id],
       () => approveTaskRemote(task.id),
     )
     return
   }
-  actions.undoable(`Đã duyệt ${taskCode(task)} và chuyển sang ${STATUS_LABELS.done}.`, () => approveTask(task.id).ok)
+  actions.undoable(`Đã duyệt ${taskLabel(task)} và chuyển sang ${STATUS_LABELS.done}.`, () => approveTask(task.id).ok)
 }
 </script>
 
@@ -325,11 +326,11 @@ function approve(task: Task): void {
               <span class="att__icon"><AppIcon :name="KIND_ICON[item.kind]" :size="20" /></span>
               <div class="att__text">
                 <span class="att__kind">{{ kindLabel(item.kind, item.task) }}</span>
-                <RouterLink :to="taskLink(item.task)" class="att__title"><b>{{ taskCode(item.task) }}</b>{{ item.task.title }}</RouterLink>
+                <RouterLink :to="taskLink(item.task)" class="att__title">{{ item.task.title }}</RouterLink>
                 <span class="att__meta"><TaskAvatar :id="item.task.assigneeId" :size="16" />{{ nameOf(item.task.assigneeId) }} · {{ projectName(item.task.projectId) }}</span>
               </div>
               <button v-if="awaitsMyReview(item.task, meId)" type="button" class="att__btn att__btn--primary" @click="approve(item.task)">Duyệt</button>
-              <RouterLink v-else :to="taskLink(item.task)" class="att__btn" :aria-label="`Mở ${taskCode(item.task)}`">Mở</RouterLink>
+              <RouterLink v-else :to="taskLink(item.task)" class="att__btn" :aria-label="`Mở ${item.task.title}`">Mở</RouterLink>
             </li>
           </ul>
           <RouterLink v-if="allAttention.length > attentionItems.length" :to="tasksLink({})" class="reports__foot reports__foot--link">
@@ -344,7 +345,7 @@ function approve(task: Task): void {
               <TaskAvatar :id="a.actorId" :size="28" />
               <p>
                 <strong>{{ nameOf(a.actorId) }}</strong> {{ activityText(a, nameOf, projectName) }}
-                <RouterLink :to="taskLink(a.task)">{{ taskCode(a.task) }} · {{ a.task.title }}</RouterLink>
+                <RouterLink :to="taskLink(a.task)">{{ a.task.title }}</RouterLink>
               </p>
               <time :datetime="a.at">{{ formatStamp(a.at) }}</time>
             </li>
@@ -790,13 +791,6 @@ function approve(task: Task): void {
   text-decoration: none;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.att__title b {
-  margin-right: 0.5rem;
-  color: var(--ws-text-3);
-  font-size: 0.8125rem;
-  font-weight: 600;
 }
 
 .att__title:hover {

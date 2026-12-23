@@ -279,7 +279,7 @@ function openGroup(groupId: string): void {
                 class="day__task"
                 :class="{ 'is-done': t.status === 'done', 'is-late': t.status !== 'done' && t.due < today }"
                 :style="{ '--c': projectOf(t.projectId)?.color ?? '#7060fa' }"
-                :title="`${taskCode(t)} · ${t.title}`"
+                :title="t.title"
               >
                 <AppIcon name="check-square" :size="10" />
                 <span class="day__label">{{ t.title }}</span>
@@ -393,7 +393,6 @@ function openGroup(groupId: string): void {
                 :style="{ '--c': projectOf(t.projectId)?.color ?? '#7060fa' }"
               >
                 <div class="dt__top">
-                  <span class="dt__code">{{ taskCode(t) }}</span>
                   <span class="dt__status">
                     <template v-if="t.status !== 'done' && t.due < today">Quá hạn · </template>
                     {{ STATUS_LABELS[t.status] }}
@@ -436,7 +435,7 @@ function openGroup(groupId: string): void {
                     <small>Th{{ Number(t.due.slice(5, 7)) }}</small>{{ Number(t.due.slice(8)) }}
                   </span>
                   <span class="up__text">
-                    <strong>{{ taskCode(t) }} · {{ t.title }}</strong>
+                    <strong>{{ t.title }}</strong>
                     <small>{{ t.time ? `${t.time} · ` : '' }}{{ projectOf(t.projectId)?.name ?? 'Nhóm' }}</small>
                   </span>
                 </RouterLink>
@@ -963,11 +962,6 @@ function openGroup(groupId: string): void {
   justify-content: space-between;
   gap: 0.5rem;
   font-size: 0.75rem;
-}
-
-.dt__code {
-  color: var(--ws-text-3);
-  font-weight: 700;
 }
 
 .dt__status {

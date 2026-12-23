@@ -85,7 +85,7 @@ const title = computed(() =>
     <!-- Sửa việc: chỉ những gì được yêu cầu đổi -->
     <div v-else-if="draft.kind === 'update'" class="card__grid">
       <p class="card__task">
-        <template v-if="task(draft.taskId)">{{ store.taskCode(task(draft.taskId)!) }} · {{ task(draft.taskId)!.title }}</template>
+        <template v-if="task(draft.taskId)">{{ task(draft.taskId)!.title }}</template>
         <template v-else>Công việc không còn nữa</template>
       </p>
       <label v-if="draft.changes.title !== undefined">Tên mới
@@ -116,7 +116,7 @@ const title = computed(() =>
     <div v-else class="card__grid">
       <ul class="card__list">
         <li v-for="id in draft.taskIds" :key="id">
-          <template v-if="task(id)">{{ store.taskCode(task(id)!) }} · {{ task(id)!.title }}</template>
+          <template v-if="task(id)">{{ task(id)!.title }}</template>
           <template v-else>(đã xoá)</template>
         </li>
       </ul>

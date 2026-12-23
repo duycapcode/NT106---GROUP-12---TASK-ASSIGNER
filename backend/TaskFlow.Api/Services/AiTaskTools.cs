@@ -110,7 +110,7 @@ public static class AiTaskTools
         if (calls.Count == 0)
             return string.IsNullOrWhiteSpace(text) || Plain(text).Replace('_', ' ').Contains("khong phai lenh")
                 ? AiCommandResult.None()
-                : AiCommandResult.Ask("Mình chưa rõ bạn muốn làm gì với việc nào. Ghi mã việc và điều cần đổi giúp mình, ví dụ \"dời hạn TF-12 sang thứ 6\".");
+                : AiCommandResult.Ask("Mình chưa rõ bạn muốn làm gì với việc nào. Ghi tên việc và điều cần đổi giúp mình, ví dụ dời hạn việc \"Viết báo cáo\" sang thứ 6.");
         var call = calls[0];
         JsonElement args;
         try
@@ -201,7 +201,7 @@ public static class AiTaskTools
         var newTitle = CleanTitle(Arg(a, "new_title"));
         if (newTitle.Length > 0 && Plain(newTitle) != Plain(task.Title))
         {
-            if (newTitle.Length < 2) return AiCommandResult.Ask($"Bạn muốn đổi tên TF-{task.Id} thành gì?");
+            if (newTitle.Length < 2) return AiCommandResult.Ask($"Bạn muốn đổi tên \"{task.Title}\" thành gì?");
             changes["title"] = newTitle.Length > 200 ? newTitle[..200].TrimEnd() : newTitle;
         }
         if (!string.IsNullOrWhiteSpace(Arg(a, "due")))
@@ -216,7 +216,7 @@ public static class AiTaskTools
         if (st is not null && st != task.Status) changes["status"] = st;
 
         return changes.Count == 0
-            ? AiCommandResult.Ask($"Bạn muốn đổi gì của TF-{task.Id} \"{task.Title}\": tên, hạn, ưu tiên hay trạng thái?")
+            ? AiCommandResult.Ask($"Bạn muốn đổi gì của \"{task.Title}\": tên, hạn, ưu tiên hay trạng thái?")
             : new AiCommandResult(new UpdateTaskCommand(task.Id.ToString(), changes), null, UpdateTask);
     }
 
@@ -226,13 +226,13 @@ public static class AiTaskTools
         if (task is null) return AiCommandResult.Ask(problem!);
         var who = Arg(a, "assignee");
         if (string.IsNullOrWhiteSpace(who) || !GroundedName(who, ctx.Text))
-            return AiCommandResult.Ask($"Bạn muốn giao TF-{task.Id} \"{task.Title}\" cho ai?");
+            return AiCommandResult.Ask($"Bạn muốn giao \"{task.Title}\" cho ai?");
         var members = ctx.Projects.FirstOrDefault(p => p.Id == task.ProjectId)?.Members ?? [];
         var (person, clear, personProblem) = ResolvePerson(who, members, ctx);
         if (personProblem is not null) return AiCommandResult.Ask(personProblem);
         var id = clear ? null : person!.Id.ToString();
         if (id == task.AssigneeId?.ToString())
-            return AiCommandResult.Ask(clear ? $"TF-{task.Id} đang chưa giao cho ai." : $"TF-{task.Id} đã giao cho {person!.Name} rồi.");
+            return AiCommandResult.Ask(clear ? $"\"{task.Title}\" đang chưa giao cho ai." : $"\"{task.Title}\" đã giao cho {person!.Name} rồi.");
         return new AiCommandResult(new UpdateTaskCommand(task.Id.ToString(), new Dictionary<string, object?> { ["assigneeId"] = id }), null, AssignTask);
     }
 
@@ -250,7 +250,7 @@ public static class AiTaskTools
     private static AiCommandResult ValidateDelete(JsonElement a, CmdContext ctx)
     {
         if (!SaidDelete(ctx))
-            return AiCommandResult.Ask("Bạn muốn làm gì với việc này: sửa, giao hay xoá? Nếu muốn xoá, ghi rõ \"xoá\" kèm mã việc giúp mình.");
+            return AiCommandResult.Ask("Bạn muốn làm gì với việc này: sửa, giao hay xoá? Nếu muốn xoá, ghi rõ \"xoá\" kèm tên việc giúp mình.");
         var refs = new List<string>();
         if (a.TryGetProperty("tasks", out var t))
         {
@@ -261,13 +261,13 @@ public static class AiTaskTools
                 refs.Add(t.ValueKind == JsonValueKind.String ? t.GetString()! : t.GetRawText());
         }
         refs = refs.Where(r => !string.IsNullOrWhiteSpace(r)).Distinct().Take(20).ToList();
-        if (refs.Count == 0) return AiCommandResult.Ask("Bạn muốn xoá việc nào? Ghi mã việc giúp mình, ví dụ \"xoá TF-12\".");
+        if (refs.Count == 0) return AiCommandResult.Ask("Bạn muốn xoá việc nào? Ghi đúng tên việc giúp mình, ví dụ xoá việc \"Viết báo cáo\".");
 
         // Model tự liệt kê hàng loạt việc người dùng không nêu ("xoá hết đi"): hỏi rõ, không xoá theo đoán
         if (refs.Count > 1 && refs.Any(r => CodeRe.Match(r) is { Success: true } m
                                             ? !CodeRe.Matches(ctx.Text).Any(x => x.Groups[1].Value == m.Groups[1].Value)
                                             : !Grounded(r, ctx.Text)))
-            return AiCommandResult.Ask("Bạn muốn xoá những việc nào? Ghi rõ mã từng việc giúp mình, ví dụ \"xoá TF-9, TF-11\".");
+            return AiCommandResult.Ask("Bạn muốn xoá những việc nào? Ghi rõ tên từng việc giúp mình.");
         var ids = new List<string>();
         foreach (var r in refs)
         {
@@ -286,7 +286,7 @@ public static class AiTaskTools
     public static (CmdTask? Task, string? Problem) ResolveTask(string? reference, CmdContext ctx)
     {
         var r = (reference ?? "").Trim().Trim('"', '“', '”', '«', '»', '\'');
-        if (r.Length == 0) return (null, "Bạn muốn làm với việc nào? Ghi mã việc (ví dụ TF-12) giúp mình.");
+        if (r.Length == 0) return (null, "Bạn muốn làm với việc nào? Ghi tên việc giúp mình.");
 
         var code = CodeRe.Match(r);
         int? id = code.Success ? int.Parse(code.Groups[1].Value) : Regex.IsMatch(r, @"^#?\d+$") ? int.Parse(r.TrimStart('#')) : null;
@@ -295,11 +295,11 @@ public static class AiTaskTools
             var task = ctx.Tasks.FirstOrDefault(t => t.Id == n);
             if (task is null) return (null, $"Không có công việc TF-{n} (hoặc bạn không có quyền xem).");
             var said = CodeRe.Matches(ctx.Text).Any(m => m.Groups[1].Value == n.ToString()) || Plain(ctx.Text).Contains(Plain(task.Title));
-            return said ? (task, null) : (null, $"Ý bạn là TF-{task.Id} \"{task.Title}\"? Ghi rõ mã việc giúp mình để khỏi nhầm.");
+            return said ? (task, null) : (null, $"Ý bạn là việc \"{task.Title}\"? Ghi rõ tên việc giúp mình để khỏi nhầm.");
         }
 
         if (!Grounded(r, ctx.Text))
-            return (null, "Bạn muốn làm với việc nào? Ghi mã việc (ví dụ TF-12) giúp mình.");
+            return (null, "Bạn muốn làm với việc nào? Ghi tên việc giúp mình.");
         var p = Plain(r);
         var hits = ctx.Tasks.Where(t => Plain(t.Title) == p).ToList();
         if (hits.Count == 0 && p.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 2)
@@ -307,8 +307,8 @@ public static class AiTaskTools
         return hits.Count switch
         {
             1 => (hits[0], null),
-            0 => (null, $"Mình không tìm thấy việc nào tên \"{r}\". Ghi mã việc (ví dụ TF-12) giúp mình."),
-            _ => (null, $"Có {hits.Count} việc giống \"{r}\": {string.Join(", ", hits.Take(4).Select(t => $"TF-{t.Id} \"{t.Title}\""))}. Bạn muốn việc nào?"),
+            0 => (null, $"Mình không tìm thấy việc nào tên \"{r}\". Bạn xem lại tên việc giúp mình."),
+            _ => (null, $"Có {hits.Count} việc giống \"{r}\": {string.Join(", ", hits.Take(4).Select(t => $"\"{t.Title}\" (hạn {(t.Due is { } d ? d.ToString("dd/MM", CultureInfo.InvariantCulture) : "chưa đặt")})"))}. Ghi đủ tên việc giúp mình; nếu trùng hẳn tên thì mở đúng việc đó trong mục Công việc."),
         };
     }
 

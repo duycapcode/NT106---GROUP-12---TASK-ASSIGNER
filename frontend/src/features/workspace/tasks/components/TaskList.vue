@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { taskLabel } from '../taskNames'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { useToast } from '../../composables/useToast'
 import { PRIORITY_SHORT } from '../../data/constants'
@@ -60,13 +61,13 @@ function onRowClick(event: MouseEvent, task: Task): void {
 async function setPriority(task: Task, priority: Task['priority']): Promise<void> {
   if (store.remoteTasks.value) {
     await actions.undoableAsync(
-      `Đã đổi ưu tiên ${taskCode(task)} thành ${PRIORITY_SHORT[priority]}.`,
+      `Đã đổi ưu tiên ${taskLabel(task)} thành ${PRIORITY_SHORT[priority]}.`,
       [task.id],
       () => store.updateTaskRemote(task.id, { priority }),
     )
     return
   }
-  actions.undoable(`Đã đổi ưu tiên ${taskCode(task)} thành ${PRIORITY_SHORT[priority]}.`, () => store.updateTask(task.id, { priority }).ok)
+  actions.undoable(`Đã đổi ưu tiên ${taskLabel(task)} thành ${PRIORITY_SHORT[priority]}.`, () => store.updateTask(task.id, { priority }).ok)
 }
 
 async function setDue(task: Task, due: string, close: () => void): Promise<void> {
@@ -74,19 +75,19 @@ async function setDue(task: Task, due: string, close: () => void): Promise<void>
   if (due === task.due) return
   if (store.remoteTasks.value) {
     await actions.undoableAsync(
-      `Đã đặt hạn ${taskCode(task)}: ${fullDate(due)}.`,
+      `Đã đặt hạn ${taskLabel(task)}: ${fullDate(due)}.`,
       [task.id],
       () => store.updateTaskRemote(task.id, { due }),
     )
     return
   }
-  actions.undoable(`Đã đặt hạn ${taskCode(task)}: ${fullDate(due)}.`, () => store.updateTask(task.id, { due }).ok)
+  actions.undoable(`Đã đặt hạn ${taskLabel(task)}: ${fullDate(due)}.`, () => store.updateTask(task.id, { due }).ok)
 }
 
 async function setAssignee(task: Task, id: string | null, close: () => void): Promise<void> {
   close()
   if (id === task.assigneeId) return
-  const msg = id ? `Đã giao ${taskCode(task)} cho ${view.nameOf(id)}.` : `Đã bỏ người phụ trách ${taskCode(task)}.`
+  const msg = id ? `Đã giao ${taskLabel(task)} cho ${view.nameOf(id)}.` : `Đã bỏ người phụ trách ${taskLabel(task)}.`
   if (store.remoteTasks.value) {
     await actions.undoableAsync(msg, [task.id], () => store.updateTaskRemote(task.id, { assigneeId: id }))
     return
@@ -106,7 +107,7 @@ async function copyLink(task: Task): Promise<void> {
 
 async function duplicate(task: Task): Promise<void> {
   const r = store.remoteTasks.value ? await store.duplicateTaskRemote(task.id) : store.duplicateTask(task.id)
-  if (r.ok) toast.show(`Đã nhân bản thành ${taskCode(r.value)}.`, 'success', { label: 'Mở', run: () => emit('open', r.value) })
+  if (r.ok) toast.show(`Đã nhân bản thành ${taskLabel(r.value)}.`, 'success', { label: 'Mở', run: () => emit('open', r.value) })
   else toast.show(r.error, 'error')
 }
 
@@ -194,7 +195,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
                 <input
                   type="checkbox"
                   :checked="selected.includes(task.id)"
-                  :aria-label="`Chọn ${taskCode(task)}`"
+                  :aria-label="`Chọn ${task.title}`"
                   :data-test="`select-${taskCode(task)}`"
                   @change="toggleOne(task.id)"
                 />
@@ -204,7 +205,6 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
             <td class="col-title">
               <button type="button" class="row__title" :data-test="`open-${taskCode(task)}`" @click="emit('open', task)">{{ task.title }}</button>
               <span class="row__meta">
-                <span class="tk-key">{{ taskCode(task) }}</span>
                 <span v-if="task.subtasks.length" title="Việc con">
                   <AppIcon name="list-checks" :size="14" /> {{ task.subtasks.filter((s) => s.done).length }}/{{ task.subtasks.length }}
                 </span>
@@ -259,7 +259,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
             <td class="col-more">
               <TaskMenu align="end" label="Thao tác">
                 <template #trigger="{ toggle, open }">
-                  <button type="button" class="tk-icon-btn row__more-btn" :aria-expanded="open" :aria-label="`Thao tác với ${taskCode(task)}`" @click="toggle">
+                  <button type="button" class="tk-icon-btn row__more-btn" :aria-expanded="open" :aria-label="`Thao tác với ${task.title}`" @click="toggle">
                     <AppIcon name="more" :size="18" />
                   </button>
                 </template>

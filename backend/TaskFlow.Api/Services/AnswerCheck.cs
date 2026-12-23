@@ -199,9 +199,8 @@ public static class AnswerCheck
         "LƯU Ý: câu trả lời trước của bạn có chỗ không khớp dữ liệu: " + string.Join("; ", issues) +
         ". Hãy trả lời lại, chỉ dùng đúng mã việc, tên người và ngày có trong CÔNG VIỆC CỦA NHÓM.";
 
-    public static string UnsureText(IReadOnlyList<string> issues) =>
-        "Mình chưa trả lời chắc chắn được câu này (AI nhắc tới thông tin không khớp dữ liệu: " +
-        string.Join("; ", issues.Take(2)) + "). Bạn thử hỏi cụ thể hơn, ví dụ \"@AI TaskFlow hạn của TF-… là ngày nào?\" " +
+    public static string UnsureText() =>
+        "Mình chưa trả lời chắc chắn được câu này vì có chỗ không khớp dữ liệu công việc. Bạn thử hỏi cụ thể hơn, ví dụ \"@AI TaskFlow việc nào sắp đến hạn?\" " +
         "hoặc \"@AI TaskFlow Huy đang làm những việc gì?\", mình sẽ trả lời từ dữ liệu thật.";
 
     /// <summary>Đầu tên việc: 4 chữ đầu nếu tên từ 5 chữ, không thì 3 chữ ("lập kế hoạch" quá chung).</summary>

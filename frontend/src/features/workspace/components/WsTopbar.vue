@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { useAuth } from '@/features/auth/composables/useAuth'
 import { searchWorkspace, type WorkspaceSearchResult } from '@/services/SearchService'
+import { withoutCodes } from '../tasks/taskNames'
 import AppIcon, { type IconName } from '@/shared/components/AppIcon.vue'
 import { normalizeText as normalize } from '@/shared/utils/text'
 import { useCalendar } from '../calendar/useCalendar'
@@ -128,7 +129,7 @@ const searchGroups = computed<SearchGroup[]>(() => {
       .map((t) => ({
         id: `t-${t.id}`,
         title: t.title,
-        meta: `TF-${t.key} · ${projectName(t.projectId)}`,
+        meta: projectName(t.projectId),
         to: { name: 'tasks', query: { task: `TF-${t.key}` } },
       }))
     if (taskHits.length) groups.push({ key: 'tasks', label: 'Công việc', items: taskHits })
@@ -170,7 +171,7 @@ const searchGroups = computed<SearchGroup[]>(() => {
       items: r.tasks.map((t) => ({
         id: `t-${t.taskId}`,
         title: t.title,
-        meta: `TF-${t.taskId} · ${t.projectName}`,
+        meta: t.projectName,
         to: { name: 'tasks', query: { task: `TF-${t.taskId}` } },
       })),
     })
@@ -240,6 +241,10 @@ const NOTIF_ICONS: Record<NotificationKind, IconName> = {
   comment: 'message',
   task: 'check-square',
 }
+
+const titleOf = (key: number) => tasks.value.find((t) => t.key === key)?.title
+/** Thông báo cũ trong DB còn ghi mã TF-… */
+const plainTitle = (text: string) => withoutCodes(text, titleOf)
 
 function notifIcon(kind?: NotificationKind): IconName {
   return kind ? NOTIF_ICONS[kind] : 'check-square'
@@ -363,7 +368,7 @@ async function onLogout(): Promise<void> {
                 <AppIcon :name="notifIcon(n.kind)" :size="16" />
               </span>
               <div class="notif-item__body">
-                <strong>{{ n.title }}</strong>
+                <strong>{{ plainTitle(n.title) }}</strong>
                 <span v-if="n.body">{{ n.body }}</span>
                 <small>{{ timeAgo(n.at) }}</small>
               </div>

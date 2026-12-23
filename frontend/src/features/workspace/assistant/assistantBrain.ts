@@ -1,6 +1,7 @@
 import { PRIORITY_LABELS, STATUS_LABELS } from '../data/constants'
 import { isDueWithin, isOpen, isOverdue } from '../composables/useInsights'
 import { daysUntil, dueInfo, shortDate } from '../tasks/taskFormat'
+import { repeatedTitle } from '../tasks/taskNames'
 import type { Project, Task } from '../types'
 import { todayISO } from '../utils/format'
 
@@ -288,13 +289,14 @@ export function buildContext(all: Task[], projects: Project[], me: string, opts:
 export type Segment =
   | { kind: 'text'; text: string }
   | { kind: 'bold'; text: string }
-  | { kind: 'task'; code: string }
+  | { kind: 'task'; code: string; title?: string }
 
 /**
  * Tách câu trả lời của AI thành đoạn chữ, chữ đậm (**...**) và mã công việc (TF-123) để hiển thị
  * an toàn bằng template (không dùng v-html). Mã không tồn tại thì giữ nguyên là chữ.
+ * exists trả về tên việc thì nút hiện tên thay cho mã, và bỏ phần nhắc lại tên ngay sau mã ("TF-9 «Tên»").
  */
-export function segment(text: string, exists: (code: string) => boolean): Segment[] {
+export function segment(text: string, exists: (code: string) => boolean | string): Segment[] {
   const out: Segment[] = []
   // **đậm** | *nghiêng* (bỏ dấu sao, hiện như chữ thường) | TF-123
   const re = /\*\*(.+?)\*\*|(?<![*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])|\bTF-(\d+)\b/g
@@ -309,7 +311,9 @@ export function segment(text: string, exists: (code: string) => boolean): Segmen
         out.push(inner.kind === 'text' ? { kind: 'bold', text: inner.text } : inner)
     } else {
       const code = `TF-${m[3]}`
-      out.push(exists(code) ? { kind: 'task', code } : { kind: 'text', text: code })
+      const hit = exists(code)
+      out.push(!hit ? { kind: 'text', text: code } : typeof hit === 'string' ? { kind: 'task', code, title: hit } : { kind: 'task', code })
+      if (typeof hit === 'string') re.lastIndex += repeatedTitle(text.slice(re.lastIndex), hit)
     }
     last = re.lastIndex
   }

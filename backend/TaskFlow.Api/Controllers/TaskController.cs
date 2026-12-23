@@ -953,7 +953,7 @@ public class TasksController(AppDbContext db, IHubContext<ChatHub> hub) : Contro
                 ProjectId = projectId,
                 ActorUserId = actorId,
                 UserReceiveId = mid,
-                Title = $"Bạn được nhắc tên ở TF-{taskId}",
+                Title = $"Bạn được nhắc tên ở «{NotificationService.Snippet(task.Title ?? "", 60)}»",
                 Content = snippet,
                 IsRead = false,
                 CreatedAt = now
@@ -973,7 +973,7 @@ public class TasksController(AppDbContext db, IHubContext<ChatHub> hub) : Contro
                 ProjectId = projectId,
                 ActorUserId = actorId,
                 UserReceiveId = rid,
-                Title = $"Bình luận mới ở TF-{taskId}",
+                Title = $"Bình luận mới ở «{NotificationService.Snippet(task.Title ?? "", 60)}»",
                 Content = snippet,
                 IsRead = false,
                 CreatedAt = now
@@ -1048,7 +1048,7 @@ public class TasksController(AppDbContext db, IHubContext<ChatHub> hub) : Contro
         var embedJson = JsonSerializer.Serialize(new
         {
             type = "task",
-            title = $"TF-{task.TaskId} · {task.Title}",
+            title = task.Title,
             status = statusLabel,
             due = dueText
         });

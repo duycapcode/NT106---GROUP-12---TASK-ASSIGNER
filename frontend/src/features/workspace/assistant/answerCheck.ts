@@ -232,6 +232,6 @@ export const retryNote = (issues: string[]) =>
   'Hãy trả lời lại câu hỏi trước, chỉ dùng đúng mã việc, tên người và ngày có trong dữ liệu công việc.'
 
 /** Câu báo khi AI vẫn sai sau khi hỏi lại: không hiện câu bịa. */
-export const unsureText = (issues: string[]) =>
-  `Mình chưa trả lời chắc chắn được câu này (AI nhắc tới thông tin không khớp dữ liệu: ${issues.slice(0, 2).join('; ')}). ` +
-  'Bạn thử hỏi cụ thể hơn, ví dụ "Hạn của TF-… là ngày nào?" hoặc "Huy đang làm những việc gì?", mình sẽ trả lời từ dữ liệu thật.'
+export const unsureText = () =>
+  'Mình chưa trả lời chắc chắn được câu này vì có chỗ không khớp dữ liệu công việc. ' +
+  'Bạn thử hỏi cụ thể hơn, ví dụ "Việc nào sắp đến hạn?" hoặc "Huy đang làm những việc gì?", mình sẽ trả lời từ dữ liệu thật.'

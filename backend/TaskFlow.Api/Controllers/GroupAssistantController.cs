@@ -109,7 +109,7 @@ public class GroupAssistantController : ControllerBase
         var again = AnswerCheck.Check(retry.Text, asked, facts, people, today);
         if (again.Count == 0) return retry;
         _log.LogInformation("Hỏi lại vẫn sai, không đăng câu trả lời của AI: {Issues}", string.Join("; ", again));
-        return new GroupAiResult(AnswerCheck.UnsureText(again), null);
+        return new GroupAiResult(AnswerCheck.UnsureText(), null);
     }
 
     /// <summary>Thông tin bot cho frontend (để nhận ra tin của bot khi tải lịch sử kênh).</summary>
