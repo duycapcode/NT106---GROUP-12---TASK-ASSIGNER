@@ -407,7 +407,7 @@ onBeforeUnmount(() => {
   position: fixed;
   top: 0;
   left: 0;
-  z-index: 60;
+  z-index: 48; /* trên ngăn chi tiết công việc (46), dưới hộp thoại (50) */
   width: v-bind(sizePx);
   height: v-bind(sizePx);
   padding: 0;
@@ -467,7 +467,7 @@ onBeforeUnmount(() => {
 
 .asst-panel {
   position: fixed;
-  z-index: 61;
+  z-index: 49;
   display: flex;
   flex-direction: column;
   width: 380px;
