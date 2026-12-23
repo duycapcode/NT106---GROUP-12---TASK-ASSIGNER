@@ -82,7 +82,7 @@ public static class AnswerCheck
             }
             if (t.Status is not null && StatusClaim(clause, t.Status) is { } claim)
                 issues.Add($"TF-{t.Code} đang ở trạng thái {t.Status}, không phải {claim}");
-            if (t.Due.Length > 0 && TimeClaim(clause, t.Due, todayDd) is { } time)
+            if (t.Due.Length > 0 && TimeClaim(clause, t.Due, todayDd, (7 - (int)today.DayOfWeek) % 7) is { } time)
                 issues.Add($"TF-{t.Code} {time}");
             if (asked.Count != 1)
                 foreach (var p in PeopleIn(clause, names))
@@ -170,7 +170,8 @@ public static class AnswerCheck
     }
 
     /// <summary>Câu nói về thời hạn trái với dữ liệu: "đã hết hạn" khi chưa trễ, "hạn hôm nay/ngày mai" khi không phải.</summary>
-    public static string? TimeClaim(string clause, string due, string today)
+    /// <param name="toSunday">Số ngày từ hôm nay tới Chủ nhật tuần này, để bắt câu xếp việc hạn tuần này sang tuần sau.</param>
+    public static string? TimeClaim(string clause, string due, string today, int? toSunday = null)
     {
         var t = " " + Regex.Replace(Norm(clause), @"[^\p{L}\p{N}]+", " ") + " ";
         var left = DaysLeft(today, due);
@@ -179,6 +180,10 @@ public static class AnswerCheck
             return $"chưa trễ hạn (hạn {due})";
         if (Regex.IsMatch(t, $" {dueWord} hom nay ") && left != 0) return $"hạn là {due}, không phải hôm nay";
         if (Regex.IsMatch(t, $" {dueWord} ngay mai ") && left != 1) return $"hạn là {due}, không phải ngày mai";
+        // "làm TF-30 vào tuần tới" khi hạn ngay tuần này; bỏ qua lời dặn "đừng để sang tuần sau"
+        if (toSunday is int s && left >= 0 && left <= s && Regex.IsMatch(t, " tuan (toi|sau) ")
+            && !Regex.IsMatch(t, " (dung|khong|tranh|truoc) "))
+            return $"có hạn {due} ngay trong tuần này, không để sang tuần sau";
         return null;
     }
 
