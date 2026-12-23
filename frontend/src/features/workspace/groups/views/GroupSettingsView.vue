@@ -56,7 +56,7 @@ watch([group, store.groupNotice], ([g, notice]) => {
       </RouterLink>
       <div class="gset__group">
         <GroupIcon :group="group" :size="40" />
-        <span>
+        <span class="gset__group-text">
           <strong>{{ group.name }}</strong>
           <small>{{ group.members.length }} thành viên</small>
         </span>
@@ -142,7 +142,7 @@ watch([group, store.groupNotice], ([g, notice]) => {
   background: var(--ws-surface-2);
 }
 
-.gset__group span {
+.gset__group-text {
   display: flex;
   flex-direction: column;
   min-width: 0;
