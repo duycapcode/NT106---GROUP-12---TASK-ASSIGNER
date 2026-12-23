@@ -620,11 +620,12 @@ async function onLogout(): Promise<void> {
   overflow-y: auto;
 }
 
-.notif-item {
+.dropdown__item.notif-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   gap: 0.625rem;
+  flex: none;
   cursor: pointer;
 }
 
