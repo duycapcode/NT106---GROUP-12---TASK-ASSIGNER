@@ -23,23 +23,28 @@ export type TaskCommand =
   | { kind: 'update'; taskId: string; changes: TaskChanges }
   | { kind: 'delete'; taskIds: string[] }
 
+/** aliases: biệt danh trong từng nhóm (tên hồ sơ "testAI", trong nhóm là "NhanAI") */
+export interface Person { id: string; name: string; aliases?: string[] }
+
 export interface CommandContext {
   tasks: Task[]
   projects: Project[]
   me: string
   /** Người có thể nhận việc (thành viên các nhóm), để nhận ra tên trong câu lệnh */
-  people: { id: string; name: string }[]
+  people: Person[]
   today?: string
 }
+
+export type CreateCommand = Extract<TaskCommand, { kind: 'create' }>
 
 /**
  * null: không phải câu lệnh (để trợ lý trả lời như thường).
  * ok: true: lệnh đã đọc được, chờ người dùng xác nhận.
- * ok: false: đúng là câu lệnh nhưng còn thiếu ý; needsTitle = thiếu tên việc (nhờ AI tách thử).
+ * ok: false: đúng là câu lệnh nhưng còn thiếu ý; needsTitle = thiếu tên việc (nhờ AI tách thử), draft = phần đã đọc được.
  */
 export type ParseResult =
-  | { ok: true; command: TaskCommand }
-  | { ok: false; reply: string; needsTitle?: boolean }
+  | { ok: true; command: TaskCommand; note?: string }
+  | { ok: false; reply: string; needsTitle?: boolean; draft?: CreateCommand }
   | null
 
 /* ---------------- Bỏ dấu nhưng giữ nguyên vị trí từng ký tự ---------------- */
@@ -69,16 +74,18 @@ export interface Found<T> {
   value: T
   /** Vị trí bắt đầu cụm chữ (kể cả từ dẫn như "hạn", "cho") trong câu, để cắt tên việc */
   at: number
+  /** Vị trí ngay sau cụm chữ (chỉ có ở hạn chót) */
+  end?: number
 }
 
 /** Hạn chót trong câu (đã bỏ dấu): "hạn thứ 6", "mai", "20/12", "3 ngày nữa", "cuối tuần", "tuần sau". */
 export function findDue(f: string, today: string): Found<string> | null {
-  const lead = String.raw`(?:(?:han chot|han|deadline|truoc|vao|den|toi|xong|lam xong)\s+)?(?:ngay\s+)?`
+  const lead = String.raw`(?:(?:tu nay\s+)?(?:han chot|han|deadline|truoc|vao|(?:den|toi)(?:\s+het)?|het|lam xong|xong)\s+)?(?:la\s+)?(?:ngay\s+)?`
   const hits: Found<string>[] = []
   const add = (re: RegExp, value: (m: RegExpExecArray) => string | null) => {
     const m = re.exec(f)
     const v = m && value(m)
-    if (m && v) hits.push({ value: v, at: m.index + (m[0].length - m[0].trimStart().length) })
+    if (m && v) hits.push({ value: v, at: m.index + (m[0].length - m[0].trimStart().length), end: m.index + m[0].length })
   }
   const year = Number(today.slice(0, 4))
   add(new RegExp(String.raw`(^|\s)${lead}(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?(?![\d/])`), (m) => {
@@ -94,19 +101,24 @@ export function findDue(f: string, today: string): Found<string> | null {
   add(new RegExp(String.raw`(^|\s)(?:(?:han|truoc|vao|den|toi)\s+)?ngay mai\b|(^|\s)(?:han|truoc|vao|den|toi)\s+mai\b`), () => addDays(today, 1))
   add(new RegExp(String.raw`(^|\s)${lead}(ngay kia|ngay mot)\b`), () => addDays(today, 2))
   add(new RegExp(String.raw`(^|\s)${lead}(\d{1,3})\s*ngay\s*(nua|toi)\b`), (m) => addDays(today, Number(m[2])))
-  add(new RegExp(String.raw`(^|\s)${lead}(thu\s*(2|3|4|5|6|7|hai|ba|tu|nam|sau|bay)|chu nhat|cn)\b(\s+(tuan sau|tuan toi))?`), (m) => {
-    const want = m[3] ? WEEKDAYS[m[3]] : 0
-    const now = fromIso(today).getUTCDay()
-    let diff = (want - now + 7) % 7
-    if (m[4]) diff += 7
-    return addDays(today, diff)
+  add(new RegExp(String.raw`(^|\s)${lead}(thu\s*(2|3|4|5|6|7|hai|ba|tu|nam|sau|bay)|t([2-7])|chu nhat|cn)\b(?:\s+(?:(tuan sau|tuan toi)|tuan nay))?`), (m) => {
+    const day = m[3] ?? m[4]
+    // Thứ 2 = 1 … Chủ nhật = 7
+    const want = day ? WEEKDAYS[day] : 7
+    const now = fromIso(today).getUTCDay() || 7
+    // "thứ 2 tuần sau" là thứ 2 của tuần lịch kế tiếp, không phải thứ 2 gần nhất cộng 7 ngày
+    return addDays(today, m[5] ? 7 - now + want : (want - now + 7) % 7)
   })
   add(new RegExp(String.raw`(^|\s)${lead}cuoi tuan( sau| toi)?\b`), (m) => {
     const now = fromIso(today).getUTCDay()
     return addDays(today, ((7 - now) % 7) + (m[2] ? 7 : 0))
   })
   if (!hits.length) add(new RegExp(String.raw`(^|\s)${lead}(tuan sau|tuan toi)\b`), () => addDays(today, 7))
-  return hits.sort((a, b) => a.at - b.at)[0] ?? null
+  const first = [...hits].sort((a, b) => a.at - b.at)[0]
+  if (!first) return null
+  // "Chủ nhật 27/12": ngày ghi rõ đứng liền sau thứ thì lấy ngày ghi rõ
+  const exact = hits.find((h) => h !== first && /^\d/.test(f.slice(h.at).replace(/^ngay\s+/, '')) && h.at - (first.end ?? 0) <= 3)
+  return exact ? { value: exact.value, at: first.at, end: exact.end } : first
 }
 
 /* ---------------- Người, nhóm, ưu tiên ---------------- */
@@ -130,14 +142,28 @@ export function findAssignee(f: string, ctx: CommandContext): Found<string | nul
     // Tên phải đứng ngay sau "cho": khớp cả họ tên, hoặc một chữ trong tên ("Huy" của "Huy Nguyễn") nếu chỉ một người có chữ đó
     const seg = f.slice(after, after + 80)
     const starts = (n: string) => !!n && new RegExp('^' + esc(n) + '(?![\\p{L}\\p{N}])', 'u').test(seg)
-    const full = ctx.people.filter((p) => starts(fold(p.name).trim()))
-    const given = full.length ? full : ctx.people.filter((p) => {
-      const words = fold(p.name).trim().split(/\s+/)
+    const names = (p: Person) => [p.name, ...(p.aliases ?? [])].map((n) => fold(n).trim()).filter(Boolean)
+    const full = ctx.people.filter((p) => names(p).some(starts))
+    let given = full.length ? full : ctx.people.filter((p) => names(p).some((n) => {
+      const words = n.split(/\s+/)
       return words.length > 1 && words.some((w) => w.length >= 2 && starts(w))
-    })
+    }))
+    // Gõ thiếu chữ cuối ("giao cho testA"): nhận khi chỉ một người có tên bắt đầu như vậy
+    if (!given.length && m[2] !== 'cho' && m[2] !== 'de') {
+      const typed = /^[\p{L}\p{N}]{3,}/u.exec(seg)?.[0]
+      if (typed) given = ctx.people.filter((p) => names(p).some((n) => n.startsWith(typed)))
+    }
     if (given.length === 1) return { value: given[0].id, at }
   }
   return null
+}
+
+/** "giao cho Bình" mà không có ai tên Bình: chữ người dùng gõ, để báo lại thay vì lặng lẽ giao cho chính họ. */
+export function findUnknownPerson(text: string, f: string): Found<string> | null {
+  const m = /(^|\s)(giao lai cho|giao cho|nguoi lam la|phu trach la)\s+([^\s,.;!?"]+)/.exec(f)
+  if (!m) return null
+  const end = m.index + m[0].length
+  return { value: text.slice(end - m[3].length, end), at: m.index + m[1].length }
 }
 
 /** Nhóm được nhắc tên trong câu ("trong nhóm test public", "cho đồ án mạng"). */
@@ -166,7 +192,7 @@ export function findPriority(f: string): Found<TaskPriority> | null {
 /* ---------------- Câu lệnh ---------------- */
 
 const CODE_RE = /\btf\s*-?\s*(\d+)\b/g
-const CREATE_RE = /(^|\s)(tao|them|lap|giao|ghi|len)\s+(giup\s+(minh|toi|em)\s+)?(mot\s+|1\s+|them\s+)?(cong viec|viec|task|nhiem vu|dau viec)(?!\s+con\b)(\s+moi)?\b/
+const CREATE_RE = /(^|\s)(?:(?:tao|them|lap|giao|ghi|len)\s+(?:giup\s+(?:minh|toi|em)\s+)?(?:mot\s+|1\s+|them\s+)?(?:cong viec|viec|task|nhiem vu|dau viec)(?!\s+con\b)|(?:tao|them|ghi)\s+(?:giup\s+(?:minh|toi|em)\s+)?lich(?!\s+(?:su|trinh)\b))(?:\s+moi)?\b/
 const DELETE_RE = /(^|\s)(xoa|xoa bo|go bo|huy bo|xoa di)\b/
 const UPDATE_RE = /(^|\s)(doi|sua|chuyen|danh dau|giao|gia han|lui han|day han|doi han|cap nhat|dat|chinh|set|bo giao|huy giao)\b/
 /** Chỉ một việc mà không nói rõ việc nào. "việc đó / nó" có thể là việc ở câu trước nên để AI đọc. */
@@ -216,6 +242,17 @@ function maskTitles(f: string, ctx: CommandContext): string {
 const clean = (s: string) =>
   s.replace(/^[\s:,\-–"“«']+/, '').replace(/[\s,.;:!?\-–"”»']+$/, '').replace(/\s+/g, ' ').trim()
 
+/** Bỏ dấu ngoặc kép thừa quanh câu (chép lại câu mẫu của trợ lý): "tạo việc A, hạn mai → tạo việc A, hạn mai */
+export function unwrap(text: string): string {
+  const s = text.trim()
+  const marks = s.match(/["“”«»]/g)?.length ?? 0
+  if (marks === 1) return s.replace(/["“”«»]/, '').trim()
+  return marks === 2 && /^["“«].*["”»]$/s.test(s) ? s.slice(1, -1).trim() : s
+}
+
+/** "tuần này có lịch ôn thi": bỏ phần dẫn để tên việc còn "Ôn thi". */
+const INTRO_RE = /^\s*(?:(?:tuan nay|tuan sau|hom nay|ngay mai|toi nay|sap toi)\s+(?:(?:toi|minh|em)\s+)?(?:co lich|co buoi|co|can phai|phai|can)|(?:toi|minh|em)\s+(?:co lich|co buoi|co|can phai|phai|can)|co lich|co buoi)\s+/
+
 /** Tên việc trong ngoặc kép ("…", “…”, «…») nếu có. */
 function quoted(text: string): string | null {
   const m = /["“«]([^"”»]{2,200})["”»]/.exec(text)
@@ -225,39 +262,49 @@ function quoted(text: string): string | null {
 function parseCreate(text: string, f: string, ctx: CommandContext, today: string): ParseResult {
   const m = CREATE_RE.exec(f)!
   const start = m.index + m[0].length
-  const due = findDue(f, today)
+  // Đọc hạn sau phần dẫn: "ngày mai có lịch ôn thi tới hết t7" thì hạn là t7
+  const intro = INTRO_RE.exec(f.slice(start))
+  const from = start + (intro?.[0].length ?? 0)
+  const later = intro ? findDue(' '.repeat(from) + f.slice(from), today) : null
+  const due = later ?? findDue(f, today)
   const who = findAssignee(f, ctx)
+  const unknown = who ? null : findUnknownPerson(text, f)
   const project = findProject(f, ctx.projects)
   const pr = findPriority(f)
 
   let title = quoted(text)
   if (!title) {
     // Tên việc là phần sau "tạo việc", cắt ở cụm đầu tiên nói về hạn/người/nhóm/ưu tiên
-    const cuts = [due?.at, who?.at, project?.at, pr?.at].filter((x): x is number => x !== undefined && x >= start)
+    const cuts = [due?.at, who?.at, unknown?.at, project?.at, pr?.at].filter((x): x is number => x !== undefined && x >= from)
     const end = Math.min(text.length, ...cuts)
-    const raw = text.slice(start, end)
+    const raw = text.slice(from, end)
     title = clean(raw.replace(/^\s*(:|-|–)?\s*/, '').replace(/^(là|tên là|tên|về|để)\s+/iu, ''))
+      .replace(/\s+(giúp (tôi|mình|em)|nhé|nha)$/iu, '')
+    // Đã có hạn rõ thì chữ "tuần này" ở cuối tên việc là thừa
+    if (due) title = clean(title.replace(/\s+(trong\s+)?tuần này$/iu, ''))
+    if (intro && title) title = title[0].toUpperCase() + title.slice(1)
+  }
+  const projectId = project?.value ?? (ctx.projects.length === 1 ? ctx.projects[0].id : null)
+  const command: CreateCommand = {
+    kind: 'create',
+    title: title.slice(0, 200),
+    projectId,
+    due: due?.value ?? '',
+    priority: pr?.value ?? 'medium',
+    assigneeId: who ? who.value : unknown ? null : ctx.me,
   }
   if (!title || title.length < 2) {
     return {
       ok: false,
       needsTitle: true,
+      draft: command,
       reply: 'Bạn muốn tạo việc tên là gì? Ví dụ: "tạo việc Viết báo cáo tuần hạn thứ 6 giao cho mình".',
     }
   }
-  const projectId = project?.value ?? (ctx.projects.length === 1 ? ctx.projects[0].id : null)
-  return {
-    ok: true,
-    command: {
-      kind: 'create',
-      title: title.slice(0, 200),
-      projectId,
-      due: due?.value ?? '',
-      priority: pr?.value ?? 'medium',
-      assigneeId: who ? who.value : ctx.me,
-    },
-  }
+  return unknown ? { ok: true, command, note: unknownNote(unknown.value) } : { ok: true, command }
 }
+
+const unknownNote = (name: string) => `Mình không thấy ai tên "${name}" trong các nhóm của bạn. Bạn chọn người làm trên thẻ giúp mình nhé.`
 
 const STATUS_WORDS: [RegExp, TaskStatus][] = [
   [/\b(xong|hoan thanh|hoan tat|done)\b/, 'done'],
@@ -298,7 +345,7 @@ function parseUpdate(text: string, f: string, task: Task, ctx: CommandContext, t
 
 /** Đọc câu lệnh tạo / sửa / xoá việc. Xem ParseResult. */
 export function parseCommand(question: string, ctx: CommandContext): ParseResult {
-  const text = question.trim()
+  const text = unwrap(question)
   const f = fold(text)
   const today = ctx.today ?? todayISO()
   if (!text || HOW_RE.test(f) || isQuestion(f)) return null
@@ -354,7 +401,7 @@ const ACTION_RE =
 const TASK_WORD_RE = /\b(viec|cong viec|task|tf\s*-?\s*\d+|nhiem vu|deadline|han|bao cao|slide|ke hoach)\b/
 
 export function looksLikeCommand(question: string): boolean {
-  const f = fold(question.trim())
+  const f = fold(unwrap(question))
   if (!f || HOW_RE.test(f) || isQuestion(f)) return false
   return ACTION_RE.test(f) && (TASK_WORD_RE.test(f) || /(^|\s)(giao|phan cong|xoa|gia han|danh dau)\b/.test(f))
 }
