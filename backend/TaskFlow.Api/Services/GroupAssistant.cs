@@ -33,6 +33,10 @@ public class GroupAssistant
         "Thông báo, thay đổi hạn hay quyết định thì ghi rõ ai nói, vd. \"Huy nói mai họp lúc 9h\". " +
         "Mỗi ý chỉ nêu một lần, mỗi dòng một ý khác nhau; ít nội dung thì viết ít dòng. " +
         "Không viết dòng kiểu \"không có quyết định/thông báo nào khác\", không đoán điều tin nhắn không nói. " +
+        "Tin có ghi (chỉ là phỏng đoán) thì kể là <tên> đoán, không viết như sự thật; tin không ghi vậy thì kể bình thường. " +
+        "Ai nhờ ai làm gì thì viết rõ theo thứ tự: người nhờ, chữ nhờ, người được nhờ, việc cần làm. " +
+        "Việc người ta đã làm hay đang làm (\"mình gửi…\", \"đã sửa…\") thì viết là đã làm, không đổi thành đề xuất. " +
+        "Viết tên người không kèm dấu @. " +
         "Không chào hỏi, không dùng markdown đậm/nghiêng. " + Guard;
 
     private const string AskPrompt =
@@ -174,9 +178,15 @@ public class GroupAssistant
         var useful = Meaningful(lines);
         if (useful.Count == 0)
             return new GroupAiResult(head + "\n- Chưa có nội dung đáng chú ý (chỉ có lời chào, tag hoặc biểu cảm).", null);
-        var text = await CheckedTextAsync(SummaryPrompt, $"Kênh: #{channel}\nTIN NHẮN:\n{Chat(useful)}", 220,
-            raw => DistinctBullets(AsBullets(CleanText(raw))), "Mình chưa tóm tắt chắc chắn được", "", useful, ct);
-        return new GroupAiResult(head + "\n" + text, null);
+        // Lời nhờ có điều kiện ("nào xong AI thì giải thích lại"): model nhỏ hay ghép nhầm với tin khác, nên code trích nguyên văn
+        var quoted = useful.Where(l => IsConditional(l.Text) && !PromptShield.LooksLikeInstruction(l.Text)).TakeLast(3).ToList();
+        var rest = useful.Except(quoted).ToList();
+        var quotes = string.Join("\n", quoted.Select(l => $"- {l.Author} nhắn: “{WithoutMentions(Shorten(l.Text, 200))}”"));
+        if (rest.Count == 0) return new GroupAiResult(head + "\n" + quotes, null);
+        var text = await CheckedTextAsync(SummaryPrompt, $"Kênh: #{channel}\nTIN NHẮN:\n{Chat(WithNuance(rest))}", 220,
+            raw => DistinctBullets(AsBullets(WithoutMentions(CleanText(raw)))), "Mình chưa tóm tắt chắc chắn được", "", rest, ct,
+            extra: t => SpeechByOthers(t, rest), temperature: 0.1);
+        return new GroupAiResult(head + "\n" + text + (quotes.Length > 0 ? "\n" + quotes : ""), null);
     }
 
     /// <param name="thread">Chuỗi hỏi–đáp giữa người hỏi và bot trước câu hỏi này (cũ trước), rỗng nếu là câu hỏi mới.</param>
@@ -294,17 +304,19 @@ public class GroupAssistant
     /// hoặc AI tự bịa) thì hỏi lại một lần kèm chỉ chỗ sai; vẫn sai thì trả câu báo chưa chắc.
     /// </summary>
     private async Task<string> CheckedTextAsync(string system, string user, int maxTokens, Func<string, string> clean,
-        string unsure, string trusted, IReadOnlyList<GroupChatLine> chat, CancellationToken ct, string? first = null)
+        string unsure, string trusted, IReadOnlyList<GroupChatLine> chat, CancellationToken ct, string? first = null,
+        Func<string, IEnumerable<string>>? extra = null, double temperature = 0.4)
     {
         var authors = chat.Select(l => l.Author).Distinct().ToList();
-        List<string> Check(string t) => PromptShield.Unsupported(t, user).Concat(PromptShield.Unattributed(t, trusted, authors)).ToList();
-        var text = clean(first ?? await _ai.ChatTextAsync(system, user, maxTokens, ct));
+        List<string> Check(string t) => PromptShield.Unsupported(t, user).Concat(PromptShield.Unattributed(t, trusted, authors))
+            .Concat(extra?.Invoke(t) ?? []).ToList();
+        var text = clean(first ?? await _ai.ChatTextAsync(system, user, maxTokens, ct, temperature));
         AiProgress.Report("checking");
         var issues = Check(text);
         if (issues.Count == 0) return text;
 
         AiProgress.Report("retrying");
-        text = clean(await _ai.ChatTextAsync(system, user + PromptShield.RetryNote(issues), maxTokens, ct));
+        text = clean(await _ai.ChatTextAsync(system, user + PromptShield.RetryNote(issues), maxTokens, ct, temperature));
         var again = Check(text);
         // Không trích lại chỗ sai: đó có thể chính là lời tấn công, trích ra là bot đăng nó cho cả nhóm
         return again.Count == 0 ? text
@@ -405,6 +417,43 @@ public class GroupAssistant
         }
         return null;
     }
+
+    private static readonly Regex Hedge = new(@"\b(hinh nhu|chac (la )?(do|tai|vi|khong)|co le|khong chac|maybe|nghe noi)\b");
+    private static readonly Regex Condition = new(
+        @"\b(?:khi nao|bao gio|chung nao|nao|neu)\s+((?:(?!\bthi\b)[^.;!?\n]){2,60}?)\s+thi\b");
+
+    private static string Shorten(string text, int max)
+    {
+        var one = Regex.Replace(text, @"\s+", " ").Trim();
+        return one.Length <= max ? one : one[..max].TrimEnd() + "…";
+    }
+
+    /// <summary>Tin có dạng "khi nào … thì …", "nếu … thì …".</summary>
+    public static bool IsConditional(string text) => Condition.IsMatch(Plain(text));
+
+    private static readonly Regex Mentioned = new(@"@([\p{L}\p{N}_.]+)");
+
+    /// <summary>
+    /// Câu nói một người đã hứa, xác nhận, trả lời… trong khi người đó chỉ được gọi tên (@), không hề nhắn tin nào.
+    /// </summary>
+    public static List<string> SpeechByOthers(string answer, IReadOnlyList<GroupChatLine> lines)
+    {
+        var authors = lines.Select(l => AnswerCheck.Norm(l.Author)).ToHashSet();
+        return lines.SelectMany(l => Mentioned.Matches(l.Text).Select(m => m.Groups[1].Value)).Distinct()
+            .Where(n => !authors.Any(a => a.StartsWith(AnswerCheck.Norm(n), StringComparison.Ordinal)))
+            .Where(n => Regex.IsMatch(AnswerCheck.Norm(answer),
+                $@"(^|\W){Regex.Escape(AnswerCheck.Norm(n))} (da |se )?(cam ket|hua|xac nhan|dong y|tra loi|noi|cho biet|bao|de xuat|yeu cau|hoi)\b"))
+            .Select(n => $"{n} không nhắn tin nào, chỉ được nhắc tên").ToList();
+    }
+
+    /// <summary>Ghi rõ chỗ phỏng đoán ngay sau tin, vì model nhỏ hay biến "hình như do Azure" thành "do Azure".</summary>
+    public static List<GroupChatLine> WithNuance(IReadOnlyList<GroupChatLine> lines) => lines.Select(l =>
+    {
+        return Hedge.IsMatch(Plain(l.Text)) ? l with { Text = l.Text.TrimEnd() + " (chỉ là phỏng đoán)" } : l;
+    }).ToList();
+
+    /// <summary>Bỏ @ trước tên để bản tóm tắt không đánh dấu như đang gọi mọi người; giữ nguyên email.</summary>
+    public static string WithoutMentions(string text) => Regex.Replace(text, @"(?<![\p{L}\p{N}._])@(?=\p{L})", "");
 
     /// <summary>Bỏ các dòng model chép lại lời dặn nội bộ (vd. "không được nêu ngày tháng nào").</summary>
     public static string DropPromptEcho(string text) =>
