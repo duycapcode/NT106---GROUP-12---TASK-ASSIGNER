@@ -19,6 +19,7 @@ public static class AiSetup
             http.Timeout = TimeSpan.FromSeconds(ai.TimeoutSeconds);
         });
         services.AddScoped<TaskAnalyzer>();
+        services.AddScoped<TaskAnalysisService>();
         services.AddScoped<GroupAssistant>();
         services.AddScoped<AiChannelBot>();
 

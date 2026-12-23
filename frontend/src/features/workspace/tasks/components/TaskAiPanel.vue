@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { useToast } from '../../composables/useToast'
 import type { AiFeasibility } from '../../types'
-import { analyzeTask, analyzing, describeAiError, openTasksOf } from '../aiService'
+import { analyzeTask, analyzing, describeAiError, fetchAnalysis, httpStatus, isServerTask, openTasksOf } from '../aiService'
 import { formatStamp } from '../taskFormat'
 import { taskCode, useTasks } from '../taskStore'
 
@@ -28,26 +28,73 @@ const hoursText = computed(() => {
   return h == null ? '' : `≈ ${h.toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giờ`
 })
 
-async function run(): Promise<void> {
+const vague = computed(() => {
+  const t = task.value
+  return !!t && !t.description.trim() && t.title.trim().split(/\s+/).length < 4
+})
+
+/** AI đang tự phân tích việc này trên máy chủ (chạy nền): hỏi lại sau ít giây để hiện kết quả. */
+const autoPending = ref(false)
+let poll: ReturnType<typeof setTimeout> | null = null
+const stopPoll = () => {
+  if (poll) clearTimeout(poll)
+  poll = null
+}
+onBeforeUnmount(stopPoll)
+
+async function run(silent = false): Promise<void> {
   const t = task.value
   if (!t || busy.value) return
   error.value = ''
   // Không mô tả và tên quá ngắn thì AI chỉ có thể bịa: nhắc ngay, khỏi gọi máy chủ
-  if (!t.description.trim() && t.title.trim().split(/\s+/).length < 4) {
-    error.value = 'Việc này quá chung chung. Hãy thêm mô tả để AI phân tích chính xác hơn.'
+  if (vague.value) {
+    if (!silent) error.value = 'Việc này quá chung chung. Hãy thêm mô tả để AI phân tích chính xác hơn.'
     return
   }
   analyzing.add(t.id)
   try {
     const result = await analyzeTask(t, openTasksOf(t, store.tasks.value))
     store.setAiAnalysis(t.id, result)
-    toast.show(`AI đã phân tích xong ${taskCode(t)}.`)
+    autoPending.value = false
+    if (!silent) toast.show(`AI đã phân tích xong ${taskCode(t)}.`)
   } catch (e) {
-    error.value = describeAiError(e)
+    // AI đang tự phân tích đúng việc này: chờ kết quả thay vì báo lỗi
+    if (httpStatus(e) === 409 && isServerTask(t)) {
+      autoPending.value = true
+      schedule(t.id)
+    } else error.value = describeAiError(e)
   } finally {
     analyzing.delete(t.id)
   }
 }
+
+/** Mở việc ra: lấy kết quả AI đã lưu (do ai đó bấm hoặc AI tự phân tích); chưa có thì AI tự phân tích ngay. */
+async function load(id: string): Promise<void> {
+  stopPoll()
+  const t = store.taskById(id)
+  if (!t || !isServerTask(t)) return
+  try {
+    const { ai: saved, pending } = await fetchAnalysis(t)
+    if (props.taskId !== id) return
+    if (saved) store.setAiAnalysis(id, saved)
+    autoPending.value = pending
+    if (pending) schedule(id)
+    else if (!saved && t.status !== 'done') void run(true)
+  } catch {
+    /* không tải được thì vẫn bấm phân tích tay được */
+  }
+}
+
+function schedule(id: string): void {
+  stopPoll()
+  poll = setTimeout(() => {
+    if (props.taskId === id) void load(id)
+  }, 8000)
+}
+
+watch(() => props.taskId, (id) => void load(id), { immediate: true })
+
+const solutions = computed(() => ai.value?.solutions ?? [])
 
 /* ---------------- Biến bước gợi ý thành việc con ---------------- */
 
@@ -55,25 +102,32 @@ const existing = computed(() => new Set((task.value?.subtasks ?? []).map((s) => 
 const isAdded = (step: string) => existing.value.has(step.slice(0, 200))
 const remaining = computed(() => (ai.value?.steps ?? []).filter((s) => !isAdded(s)))
 
-function addStep(step: string): void {
+// Gọi API (addSubtaskRemote): việc con lưu lên máy chủ, cả nhóm thấy và không mất khi tải lại trang
+const adding = ref(false)
+
+async function addStep(step: string): Promise<void> {
   const t = task.value
-  if (!t || isAdded(step)) return
-  const r = store.addSubtask(t.id, step)
+  if (!t || isAdded(step) || adding.value) return
+  adding.value = true
+  const r = await store.addSubtaskRemote(t.id, step)
+  adding.value = false
   if (!r.ok) toast.show(r.error, 'error')
 }
 
-function addAll(): void {
+async function addAll(): Promise<void> {
   const t = task.value
-  if (!t) return
+  if (!t || adding.value) return
+  adding.value = true
   let added = 0
-  for (const step of remaining.value) {
-    const r = store.addSubtask(t.id, step)
+  for (const step of [...remaining.value]) {
+    const r = await store.addSubtaskRemote(t.id, step)
     if (!r.ok) {
       toast.show(r.error, 'error')
       break
     }
     added++
   }
+  adding.value = false
   if (added) toast.show(`Đã thêm ${added} việc con.`)
 }
 </script>
@@ -89,7 +143,7 @@ function addAll(): void {
         :disabled="busy"
         :aria-busy="busy"
         data-test="ai-analyze"
-        @click="run"
+        @click="run()"
       >
         <span v-if="busy" class="ai__spin" aria-hidden="true" />
         <AppIcon v-else name="sparkles" :size="15" />
@@ -97,10 +151,13 @@ function addAll(): void {
       </button>
     </div>
 
+    <p v-if="autoPending && !busy" class="ai__hint" role="status" data-test="ai-auto">
+      AI đang tự phân tích việc này, kết quả sẽ hiện ở đây sau ít giây.
+    </p>
     <p v-if="busy" class="ai__hint" role="status" data-test="ai-busy">
       AI đang đọc việc này. Model chạy trên máy có thể mất đến 1 phút; bạn có thể đóng ngăn này, kết quả vẫn được lưu lại.
     </p>
-    <p v-else-if="!ai && !error" class="ai__hint">AI ước lượng thời gian, đánh giá khả năng kịp hạn chót và gợi ý các bước làm.</p>
+    <p v-else-if="!ai && !error" class="ai__hint">AI ước lượng thời gian, đánh giá khả năng kịp hạn chót, gợi ý các bước làm và giải pháp cho khó khăn có thể gặp.</p>
 
     <p v-if="error" class="ai__error" role="alert" data-test="ai-error">{{ error }}</p>
 
@@ -113,6 +170,10 @@ function addAll(): void {
       </div>
 
       <p class="ai__reason">{{ ai.reason }}</p>
+
+      <p v-if="ai.outdated" class="ai__hint" data-test="ai-outdated">
+        Nội dung việc đã đổi sau lần phân tích này; AI sẽ tự phân tích lại, hoặc bấm Phân tích lại.
+      </p>
 
       <ol class="ai__steps" data-test="ai-steps">
         <li v-for="(step, i) in ai.steps" :key="i" class="ai__step" :class="{ 'is-added': isAdded(step) }">
@@ -131,6 +192,19 @@ function addAll(): void {
           </button>
         </li>
       </ol>
+
+      <div v-if="solutions.length" class="ai__solutions" data-test="ai-solutions">
+        <h4 class="ai__sub"><AppIcon name="alert" :size="14" /> Khó khăn &amp; giải pháp</h4>
+        <ul>
+          <li v-for="(s, i) in solutions" :key="i" class="ai__sol" :class="{ 'is-data': s.fromData }" data-test="ai-solution">
+            <p class="ai__problem">
+              <span v-if="s.fromData" class="ai__tag" title="Tính từ hạn chót và khối lượng việc thật, không phải AI đoán">Từ dữ liệu</span>
+              {{ s.problem }}
+            </p>
+            <p class="ai__fix">→ {{ s.solution }}</p>
+          </li>
+        </ul>
+      </div>
 
       <div class="ai__foot">
         <button v-if="remaining.length" type="button" class="link-btn" data-test="ai-add-all" @click="addAll">
@@ -331,6 +405,53 @@ function addAll(): void {
   cursor: default;
 }
 
+.ai__solutions {
+  margin-top: 12px;
+}
+.ai__solutions ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.ai__sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.ai__sol {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+  border-left: 3px solid var(--accent, #7c6cff);
+}
+.ai__sol.is-data {
+  border-left-color: var(--warning, #f0a020);
+}
+.ai__problem,
+.ai__fix {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.ai__fix {
+  margin-top: 2px;
+  color: var(--text-2, inherit);
+}
+.ai__tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(240, 160, 32, 0.16);
+  color: var(--warning, #f0a020);
+}
 .ai__foot {
   display: flex;
   flex-direction: column;

@@ -23,6 +23,9 @@ public class AnalyzeDraftRequest
     /// <summary>Số task chưa xong của người được giao.</summary>
     [Range(0, 500)]
     public int OpenTasks { get; set; }
+
+    /// <summary>Việc đã giao cho ai chưa (để code cảnh báo "chưa giao ai").</summary>
+    public bool Assigned { get; set; } = true;
 }
 
 public record AnalyzeDraftResponse(
@@ -30,7 +33,8 @@ public record AnalyzeDraftResponse(
     string Feasibility,
     string Reason,
     IReadOnlyList<string> Steps,
-    string Model);
+    string Model,
+    IReadOnlyList<TaskFlow.Api.Dtos.SolutionDto> Solutions);
 
 /// <summary>
 /// Phân tích thẳng nội dung một task do frontend gửi lên, không cần task đã nằm trong database
@@ -73,7 +77,9 @@ public class AiController : ControllerBase
                 req.Today ?? DateTime.UtcNow, req.OpenTasks);
 
             var r = await _analyzer.AnalyzeAsync(input, ct);
-            return Ok(new AnalyzeDraftResponse(r.EstimatedHours, r.Feasibility, r.Reason, r.Steps, _analyzer.ModelName));
+            var solutions = TaskAnalyzer.DataAdvice(r.EstimatedHours, input, req.Assigned).Concat(r.Solutions)
+                .Select(x => new TaskFlow.Api.Dtos.SolutionDto(x.Problem, x.Solution, x.FromData)).ToList();
+            return Ok(new AnalyzeDraftResponse(r.EstimatedHours, r.Feasibility, r.Reason, r.Steps, _analyzer.ModelName, solutions));
         }
         catch (AiException ex) when (ex.Failure == AiFailure.Unavailable)
         {

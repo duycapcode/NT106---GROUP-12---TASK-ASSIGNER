@@ -63,6 +63,10 @@ export interface TaskAi {
   model: string
   /** ISO timestamp lúc phân tích */
   at: string
+  /** Khó khăn có thể gặp và cách xử lý; fromData = code tính từ dữ liệu thật (hạn, khối lượng việc), không phải AI đoán */
+  solutions?: { problem: string; solution: string; fromData: boolean }[]
+  /** Tên/mô tả việc đã đổi sau lần phân tích này (AI sẽ tự phân tích lại) */
+  outdated?: boolean
 }
 
 export interface Task {

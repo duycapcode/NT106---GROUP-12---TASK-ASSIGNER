@@ -12,7 +12,15 @@ public record AnalyzeInput(
     DateTime Today,
     int OpenTasksOfAssignee);
 
-public record AiAnalysisResult(decimal EstimatedHours, string Feasibility, string Reason, IReadOnlyList<string> Steps);
+/// <summary>Một khó khăn có thể gặp và cách xử lý. FromData = true: do code tính từ dữ liệu thật (hạn, khối lượng việc),
+/// không phải AI đoán.</summary>
+public record AiSolution(string Problem, string Solution, bool FromData = false);
+
+public record AiAnalysisResult(decimal EstimatedHours, string Feasibility, string Reason, IReadOnlyList<string> Steps)
+{
+    /// <summary>Khó khăn có thể gặp khi làm việc này và cách xử lý (AI viết, dựa trên nội dung việc).</summary>
+    public IReadOnlyList<AiSolution> Solutions { get; init; } = [];
+}
 
 public class TaskAnalyzer
 {
@@ -26,10 +34,13 @@ public class TaskAnalyzer
     // Hạn chót và khối lượng việc KHÔNG đưa cho model: chúng làm số giờ lệch theo hạn (cùng việc, hạn xa gấp đôi giờ).
     private const string SystemPrompt =
         "Bạn là trợ lý quản lý dự án. Chỉ trả về MỘT đối tượng JSON, không viết gì khác, đúng khuôn: " +
-        "{\"estimatedHours\": số, \"reason\": \"chuỗi\", \"steps\": [\"chuỗi\"]}. " +
+        "{\"estimatedHours\": số, \"reason\": \"chuỗi\", \"steps\": [\"chuỗi\"], " +
+        "\"solutions\": [{\"problem\": \"chuỗi\", \"solution\": \"chuỗi\"}]}. " +
         "estimatedHours là số giờ làm việc thực tế để hoàn thành task, chỉ dựa vào nội dung công việc. " +
         "reason giải thích ngắn gọn vì sao ước lượng như vậy, trong 1-2 câu. " +
         "steps có 3 đến 7 bước cụ thể để LÀM task, mỗi bước một câu ngắn. " +
+        "solutions có 2 đến 4 mục: problem là một khó khăn dễ gặp khi làm CHÍNH việc này, " +
+        "solution là cách xử lý cụ thể làm được ngay, mỗi ý một câu ngắn. " +
         // Model hay tự gán công nghệ (vd. "React") cho task không hề nhắc tới
         "Chỉ nêu tên công nghệ, thư viện hay công cụ khi tiêu đề hoặc mô tả có nhắc tới; " +
         "không có thì viết bước chung, không tự đoán. " +
@@ -84,6 +95,48 @@ public class TaskAnalyzer
         return level switch { 2 => "high", 1 => "medium", _ => "low" };
     }
 
+    /// <summary>
+    /// Cảnh báo kèm giải pháp tính bằng CODE từ dữ liệu thật của việc (không nhờ AI, nên luôn đúng số):
+    /// đã quá hạn, không đủ giờ trước hạn, người nhận quá tải, chưa giao ai, chưa có hạn.
+    /// </summary>
+    public static IReadOnlyList<AiSolution> DataAdvice(decimal hours, AnalyzeInput i, bool assigned)
+    {
+        var list = new List<AiSolution>();
+        if (i.DueDate is { } due)
+        {
+            var days = (due.Date - i.Today.Date).Days;
+            var have = (Math.Max(days, 0) + 1) * WorkHoursPerDay;
+            if (days < 0)
+                list.Add(new AiSolution($"Việc đã quá hạn {-days} ngày.",
+                    "Báo ngay cho nhóm, thống nhất hạn mới và làm trước phần quan trọng nhất.", true));
+            else if (hours > have)
+                list.Add(new AiSolution(
+                    $"Cần khoảng {hours:0.#} giờ nhưng đến hạn chỉ còn khoảng {have:0.#} giờ làm việc ({days + 1} ngày × {WorkHoursPerDay:0.#} giờ).",
+                    "Chia việc cho thêm người, cắt bớt phạm vi, hoặc xin dời hạn sớm.", true));
+        }
+        else
+        {
+            list.Add(new AiSolution("Việc chưa có hạn chót nên dễ bị để lâu.", "Đặt hạn chót để cả nhóm biết khi nào cần xong.", true));
+        }
+        if (!assigned)
+            list.Add(new AiSolution("Việc chưa giao cho ai.", "Giao cho một người phụ trách để việc được bắt đầu.", true));
+        else if (i.OpenTasksOfAssignee >= OverloadedAt)
+            list.Add(new AiSolution($"Người phụ trách đang có {i.OpenTasksOfAssignee} việc khác chưa xong.",
+                "Chuyển bớt việc ít gấp cho người khác hoặc lùi hạn các việc đó.", true));
+        return list;
+    }
+
+    /// <summary>Dấu của nội dung việc (tên + mô tả) lúc phân tích: đổi nội dung thì phân tích tự động chạy lại.</summary>
+    public static string SourceHash(string? title, string? description)
+    {
+        var bytes = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{title?.Trim()}\n{description?.Trim()}"));
+        return Convert.ToHexString(bytes, 0, 8);
+    }
+
+    /// <summary>Các task đang được AI phân tích (bấm tay hay tự động), để không phân tích trùng một lúc.</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> Busy = new();
+
     /// <summary>Không có mô tả và tiêu đề dưới 4 từ thì AI chỉ có thể bịa, nên không phân tích.</summary>
     public static bool IsTooVague(string title, string? description) =>
         string.IsNullOrWhiteSpace(description) &&
@@ -130,7 +183,20 @@ public class TaskAnalyzer
             // Mô tả dài hay làm model chỉ trả 1 bước; báo lỗi để lần thử lại viết đủ bước
             if (steps.Count < 3) return (null, $"steps chỉ có {steps.Count} bước, cần 3 đến 7 bước");
 
-            return (new AiAnalysisResult(hours, "medium", reason!, steps), null);
+            // Giải pháp: bỏ mục thiếu một vế; cần ít nhất 1 mục
+            var solutions = new List<AiSolution>();
+            if (root.TryGetProperty("solutions", out var sol) && sol.ValueKind == JsonValueKind.Array)
+                foreach (var e in sol.EnumerateArray())
+                {
+                    if (e.ValueKind != JsonValueKind.Object) continue;
+                    var prob = e.TryGetProperty("problem", out var pp) && pp.ValueKind == JsonValueKind.String ? pp.GetString()?.Trim() : null;
+                    var fix = e.TryGetProperty("solution", out var ff) && ff.ValueKind == JsonValueKind.String ? ff.GetString()?.Trim() : null;
+                    if (!string.IsNullOrEmpty(prob) && !string.IsNullOrEmpty(fix)) solutions.Add(new AiSolution(prob!, fix!));
+                    if (solutions.Count == 4) break;
+                }
+            if (solutions.Count == 0) return (null, "thiếu solutions (cần 2 đến 4 mục problem/solution)");
+
+            return (new AiAnalysisResult(hours, "medium", reason!, steps) { Solutions = solutions }, null);
         }
     }
 
