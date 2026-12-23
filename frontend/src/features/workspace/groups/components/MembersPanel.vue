@@ -47,7 +47,7 @@ const sections = computed(() => {
             <PersonAvatar :person="store.person(id)" :size="34" status ring="var(--ws-sidebar)" />
             <span class="mp__text">
               <span class="mp__name ws-role-name" :style="{ '--name': store.nameColor(group.id, id) ?? undefined }">
-                {{ store.displayName(group.id, id) }}
+                <span class="mp__label">{{ store.displayName(group.id, id) }}</span>
                 <span v-if="store.person(id).bot" class="mp__bot">AI</span>
                 <span v-if="group.ownerId === id" class="mp__owner" title="Chủ nhóm">👑</span>
               </span>
@@ -132,7 +132,14 @@ const sections = computed(() => {
   white-space: nowrap;
 }
 
+.mp__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .mp__bot {
+  flex: none;
   padding: 0 0.3125rem;
   border-radius: 0.25rem;
   background: var(--ws-accent);
@@ -142,6 +149,7 @@ const sections = computed(() => {
 }
 
 .mp__owner {
+  flex: none;
   font-size: 0.75rem;
 }
 
