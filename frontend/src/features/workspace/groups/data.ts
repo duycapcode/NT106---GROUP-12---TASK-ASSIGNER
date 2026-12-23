@@ -74,10 +74,10 @@ export interface TemplateMeta {
 }
 
 export const GROUP_TEMPLATES: TemplateMeta[] = [
-  { id: 'project', label: 'Dự án', description: 'Kênh kế hoạch, thiết kế, kỹ thuật và phòng họp.', icon: 'folder' },
-  { id: 'study', label: 'Học tập', description: 'Kênh tài liệu, bài tập và học nhóm.', icon: 'grad' },
+  { id: 'project', label: 'Dự án', description: 'Kênh kế hoạch, thiết kế và kỹ thuật.', icon: 'folder' },
+  { id: 'study', label: 'Học tập', description: 'Kênh tài liệu và bài tập.', icon: 'grad' },
   { id: 'club', label: 'Câu lạc bộ', description: 'Kênh thông báo, sự kiện và trò chuyện.', icon: 'users' },
-  { id: 'blank', label: 'Tự tạo', description: 'Chỉ có #chung và một kênh thoại.', icon: 'sparkles' },
+  { id: 'blank', label: 'Tự tạo', description: 'Chỉ có kênh #chung.', icon: 'sparkles' },
 ]
 
 type ChannelSeed = [name: string, type: Channel['type'], topic: string]

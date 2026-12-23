@@ -5,7 +5,7 @@ import { useClickOutside } from '../../composables/useClickOutside'
 import { useCalendar } from '../../calendar/useCalendar'
 import { useToast } from '../../composables/useToast'
 import { useGroups } from '../useGroups'
-import { FEATURES } from '../features'
+import { shownCategories } from '../features'
 import { shortDay } from '../format'
 import type { Channel, Group } from '../types'
 import PersonAvatar from './PersonAvatar.vue'
@@ -36,7 +36,7 @@ const events = computed(() => upcomingForGroup(props.group.id).slice(0, 2))
 const sections = computed(() => {
   const visible = store.visibleChannels(props.group.id)
   const uncategorized = visible.filter((c) => !c.categoryId || !props.group.categories.some((k) => k.id === c.categoryId))
-  const list = props.group.categories.map((cat) => ({ id: cat.id, name: cat.name, channels: visible.filter((c) => c.categoryId === cat.id) }))
+  const list = shownCategories(props.group).map((cat) => ({ id: cat.id, name: cat.name, channels: visible.filter((c) => c.categoryId === cat.id) }))
   if (uncategorized.length) list.unshift({ id: '__none', name: '', channels: uncategorized })
   return list.filter((s) => s.channels.length || canManageChannels.value)
 })
@@ -55,8 +55,7 @@ function toggle(id: string): void {
 }
 
 function onChannel(channel: Channel): void {
-  // Gọi thoại đang để dành cho bản mở rộng: vẫn mở màn hình kênh để hiện thông báo “Sắp có”.
-  if (channel.type === 'voice' && FEATURES.voice) {
+  if (channel.type === 'voice') {
     const result = store.joinVoice(props.group.id, channel.id)
     if (!result.ok) return
   }
@@ -186,7 +185,6 @@ const voiceChannel = computed(() => {
               <AppIcon :name="iconOf(c)" :size="18" class="cs__channel-icon" />
               <span class="cs__channel-name">{{ c.name }}</span>
               <AppIcon v-if="c.private" name="lock" :size="13" class="cs__lock" />
-              <span v-if="c.type === 'voice' && !FEATURES.voice" class="cs__soon" data-test="voice-soon">Sắp có</span>
               <span v-if="c.type !== 'voice' && store.unreadCount(c.id)" class="cs__count">{{ store.unreadCount(c.id) }}</span>
             </button>
             <ul v-if="c.type === 'voice' && store.voiceParticipants(group.id, c.id).length" class="cs__voice-users">
@@ -541,17 +539,6 @@ const voiceChannel = computed(() => {
   font-size: 0.6875rem;
   font-weight: 800;
   text-align: center;
-}
-
-.cs__soon {
-  flex: none;
-  padding: 0.0625rem 0.4375rem;
-  border-radius: 999px;
-  background: var(--ws-accent-soft);
-  color: var(--ws-accent-text);
-  font-size: 0.625rem;
-  font-weight: 800;
-  letter-spacing: 0.02em;
 }
 
 .cs__voice-users {

@@ -4,6 +4,7 @@ import AppIcon, { type IconName } from '@/shared/components/AppIcon.vue'
 import ConfirmModal from '../../components/ConfirmModal.vue'
 import ToggleSwitch from '../../components/ToggleSwitch.vue'
 import { useToast } from '../../composables/useToast'
+import { isHiddenChannel, shownCategories } from '../features'
 import { useGroups } from '../useGroups'
 import type { Channel, Group } from '../types'
 import CreateChannelModal from '../components/CreateChannelModal.vue'
@@ -30,9 +31,10 @@ const deletingId = ref<string | null>(null)
 const addingCategory = ref(false)
 
 const canManage = computed(() => store.can(props.group.id, 'MANAGE_CHANNELS'))
+const channels = computed(() => props.group.channels.filter((c) => !isHiddenChannel(c)))
 const sections = computed(() => [
-  ...props.group.categories.map((c) => ({ id: c.id, name: c.name, channels: props.group.channels.filter((x) => x.categoryId === c.id) })),
-  { id: null, name: 'Không có danh mục', channels: props.group.channels.filter((x) => !x.categoryId) },
+  ...shownCategories(props.group).map((c) => ({ id: c.id, name: c.name, channels: channels.value.filter((x) => x.categoryId === c.id) })),
+  { id: null, name: 'Không có danh mục', channels: channels.value.filter((x) => !x.categoryId) },
 ].filter((s) => s.id !== null || s.channels.length))
 const roleOptions = computed(() => props.group.roles.filter((r) => !r.isDefault && !r.managed))
 

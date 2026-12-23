@@ -5,7 +5,7 @@ import BaseButton from '@/shared/components/BaseButton.vue'
 import BaseModal from '../../components/BaseModal.vue'
 import ToggleSwitch from '../../components/ToggleSwitch.vue'
 import { normalizeChannelName, useGroups } from '../useGroups'
-import { FEATURES } from '../features'
+import { isHiddenChannel, shownCategories } from '../features'
 import type { Channel, ChannelType } from '../types'
 
 const open = defineModel<boolean>('open', { required: true })
@@ -15,11 +15,12 @@ const emit = defineEmits<{ created: [channel: Channel] }>()
 const store = useGroups()
 const group = computed(() => store.group(props.groupId))
 
-const TYPES: { id: ChannelType; label: string; hint: string; icon: IconName; soon?: boolean }[] = [
+const ALL_TYPES: { id: ChannelType; label: string; hint: string; icon: IconName }[] = [
   { id: 'text', label: 'Văn bản', hint: 'Gửi tin nhắn, ảnh, tệp, ý kiến và chạy AI.', icon: 'hash' },
-  { id: 'voice', label: 'Thoại', hint: 'Họp nhanh bằng giọng nói và chia sẻ màn hình.', icon: 'volume', soon: !FEATURES.voice },
+  { id: 'voice', label: 'Thoại', hint: 'Họp nhanh bằng giọng nói và chia sẻ màn hình.', icon: 'volume' },
   { id: 'announcement', label: 'Thông báo', hint: 'Chỉ người quản lý kênh được đăng; mọi người cùng đọc.', icon: 'megaphone' },
 ]
+const TYPES = ALL_TYPES.filter((t) => !isHiddenChannel({ type: t.id }))
 
 const type = ref<ChannelType>('text')
 const name = ref('')
@@ -36,7 +37,7 @@ watch(open, (isOpen) => {
   type.value = 'text'
   name.value = ''
   topic.value = ''
-  category.value = props.categoryId ?? group.value?.categories[0]?.id ?? null
+  category.value = props.categoryId ?? categories.value[0]?.id ?? null
   isPrivate.value = false
   roles.value = []
   ai.value = true
@@ -44,6 +45,7 @@ watch(open, (isOpen) => {
   submitting.value = false
 })
 
+const categories = computed(() => (group.value ? shownCategories(group.value) : []))
 const preview = computed(() => normalizeChannelName(name.value, type.value))
 const roleOptions = computed(() => (group.value?.roles ?? []).filter((r) => !r.isDefault && !r.managed))
 
@@ -82,19 +84,18 @@ async function submit(): Promise<void> {
     <form id="channel-form" class="form" novalidate @submit.prevent="submit">
       <fieldset class="types">
         <legend class="ws-label">Loại kênh</legend>
-        <label v-for="t in TYPES" :key="t.id" class="type" :class="{ 'is-on': type === t.id, 'is-soon': t.soon }">
+        <label v-for="t in TYPES" :key="t.id" class="type" :class="{ 'is-on': type === t.id }">
           <input
             v-model="type"
             type="radio"
             name="ctype"
             :value="t.id"
-            :disabled="t.soon"
             class="visually-hidden"
             :data-test="`type-${t.id}`"
           />
           <span class="type__icon"><AppIcon :name="t.icon" :size="22" /></span>
           <span class="type__text">
-            <strong>{{ t.label }} <span v-if="t.soon" class="type__soon">Sắp có</span></strong>
+            <strong>{{ t.label }}</strong>
             <small>{{ t.hint }}</small>
           </span>
           <span class="type__radio" aria-hidden="true" />
@@ -122,7 +123,7 @@ async function submit(): Promise<void> {
           <label class="ws-label" for="c-cat">Danh mục</label>
           <select id="c-cat" v-model="category" class="ws-input">
             <option :value="null">Không có danh mục</option>
-            <option v-for="c in group?.categories ?? []" :key="c.id" :value="c.id">{{ c.name }}</option>
+            <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
           </select>
         </div>
       </div>
@@ -213,22 +214,6 @@ async function submit(): Promise<void> {
 .type:focus-within {
   outline: 2px solid var(--ws-accent);
   outline-offset: 2px;
-}
-
-.type.is-soon {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.type__soon {
-  margin-left: 0.25rem;
-  padding: 0.0625rem 0.4375rem;
-  border-radius: 999px;
-  background: var(--ws-accent-soft);
-  color: var(--ws-accent-text);
-  font-size: 0.625rem;
-  font-weight: 800;
-  vertical-align: middle;
 }
 
 .type__icon {
