@@ -1,3 +1,4 @@
+import { API_ORIGIN } from '@/features/auth/services/api'
 import { getClient } from '@/features/auth/services/supabaseAuthService'
 import { todayISO } from '../utils/format'
 
@@ -6,7 +7,7 @@ import { todayISO } from '../utils/format'
  * Không dùng apiFetch vì hàm đó đọc cả câu trả lời dạng JSON một lần.
  * ============================================================= */
 
-const API_BASE_URL = 'http://localhost:7000/api'
+const API_BASE_URL = `${API_ORIGIN}/api`
 
 export interface ChatTurn {
   role: 'user' | 'assistant'
