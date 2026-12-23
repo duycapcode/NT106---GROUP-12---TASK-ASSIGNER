@@ -24,14 +24,16 @@ public class TaskAnalysisController : ControllerBase
     private bool TryGetUserId(out Guid userId) =>
         Guid.TryParse(User.FindFirst("sub")?.Value, out userId);
 
-    /// <summary>Task nếu người gọi là thành viên project của task, ngược lại null (trả 404, không lộ task có tồn tại).</summary>
+    /// <summary>Xem phân tích cần đúng quyền như xem công việc: còn trong nhóm, không bị cấm, có VIEW_TASKS.</summary>
+    public static bool CanView(ProjectAccessContext? access) => access is not null && access.Has("VIEW_TASKS");
+
+    /// <summary>Task nếu người gọi được xem công việc của nhóm, ngược lại null (trả 404, không lộ task có tồn tại).</summary>
     private async Task<TaskItem?> FindAccessibleTask(int id, Guid me, CancellationToken ct)
     {
         var task = await _db.Tasks.FirstOrDefaultAsync(t => t.TaskId == id, ct);
         if (task is null) return null;
-        var isMember = await _db.ProjectMembers.AsNoTracking()
-            .AnyAsync(m => m.ProjectId == task.ProjectId && m.UserId == me, ct);
-        return isMember ? task : null;
+        var access = await ProjectAccess.LoadContextAsync(_db, task.ProjectId, me, lockMemberForShare: false, ct);
+        return CanView(access) ? task : null;
     }
 
     /// <summary>Kết quả phân tích gần nhất đã lưu, kèm cảnh báo/giải pháp theo dữ liệu hiện tại.
