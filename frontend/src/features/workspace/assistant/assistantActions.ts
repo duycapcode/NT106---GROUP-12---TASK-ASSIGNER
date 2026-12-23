@@ -304,7 +304,7 @@ function parseCreate(text: string, f: string, ctx: CommandContext, today: string
   return unknown ? { ok: true, command, note: unknownNote(unknown.value) } : { ok: true, command }
 }
 
-const unknownNote = (name: string) => `Mình không thấy ai tên "${name}" trong các nhóm của bạn. Bạn chọn người làm trên thẻ giúp mình nhé.`
+export const unknownNote = (name: string) => `Mình không thấy ai tên "${name}" trong các nhóm của bạn. Bạn chọn người làm trên thẻ giúp mình nhé.`
 
 const STATUS_WORDS: [RegExp, TaskStatus][] = [
   [/\b(xong|hoan thanh|hoan tat|done)\b/, 'done'],

@@ -342,6 +342,7 @@ onBeforeUnmount(() => {
               :people="assistant.assignable()"
               @confirm="(c) => assistant.confirmAction(m.id, c)"
               @cancel="assistant.cancelAction(m.id)"
+              @edit="(c) => assistant.editAction(m.id, c)"
             />
 
             <ul v-if="m.tasks?.length" class="asst-tasks">

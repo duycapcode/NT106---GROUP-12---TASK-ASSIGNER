@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { useTasks } from '../tasks/taskStore'
 import { PRIORITY_TEXT, STATUS_TEXT, type TaskCommand } from './assistantActions'
 import type { AssistantAction } from './useAssistant'
@@ -14,13 +14,16 @@ const props = defineProps<{
   action: AssistantAction
   people: { id: string; name: string }[]
 }>()
-const emit = defineEmits<{ confirm: [command: TaskCommand]; cancel: [] }>()
+const emit = defineEmits<{ confirm: [command: TaskCommand]; cancel: []; edit: [command: TaskCommand] }>()
 
 const store = useTasks()
 const editable = computed(() => props.action.state === 'pending' || props.action.state === 'error')
 
 // Bản nháp để sửa trên thẻ (sao từ lệnh trợ lý đọc được)
 const draft = reactive(JSON.parse(JSON.stringify(props.action.command)) as TaskCommand)
+
+// Báo lại những gì sửa tay trên thẻ, để nhắn "tạo đi" cũng dùng đúng bản đã sửa
+watch(draft, () => editable.value && emit('edit', JSON.parse(JSON.stringify(draft)) as TaskCommand))
 
 const priorities = Object.entries(PRIORITY_TEXT) as [TaskPriority, string][]
 const statuses = Object.entries(STATUS_TEXT) as [TaskStatus, string][]
