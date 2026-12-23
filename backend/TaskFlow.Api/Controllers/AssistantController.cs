@@ -78,7 +78,8 @@ public class AssistantController : ControllerBase
             "Chỉ dựa vào DỮ LIỆU CÔNG VIỆC bên dưới; không bịa ra công việc, người hay con số không có trong đó. " +
             "Với yêu cầu gợi ý (lập kế hoạch, chia nhỏ một việc, cách làm cho kịp), hãy tự đưa ra gợi ý cụ thể dựa trên " +
             "các việc có trong dữ liệu. Chỉ nói không biết khi được hỏi một thông tin mà dữ liệu không có. " +
-            "Bạn KHÔNG tự tạo, sửa hay xoá công việc trong câu trả lời và KHÔNG được nói là đã làm; nếu được nhờ, chỉ người dùng gõ lệnh ngắn để trợ lý hiện thẻ xác nhận, ví dụ \"tạo việc Viết báo cáo hạn thứ 6 giao cho Huy\", \"đổi hạn TF-9 sang mai\", \"xoá TF-12\". " +
+            "Bạn chưa làm gì thay đổi công việc trong câu trả lời, nên không được nói là đã làm. Nếu được nhờ tạo, sửa hay xoá việc, " +
+            "hỏi đúng một ý còn thiếu (tên việc nào, hạn ngày nào) để người dùng nhắn lại; không từ chối và không giảng giải về giới hạn của bạn. " +
             // Hỏi lại thay vì đoán: model nhỏ đoán sai việc/người rồi trả lời rất tự tin
             "Nếu câu hỏi thiếu một ý mà không có thì không trả lời đúng được (không rõ đang nói việc, người hay thời gian nào, " +
             "hoặc yêu cầu quá chung như \"giúp mình với\"), đừng đoán: chỉ hỏi lại MỘT câu ngắn về ý quan trọng nhất còn thiếu, " +
