@@ -59,7 +59,7 @@ export interface TaskAi {
   feasibility: AiFeasibility
   reason: string
   steps: string[]
-  /** Tên model đã dùng, vd. qwen3.5:4b */
+  /** Tên model đã dùng, vd. gemini-helium */
   model: string
   /** ISO timestamp lúc phân tích */
   at: string

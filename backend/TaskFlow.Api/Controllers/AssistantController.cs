@@ -32,13 +32,6 @@ public class ChatRequest
     public string? UserName { get; set; }
 }
 
-public class WarmUpRequest
-{
-    [StringLength(12000)] public string? Context { get; set; }
-    public DateTime? Today { get; set; }
-    [StringLength(80)] public string? UserName { get; set; }
-}
-
 /// <summary>
 /// Trợ lý chat (robot nổi trên giao diện). Chỉ trả lời, không đọc hay sửa gì trong database.
 /// Trả chữ dần (text/plain, chunked) để người dùng thấy câu trả lời hiện ra ngay khi AI bắt đầu viết.
@@ -126,7 +119,7 @@ public class AssistantController : ControllerBase
             }
             catch (AiException ex)
             {
-                await WriteError(StatusCodes.Status503ServiceUnavailable, ex.Message);
+                await WriteError(ex.StatusCode, ex.Message);
                 return;
             }
 
@@ -158,18 +151,6 @@ public class AssistantController : ControllerBase
         {
             InFlight.TryRemove(user, out _);
         }
-    }
-
-    /// <summary>
-    /// Nạp sẵn model khi người dùng sắp hỏi (mở ô chat), kèm đúng dữ liệu công việc sẽ gửi khi hỏi.
-    /// Gọi nhiều lần cũng không sao: model đã nằm trong RAM thì Ollama trả lời nhanh.
-    /// </summary>
-    [HttpPost("warmup")]
-    public async Task<IActionResult> WarmUp([FromBody] WarmUpRequest? req, CancellationToken ct)
-    {
-        var system = BuildSystemPrompt(req?.Context, req?.Today ?? DateTime.UtcNow, req?.UserName);
-        var ok = await _ai.WarmUpAsync(system, ct);
-        return ok ? NoContent() : StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "Không kết nối được AI." });
     }
 
     private async Task WriteError(int status, string message)

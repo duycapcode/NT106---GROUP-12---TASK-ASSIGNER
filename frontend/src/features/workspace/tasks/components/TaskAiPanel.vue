@@ -156,7 +156,7 @@ async function addAll(): Promise<void> {
       AI đang tự phân tích việc này, kết quả sẽ hiện ở đây sau ít giây.
     </p>
     <p v-if="busy" class="ai__hint" role="status" data-test="ai-busy">
-      AI đang đọc việc này. Model chạy trên máy có thể mất đến 1 phút; bạn có thể đóng ngăn này, kết quả vẫn được lưu lại.
+      AI đang đọc việc này. Bạn có thể đóng ngăn này, kết quả vẫn được lưu lại.
     </p>
     <p v-else-if="!ai && !error" class="ai__hint">AI ước lượng thời gian, đánh giá khả năng kịp hạn chót, gợi ý các bước làm và giải pháp cho khó khăn có thể gặp.</p>
 

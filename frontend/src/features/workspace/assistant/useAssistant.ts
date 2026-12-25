@@ -13,7 +13,7 @@ import type { AiStage } from './aiProgress'
 import { PRIORITY_TEXT, STATUS_TEXT, dueText, fold, looksLikeCommand, parseCommand, unwrap, type CommandContext, type CreateCommand, type TaskChanges, type TaskCommand } from './assistantActions'
 import type { Task } from '../types'
 import { agreement, amendCreate, askedIfDone, isCancel, pointsAt, saysDeleteIt, saysDone } from './assistantDialog'
-import { describeAssistantError, runAiCommand, streamChat, warmUp as requestWarmUp, type ChatTurn } from './assistantService'
+import { describeAssistantError, runAiCommand, streamChat, type ChatTurn } from './assistantService'
 
 /* =============================================================
  * Trạng thái cuộc trò chuyện với trợ lý. Đặt ở module nên chuyển trang
@@ -115,9 +115,6 @@ export function matchQuick(question: string): QuickKind | null {
 /** Hiện thay cho câu trả lời đầu khi nó không khớp dữ liệu, trong lúc chờ AI trả lời lại */
 export const RETRYING = 'Câu trả lời vừa rồi có chỗ chưa khớp dữ liệu, mình đang trả lời lại…'
 
-/** Nạp model lại sau mỗi khoảng này là đủ, vì backend giữ model trong RAM 30 phút. */
-export const WARMUP_EVERY_MS = 5 * 60 * 1000
-let lastWarmUp = 0
 
 /** Tin nhắn để gửi cho AI: bỏ lời chào và tin lỗi, chỉ lấy vài lượt gần nhất. */
 export function toTurns(list: AssistantMessage[]): ChatTurn[] {
@@ -486,17 +483,6 @@ export function useAssistant() {
     push({ role: 'bot', kind: 'quick', text: r.text, tasks: r.tasks })
   }
 
-  /** Báo backend nạp sẵn model (tối đa mỗi 5 phút một lần). */
-  function warmUp(): void {
-    if (!user.value || Date.now() - lastWarmUp < WARMUP_EVERY_MS) return
-    lastWarmUp = Date.now()
-    // Cùng dữ liệu sẽ gửi khi hỏi (thường chỉ việc của tôi) để model đọc quen trước
-    void requestWarmUp(
-      contextFor(false),
-      profile.value.displayName,
-    )
-  }
-
   async function askAi(question: string): Promise<void> {
     const q = question.trim().slice(0, 1500)
     if (!q || busy.value) return
@@ -543,7 +529,6 @@ export function useAssistant() {
       stage: 'reading', since: Date.now(),
       reading: sent ? `Đang đọc ${sent} công việc${includeTeam ? ' của nhóm' : ' của bạn'}…` : 'Đang đọc câu hỏi…',
     })
-    lastWarmUp = Date.now()
 
     busy.value = true
     const ac = new AbortController()
@@ -614,7 +599,6 @@ export function useAssistant() {
     busy.value = true
     const ac = new AbortController()
     controller.value = ac
-    lastWarmUp = Date.now()
     try {
       const r = await runAiCommand(q, history, ac.signal)
       if (r.command) {
@@ -657,14 +641,13 @@ export function useAssistant() {
   }
 
   return {
-    messages, busy, open, greeting, ensureGreeting, askQuick, askAi, warmUp, stop, clear,
+    messages, busy, open, greeting, ensureGreeting, askQuick, askAi, stop, clear,
     confirmAction, cancelAction, editAction, describe, assignable,
   }
 }
 
 /** Chỉ dùng trong test. */
 export function __resetAssistant(): void {
-  lastWarmUp = 0
   controller.value?.abort()
   messages.value = []
   busy.value = false

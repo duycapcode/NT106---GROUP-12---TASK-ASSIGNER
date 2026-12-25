@@ -1,15 +1,16 @@
 # TaskFlow Desktop
 
 App desktop (Electron) của TaskFlow. App chỉ là cửa sổ mở giao diện do **máy chủ TaskFlow chung**
-phục vụ; dữ liệu và AI đều chạy trên máy chủ, nên máy người dùng không cần cài Ollama hay .NET.
+phục vụ; máy chủ lo dữ liệu và gọi AI, nên máy người dùng không cần cài .NET hay có API key.
 
 ```
-[App desktop] ──http──▶ [Máy chủ: backend :7000 + giao diện + Ollama] ──▶ Supabase (DB, đăng nhập)
+[App desktop] ──http──▶ [Máy chủ: backend :7000 + giao diện] ──▶ Supabase (DB, đăng nhập)
+                                                         └──▶ Gemini API (AI)
 ```
 
 ## 1. Bật máy chủ (một máy trong nhóm)
 
-Cần: .NET 10, Node.js, [Ollama](https://ollama.com), chuỗi kết nối DB trong user-secrets như khi chạy backend thường.
+Cần: .NET 10, Node.js, API key của [Gemini](https://aistudio.google.com/apikey), chuỗi kết nối DB trong user-secrets như khi chạy backend thường.
 
 ```powershell
 cd frontend; npm install
@@ -18,14 +19,22 @@ cd ..\backend\TaskFlow.Api
 dotnet run --launch-profile server              # nghe ở 0.0.0.0:7000 cho cả mạng LAN
 ```
 
-Khi backend khởi động, AI tự chuẩn bị (`Services/OllamaStarter.cs`):
+### AI
 
-- Ollama chưa chạy thì tự chạy `ollama serve`.
-- Chưa có model (`Ai:Model`, mặc định `qwen3.5:4b`, khoảng 3,4 GB) thì tự tải ở lần đầu.
-- Nạp sẵn model vào RAM để câu hỏi đầu không phải chờ.
+AI gọi Gemini qua API. Lưu key trên máy chủ bằng user-secrets, **không ghi vào file trong kho code**:
 
-Xem trạng thái: <http://localhost:7000/api/ai/status> (`"ready": true` là AI đã sẵn sàng).
-Tắt tự động bằng `"Ai": { "AutoStart": false }`.
+```powershell
+cd backend\TaskFlow.Api
+dotnet user-secrets set "Ai:ApiKey" (Read-Host "Dan API key") | Out-Null
+```
+
+Khởi động lại backend rồi xem <http://localhost:7000/api/ai/status>: `"ready": true` là dùng được.
+
+- Model và địa chỉ API nằm trong mục `Ai` của `appsettings.json`. Nhà cung cấp khác có API kiểu OpenAI thì đổi `BaseUrl`,
+  `Model` và `ReasoningEffort` (để trống nếu model không hỗ trợ).
+- Câu hỏi, công việc và tin nhắn dùng để trả lời được gửi tới Google. Ở gói miễn phí, Google được dùng dữ liệu đó để cải
+  thiện sản phẩm, nên chỉ dùng dữ liệu thử.
+- Hết lượt gọi của gói thì app báo hết lượt; các câu tính từ dữ liệu (hạn, ai làm, đếm việc) vẫn trả lời được.
 
 Máy khác trong mạng muốn vào được thì mở cổng 7000 trên Windows Firewall (PowerShell quyền Admin):
 

@@ -70,7 +70,7 @@ describe('Dữ liệu công việc gửi cho AI', () => {
 describe('Thông báo lỗi', () => {
   it('đổi lỗi kỹ thuật thành câu dễ hiểu', () => {
     expect(describeGroupAiError(new Error('User chưa đăng nhập'))).toMatch(/đăng nhập tài khoản thật/)
-    expect(describeGroupAiError(new Error('API Error: 503 Service Unavailable'))).toMatch(/Ollama/)
+    expect(describeGroupAiError(new Error('API Error: 503 Service Unavailable'))).toMatch(/API key/)
     expect(describeGroupAiError(new Error('API Error: 409 Conflict'))).toMatch(/chờ chút/)
     expect(describeGroupAiError(new TypeError('Failed to fetch'))).toMatch(/backend/)
   })
@@ -128,7 +128,7 @@ describe('Trợ lý AI gọi AI thật', () => {
     g.sendMessage('g-launch', 'c-general', '@Trợ lý AI lập kế hoạch cho buổi demo')
     await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
     const reply = lastIn('c-general')
-    expect(reply.text).toMatch(/Ollama/)
+    expect(reply.text).toMatch(/API key/)
     expect(reply.text).toMatch(/mẫu có sẵn/)
     expect(reply.embed?.type).toBe('plan')
     expect(g.typing.value['c-general']).not.toContain(AI_BOT_ID)
@@ -175,7 +175,7 @@ describe('Hỏi AI về một tin nhắn (kiểu Meta AI)', () => {
     if (!asked.ok) throw new Error(asked.error)
     g.askAIAboutMessage(asked.value.id)
     await vi.waitFor(() => expect(lastIn('c-general').authorId).toBe(AI_BOT_ID))
-    expect(lastIn('c-general').text).toMatch(/Ollama/)
+    expect(lastIn('c-general').text).toMatch(/API key/)
 
     expect(g.canAskAI(lastIn('c-general'))).toBe(false)
     expect(g.askAIAboutMessage(lastIn('c-general').id).ok).toBe(false)

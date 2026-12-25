@@ -102,7 +102,9 @@ export function describeAiError(e: unknown): string {
     case 502:
       return 'AI trả lời sai định dạng. Hãy bấm phân tích lại.'
     case 503:
-      return 'Không kết nối được AI. Hãy mở Ollama (hoặc kiểm tra dịch vụ AI) rồi thử lại.'
+      return 'Chưa gọi được AI. Kiểm tra mạng và API key trên máy chủ rồi thử lại.'
+    case 429:
+      return 'Đã hết lượt gọi AI. Chờ một lát rồi thử lại.'
     default:
       return 'Không phân tích được lúc này. Hãy thử lại sau.'
   }

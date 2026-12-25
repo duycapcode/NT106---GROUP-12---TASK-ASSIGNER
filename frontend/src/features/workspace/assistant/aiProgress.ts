@@ -1,6 +1,6 @@
 /* =============================================================
  * Tiến độ của AI khi đang trả lời, để người hỏi thấy AI đang làm gì:
- * reading = đang đọc dữ liệu (model chạy CPU mất 10–30 giây trước chữ đầu tiên),
+ * reading = đang đọc dữ liệu,
  * writing = đang viết (chữ hiện dần), checking = đang soát với dữ liệu thật,
  * retrying = câu đầu có chỗ không khớp dữ liệu nên đang viết lại.
  * ============================================================= */

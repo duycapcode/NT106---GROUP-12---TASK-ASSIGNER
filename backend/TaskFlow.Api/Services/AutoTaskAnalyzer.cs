@@ -23,6 +23,9 @@ public sealed class AutoTaskAnalyzer(
     /// <summary>Việc phân tích lỗi: chờ 1 giờ mới thử lại, tránh gọi AI mãi cho một việc hỏng.</summary>
     private readonly ConcurrentDictionary<int, DateTime> _failedAt = new();
 
+    /// <summary>Hết lượt gọi API thì việc nền nghỉ 1 giờ, nhường lượt cho người dùng.</summary>
+    private DateTime _pausedUntil = DateTime.MinValue;
+
     /// <summary>Chỉ xét các việc tạo gần đây nhất, đủ cho nhóm sinh viên và giữ câu truy vấn nhẹ.</summary>
     public const int Window = 200;
 
@@ -30,7 +33,7 @@ public sealed class AutoTaskAnalyzer(
     {
         var opt = options.Value;
         if (!opt.AutoAnalyze) return;
-        await Task.Delay(TimeSpan.FromSeconds(20), stop);   // chờ Ollama khởi động và nạp model
+        await Task.Delay(TimeSpan.FromSeconds(20), stop);   // chờ kiểm tra xong API key
 
         while (!stop.IsCancellationRequested)
         {
@@ -38,7 +41,7 @@ public sealed class AutoTaskAnalyzer(
             try
             {
                 var idle = DateTime.UtcNow - AiClient.LastInteractiveUtc > TimeSpan.FromSeconds(opt.AutoAnalyzeIdleSeconds);
-                if (runtime.State is "ready" or "external" && idle) worked = await AnalyzeNextAsync(stop);
+                if (runtime.State == "ready" && idle && DateTime.UtcNow >= _pausedUntil) worked = await AnalyzeNextAsync(stop);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
@@ -49,7 +52,7 @@ public sealed class AutoTaskAnalyzer(
                 log.LogWarning(ex, "Tự phân tích công việc bị lỗi");
             }
             // Còn việc thì làm tiếp ngay (vẫn kiểm tra AI rảnh); hết việc thì nghỉ lâu hơn
-            await Task.Delay(TimeSpan.FromSeconds(worked ? 2 : 30), stop);
+            await Task.Delay(TimeSpan.FromSeconds(worked ? 15 : 30), stop);
         }
     }
 
@@ -94,6 +97,7 @@ public sealed class AutoTaskAnalyzer(
         catch (AiException ex)
         {
             _failedAt[next.TaskId] = DateTime.UtcNow;
+            if (ex.Failure == AiFailure.RateLimited) _pausedUntil = DateTime.UtcNow.AddHours(1);
             log.LogInformation("Tự phân tích TF-{TaskId} chưa được: {Error}", next.TaskId, ex.Message);
         }
         finally

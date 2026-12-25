@@ -11,7 +11,7 @@ public static class AiSetup
     {
         var services = builder.Services;
 
-        // AI (Ollama local hoặc API OpenAI-compatible, đổi trong mục "Ai" của cấu hình)
+        // AI qua API (mặc định Gemini, đổi trong mục "Ai" của cấu hình; API key đặt bằng user-secrets)
         services.Configure<AiOptions>(builder.Configuration.GetSection("Ai"));
         services.AddHttpClient<AiClient>((sp, http) =>
         {
@@ -24,10 +24,10 @@ public static class AiSetup
         services.AddScoped<GroupAssistant>();
         services.AddScoped<AiChannelBot>();
 
-        // Bật backend là có AI: tự chạy Ollama, tự tải model lần đầu (Services/OllamaStarter.cs)
+        // Thử API key lúc khởi động (Services/AiKeyCheck.cs)
         services.AddHttpClient();
         services.AddSingleton<AiRuntimeState>();
-        services.AddHostedService<OllamaStarter>();
+        services.AddHostedService<AiKeyCheck>();
         services.AddSingleton<AiGroupSettings>();        // nhóm nào tự bật hai phần chạy nền dưới đây
         services.AddHostedService<AutoTaskAnalyzer>();   // AI tự phân tích việc lúc rảnh
         services.AddHostedService<DeadlineDigest>();     // bot nhắc hạn hằng ngày trong kênh đã bật AI

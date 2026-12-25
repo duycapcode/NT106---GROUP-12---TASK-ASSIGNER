@@ -170,7 +170,6 @@ function toggle() {
 }
 
 function show() {
-  assistant.warmUp()
   assistant.ensureGreeting()
   open.value = true
   nextTick(() => {
@@ -237,7 +236,7 @@ function openTask(code: string) {
 
 const myOverdue = computed(() => assistant.greeting().myOverdue)
 const statusText = computed(() => {
-  if (!busy.value) return 'AI chạy trên máy · chỉ gợi ý'
+  if (!busy.value) return 'AI Gemini · đừng gửi thông tin riêng tư'
   const stage = messages.value[messages.value.length - 1]?.stage
   return stage ? progressLabel(stage) : 'Đang trả lời…'
 })
@@ -271,8 +270,6 @@ onBeforeUnmount(() => {
     title="Trợ lý TaskFlow · kéo để di chuyển, nhấn đúp để về góc"
     data-test="assistant-bot"
     @pointerdown="onPointerDown"
-    @pointerenter="assistant.warmUp()"
-    @focus="assistant.warmUp()"
     @dragstart.prevent
     @click="onClick"
     @dblclick="resetPosition"

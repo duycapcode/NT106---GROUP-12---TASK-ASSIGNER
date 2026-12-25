@@ -14,7 +14,7 @@ const AI: TaskAi = {
   feasibility: 'medium',
   reason: 'Còn 2 ngày.',
   steps: ['Cài thư viện', 'Làm form'],
-  model: 'qwen3.5:4b',
+  model: 'gemini-helium',
   at: '2026-12-16T03:00:00.000Z',
 }
 
@@ -28,7 +28,7 @@ beforeEach(() => {
 
 describe('AI phân tích: gọi API', () => {
   it('gửi tên, mô tả, hạn chót, hôm nay và số việc đang mở; trả về kết quả kèm thời điểm', async () => {
-    apiFetch.mockResolvedValue({ estimatedHours: 3.5, feasibility: 'high', reason: 'ok', steps: ['a', 'b', 'c'], model: 'qwen3.5:4b' })
+    apiFetch.mockResolvedValue({ estimatedHours: 3.5, feasibility: 'high', reason: 'ok', steps: ['a', 'b', 'c'], model: 'gemini-helium' })
     const task = s.tasks.value[0]
 
     const result = await analyzeTask(task, 6)
@@ -41,7 +41,7 @@ describe('AI phân tích: gọi API', () => {
     expect(body).toMatchObject({ title: task.title, dueDate: task.due, openTasks: 6 })
     expect(body.today).toMatch(/^\d{4}-\d{2}-\d{2}$/)
 
-    expect(result).toMatchObject({ estimatedHours: 3.5, feasibility: 'high', steps: ['a', 'b', 'c'], model: 'qwen3.5:4b' })
+    expect(result).toMatchObject({ estimatedHours: 3.5, feasibility: 'high', steps: ['a', 'b', 'c'], model: 'gemini-helium' })
     expect(Number.isNaN(Date.parse(result.at))).toBe(false)
   })
 
@@ -100,7 +100,7 @@ describe('AI phân tích: thông báo lỗi dễ hiểu', () => {
     [new Error('API Error: 400 Bad Request'), /chưa đủ thông tin/],
     [new Error('API Error: 409 Conflict'), /đang phân tích một việc khác/],
     [new Error('API Error: 502 Bad Gateway'), /sai định dạng/],
-    [new Error('API Error: 503 Service Unavailable'), /Ollama/],
+    [new Error('API Error: 503 Service Unavailable'), /API key/],
     [new Error('API Error: 500 Internal Server Error'), /thử lại sau/],
   ])('%s', (error, expected) => {
     expect(describeAiError(error)).toMatch(expected)

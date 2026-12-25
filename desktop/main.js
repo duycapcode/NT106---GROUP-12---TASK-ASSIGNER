@@ -1,5 +1,5 @@
 // App desktop TaskFlow: một cửa sổ mở giao diện do máy chủ TaskFlow chung phục vụ.
-// Máy chủ (backend + Ollama) lo dữ liệu và AI; app chỉ cần biết địa chỉ máy chủ.
+// Máy chủ (backend) lo dữ liệu và AI; app chỉ cần biết địa chỉ máy chủ.
 const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron')
 const fs = require('fs')
 const path = require('path')

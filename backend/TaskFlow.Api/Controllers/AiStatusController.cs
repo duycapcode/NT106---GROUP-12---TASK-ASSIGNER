@@ -15,5 +15,5 @@ public class AiStatusController(AiRuntimeState state) : ControllerBase
 {
     [HttpGet]
     public IActionResult Get() =>
-        Ok(new { app = "TaskFlow", ai = state.State, ready = state.State is "ready" or "external", detail = state.Detail });
+        Ok(new { app = "TaskFlow", ai = state.State, ready = state.State == "ready", detail = state.Detail });
 }

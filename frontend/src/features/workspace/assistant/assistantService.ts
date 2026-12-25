@@ -72,25 +72,6 @@ export async function streamChat({ messages, context, userName, signal, onChunk 
   if (rest) onChunk(rest)
 }
 
-/**
- * Nhờ backend nạp sẵn model vào RAM (khoảng 20 giây trên CPU) trong lúc người dùng còn đang đọc
- * hay gõ câu hỏi. Không chờ, không báo lỗi: hỏng thì câu hỏi đầu chỉ chậm hơn thôi.
- */
-export async function warmUp(context: string, userName: string): Promise<void> {
-  try {
-    const { data } = await getClient().auth.getSession()
-    const token = data.session?.access_token
-    if (!token) return
-    await fetch(`${API_BASE_URL}/ai/warmup`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ context, today: todayISO(), userName }),
-    })
-  } catch {
-    /* bỏ qua */
-  }
-}
-
 /** Đổi lỗi thành câu người dùng đọc hiểu được. */
 export function describeAssistantError(e: unknown): string {
   if (e instanceof AssistantError) {
@@ -102,7 +83,9 @@ export function describeAssistantError(e: unknown): string {
       case 409:
         return 'Mình đang trả lời câu trước của bạn, chờ chút nhé.'
       case 503:
-        return 'Không kết nối được AI. Hãy mở Ollama rồi hỏi lại.'
+        return 'Chưa gọi được AI. Kiểm tra mạng và API key trên máy chủ rồi hỏi lại.'
+      case 429:
+        return 'Đã hết lượt gọi AI. Chờ một lát rồi hỏi lại, các nút hỏi nhanh vẫn dùng được.'
       case 400:
         return 'Câu hỏi chưa hợp lệ, hãy thử viết lại.'
     }

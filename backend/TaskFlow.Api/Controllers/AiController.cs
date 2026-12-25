@@ -87,7 +87,7 @@ public class AiController : ControllerBase
         }
         catch (AiException ex)
         {
-            return StatusCode(StatusCodes.Status502BadGateway, new { error = ex.Message });
+            return StatusCode(ex.StatusCode, new { error = ex.Message });
         }
         finally
         {

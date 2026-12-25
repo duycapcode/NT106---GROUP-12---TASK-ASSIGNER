@@ -1,5 +1,7 @@
 # Kiểm thử phần AI và kịch bản demo (bước 7)
 
+> Báo cáo này đo khi AI còn chạy trên máy bằng Ollama. Từ 25/12/2026 app gọi Gemini qua API, xem `desktop/README.md`.
+
 Ngày: 16/12/2026.
 
 ## Môi trường

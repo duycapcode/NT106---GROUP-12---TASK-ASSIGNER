@@ -7,8 +7,10 @@ namespace TaskFlow.Api.Services;
 
 public enum AiFailure
 {
-    /// <summary>Không gọi được AI: Ollama chưa mở, sai địa chỉ, hết thời gian, sai key...</summary>
+    /// <summary>Không gọi được AI: thiếu/sai API key, mất mạng, hết thời gian...</summary>
     Unavailable,
+    /// <summary>Hết lượt gọi của gói API (theo phút hoặc theo ngày).</summary>
+    RateLimited,
     /// <summary>AI trả lời nhưng sai định dạng, kể cả sau khi thử lại.</summary>
     BadOutput
 }
@@ -16,19 +18,25 @@ public enum AiFailure
 public class AiException : Exception
 {
     public AiFailure Failure { get; }
+    public int StatusCode => Failure switch { AiFailure.Unavailable => 503, AiFailure.RateLimited => 429, _ => 502 };
     public AiException(AiFailure failure, string message, Exception? inner = null) : base(message, inner) => Failure = failure;
 }
 
-/// <summary>Gọi model ngôn ngữ và trả về chuỗi JSON thô do model sinh ra.</summary>
+/// <summary>
+/// Gọi model ngôn ngữ qua API kiểu OpenAI (/chat/completions). Mặc định là Gemini; đổi nhà cung cấp chỉ cần
+/// đổi Ai:BaseUrl, Ai:Model, Ai:ReasoningEffort và API key.
+/// </summary>
 public class AiClient
 {
     private readonly HttpClient _http;
     private readonly AiOptions _opt;
+    private readonly ILogger? _log;
 
     public string ModelName => _opt.Model;
 
-    public AiClient(HttpClient http, IOptions<AiOptions> opt)
+    public AiClient(HttpClient http, IOptions<AiOptions> opt, ILogger<AiClient>? log = null)
     {
+        _log = log;
         _http = http;
         _opt = opt.Value;
     }
@@ -43,70 +51,65 @@ public class AiClient
             new { role = "user", content = user }
         };
 
-        string url;
-        object body;
-        if (_opt.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase))
+        using var res = await SendAsync(new Dictionary<string, object>
         {
-            url = $"{_opt.BaseUrl.TrimEnd('/')}/api/chat";
-            body = new
-            {
-                model = _opt.Model,
-                stream = false,
-                think = false,          // Qwen3.5 mặc định "suy nghĩ" rất dài, tắt để nhanh và ra JSON sạch
-                format = "json",
-                keep_alive = _opt.KeepAlive,   // giữ model trong RAM để lần gọi sau không phải nạp lại
-                options = new { temperature = 0.2, num_ctx = _opt.NumCtx },
-                messages
-            };
-        }
-        else
-        {
-            url = $"{_opt.BaseUrl.TrimEnd('/')}/chat/completions";
-            body = new
-            {
-                model = _opt.Model,
-                temperature = 0.2,
-                response_format = new { type = "json_object" },
-                messages
-            };
-        }
+            ["messages"] = messages,
+            ["temperature"] = 0.2,
+            ["response_format"] = new { type = "json_object" },
+        }, HttpCompletionOption.ResponseContentRead, ct);
+        return ParseToolReply(await res.Content.ReadAsStringAsync(ct)).Text;
+    }
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+    /// <summary>
+    /// Gửi một lời gọi /chat/completions. Mọi lỗi (thiếu key, sai key, hết lượt, mất mạng, hết giờ) đổi thành
+    /// <see cref="AiException"/> với câu báo không lộ nội dung phản hồi gốc; chi tiết chỉ ghi vào log máy chủ.
+    /// </summary>
+    private async Task<HttpResponseMessage> SendAsync(
+        Dictionary<string, object> body, HttpCompletionOption completion, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(_opt.ApiKey))
+            throw new AiException(AiFailure.Unavailable, AiRuntimeState.NoKey);
+
+        body["model"] = _opt.Model;
+        if (!string.IsNullOrEmpty(_opt.ReasoningEffort)) body["reasoning_effort"] = _opt.ReasoningEffort;
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_opt.BaseUrl.TrimEnd('/')}/chat/completions")
         {
             Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
         };
-        if (!string.IsNullOrEmpty(_opt.ApiKey))
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _opt.ApiKey);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _opt.ApiKey);
 
+        HttpResponseMessage res;
         try
         {
-            using var res = await _http.SendAsync(req, ct);
-            var text = await res.Content.ReadAsStringAsync(ct);
-            if (!res.IsSuccessStatusCode)
-                throw new AiException(AiFailure.Unavailable, $"AI trả về mã {(int)res.StatusCode}: {Truncate(text, 300)}");
-
-            using var doc = JsonDocument.Parse(text);
-            var root = doc.RootElement;
-            var content = _opt.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase)
-                ? root.GetProperty("message").GetProperty("content").GetString()
-                : root.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
-
-            return content ?? "";
+            res = await _http.SendAsync(req, completion, ct);
         }
-        catch (AiException) { throw; }
         catch (HttpRequestException ex)
         {
-            throw new AiException(AiFailure.Unavailable, $"Không kết nối được AI tại {_opt.BaseUrl}. Ollama đã chạy chưa?", ex);
+            throw new AiException(AiFailure.Unavailable, "Không kết nối được dịch vụ AI. Kiểm tra mạng của máy chủ.", ex);
         }
         catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
         {
             throw new AiException(AiFailure.Unavailable, $"AI không trả lời trong {_opt.TimeoutSeconds} giây.", ex);
         }
-        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        if (res.IsSuccessStatusCode) return res;
+
+        using (res)
         {
-            throw new AiException(AiFailure.Unavailable, "Phản hồi của AI không đúng cấu trúc mong đợi.", ex);
+            var text = await res.Content.ReadAsStringAsync(ct);
+            _log?.LogWarning("AI trả về mã {Status}: {Body}", (int)res.StatusCode, Truncate(text, 500));
+            throw FailureFor((int)res.StatusCode, text);
         }
     }
+
+    /// <summary>Đổi mã lỗi của nhà cung cấp thành lỗi dễ hiểu. Gemini báo sai key bằng mã 400.</summary>
+    public static AiException FailureFor(int status, string body) => status switch
+    {
+        429 => new(AiFailure.RateLimited, "Đã hết lượt gọi AI của gói hiện tại. Chờ một lát rồi thử lại."),
+        401 or 403 => new(AiFailure.Unavailable, "API key của AI không hợp lệ hoặc không có quyền."),
+        400 when body.Contains("API key", StringComparison.OrdinalIgnoreCase) || body.Contains("API_KEY", StringComparison.Ordinal)
+            => new(AiFailure.Unavailable, "API key của AI không hợp lệ hoặc không có quyền."),
+        _ => new(AiFailure.Unavailable, $"Dịch vụ AI đang lỗi (mã {status})."),
+    };
 
     private static readonly AsyncLocal<bool> Background = new();
 
@@ -130,40 +133,6 @@ public class AiClient
         if (!Background.Value) LastInteractiveUtc = DateTime.UtcNow;
     }
 
-    private bool IsOllama => _opt.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Nạp sẵn model vào RAM (Ollama) để câu hỏi đầu tiên không phải chờ. Cho model đọc luôn
-    /// lời dặn kèm dữ liệu công việc rồi sinh đúng 1 token: lần đọc prompt dài đầu tiên sau khi nạp
-    /// luôn chậm gấp mấy lần, nên để nó xảy ra lúc người dùng còn đang gõ câu hỏi.
-    /// Trả về false nếu không gọi được; API ngoài thì không cần làm gì.
-    /// </summary>
-    public async Task<bool> WarmUpAsync(string systemPrompt, CancellationToken ct)
-    {
-        Touch();
-        if (!IsOllama) return true;
-        var body = new
-        {
-            model = _opt.Model, stream = false, think = false, keep_alive = _opt.KeepAlive,
-            options = new { temperature = 0.4, num_predict = 1, num_ctx = _opt.NumCtx },
-            messages = new[]
-            {
-                new { role = "system", content = systemPrompt },
-                new { role = "user", content = "Chào" }
-            }
-        };
-        try
-        {
-            using var res = await _http.PostAsync($"{_opt.BaseUrl.TrimEnd('/')}/api/chat",
-                new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"), ct);
-            return res.IsSuccessStatusCode;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-        {
-            return false;
-        }
-    }
-
     /// <summary>
     /// Mở một cuộc trò chuyện trả chữ dần. Lỗi kết nối được ném ra NGAY tại đây (trước khi có chữ nào),
     /// để controller còn trả được mã 503; sau đó đọc từng đoạn chữ qua kết quả trả về.
@@ -174,98 +143,42 @@ public class AiClient
         Touch();
         var msgs = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray();
         var limit = maxTokens ?? _opt.ChatMaxTokens;
-        string url;
-        object body;
-        if (IsOllama)
+        var res = await SendAsync(new Dictionary<string, object>
         {
-            url = $"{_opt.BaseUrl.TrimEnd('/')}/api/chat";
-            body = new { model = _opt.Model, stream = true, think = false, keep_alive = _opt.KeepAlive,
-                         options = new { temperature, num_predict = limit, num_ctx = _opt.NumCtx }, messages = msgs };
-        }
-        else
-        {
-            url = $"{_opt.BaseUrl.TrimEnd('/')}/chat/completions";
-            body = new { model = _opt.Model, stream = true, temperature, max_tokens = limit, messages = msgs };
-        }
-
-        var req = new HttpRequestMessage(HttpMethod.Post, url)
-        {
-            Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
-        };
-        if (!string.IsNullOrEmpty(_opt.ApiKey))
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _opt.ApiKey);
-
-        HttpResponseMessage res;
-        try
-        {
-            res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        }
-        catch (HttpRequestException ex)
-        {
-            req.Dispose();
-            throw new AiException(AiFailure.Unavailable, $"Không kết nối được AI tại {_opt.BaseUrl}. Ollama đã chạy chưa?", ex);
-        }
-        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
-        {
-            req.Dispose();
-            throw new AiException(AiFailure.Unavailable, $"AI không trả lời trong {_opt.TimeoutSeconds} giây.", ex);
-        }
-
-        if (!res.IsSuccessStatusCode)
-        {
-            var text = await res.Content.ReadAsStringAsync(ct);
-            res.Dispose();
-            req.Dispose();
-            throw new AiException(AiFailure.Unavailable, $"AI trả về mã {(int)res.StatusCode}: {Truncate(text, 300)}");
-        }
-
-        return ReadChunks(req, res, ct);
+            ["messages"] = msgs,
+            ["stream"] = true,
+            ["temperature"] = temperature,
+            ["max_tokens"] = limit + _opt.ThinkingTokens,
+        }, HttpCompletionOption.ResponseHeadersRead, ct);
+        return ReadChunks(res, ct);
     }
 
-    /// <summary>Ollama gửi mỗi dòng một JSON {"message":{"content":"..."},"done":false};
-    /// OpenAI-compatible gửi "data: {...choices[0].delta.content...}" và kết thúc bằng "data: [DONE]".</summary>
-    private async IAsyncEnumerable<string> ReadChunks(
-        HttpRequestMessage req, HttpResponseMessage res,
+    /// <summary>API gửi "data: {...choices[0].delta.content...}" và kết thúc bằng "data: [DONE]".</summary>
+    private static async IAsyncEnumerable<string> ReadChunks(
+        HttpResponseMessage res,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
-        using var _req = req;
         using var _res = res;
         await using var stream = await res.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
         while (await reader.ReadLineAsync(ct) is { } line)
         {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            var json = line;
-            if (!IsOllama)
-            {
-                if (!line.StartsWith("data:")) continue;
-                json = line[5..].Trim();
-                if (json == "[DONE]") yield break;
-            }
+            if (!line.StartsWith("data:")) continue;
+            var json = line[5..].Trim();
+            if (json == "[DONE]") yield break;
 
             string? piece = null;
-            var done = false;
             try
             {
                 using var doc = JsonDocument.Parse(json);
-                var root = doc.RootElement;
-                if (IsOllama)
-                {
-                    if (root.TryGetProperty("message", out var m) && m.TryGetProperty("content", out var c))
-                        piece = c.GetString();
-                    done = root.TryGetProperty("done", out var d) && d.ValueKind == JsonValueKind.True;
-                }
-                else if (root.TryGetProperty("choices", out var ch) && ch.GetArrayLength() > 0 &&
-                         ch[0].TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var c2))
-                {
-                    piece = c2.ValueKind == JsonValueKind.String ? c2.GetString() : null;
-                }
+                if (doc.RootElement.TryGetProperty("choices", out var ch) && ch.GetArrayLength() > 0 &&
+                    ch[0].TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var c))
+                    piece = c.ValueKind == JsonValueKind.String ? c.GetString() : null;
             }
             catch (JsonException) { continue; }   // bỏ qua dòng hỏng, không làm đứt cả câu trả lời
 
             if (!string.IsNullOrEmpty(piece)) yield return piece;
-            if (done) yield break;
         }
     }
 
@@ -286,7 +199,6 @@ public class AiClient
     /// <summary>
     /// Function calling: gửi kèm danh sách công cụ (JSON schema), model chọn công cụ và điền tham số.
     /// Trả về các lần gọi công cụ (tên + tham số dạng JSON) và chữ model viết nếu nó không gọi công cụ nào.
-    /// Ollama trả tham số dạng đối tượng, API kiểu OpenAI trả dạng chuỗi JSON: cả hai đều đổi về chuỗi JSON.
     /// </summary>
     public async Task<AiToolReply> ChatToolsAsync(
         IReadOnlyList<(string Role, string Content)> messages, IReadOnlyList<object> tools, CancellationToken ct)
@@ -294,72 +206,41 @@ public class AiClient
         Touch();
         AiProgress.Report("reading");
         var msgs = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray();
-        string url;
-        object body;
-        if (IsOllama)
+        using var res = await SendAsync(new Dictionary<string, object>
         {
-            url = $"{_opt.BaseUrl.TrimEnd('/')}/api/chat";
-            body = new
-            {
-                model = _opt.Model, stream = false, think = false, keep_alive = _opt.KeepAlive,
-                options = new { temperature = 0.1, num_predict = 300, num_ctx = _opt.NumCtx },
-                messages = msgs, tools
-            };
-        }
-        else
-        {
-            url = $"{_opt.BaseUrl.TrimEnd('/')}/chat/completions";
-            body = new { model = _opt.Model, temperature = 0.1, max_tokens = 300, messages = msgs, tools };
-        }
+            ["messages"] = msgs,
+            ["tools"] = tools,
+            ["temperature"] = 0.1,
+            ["max_tokens"] = 300 + _opt.ThinkingTokens,
+        }, HttpCompletionOption.ResponseContentRead, ct);
+        return ParseToolReply(await res.Content.ReadAsStringAsync(ct));
+    }
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, url)
-        {
-            Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
-        };
-        if (!string.IsNullOrEmpty(_opt.ApiKey))
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _opt.ApiKey);
-
+    /// <summary>Đọc choices[0].message: các lần gọi công cụ (nếu có) và chữ model viết.</summary>
+    public static AiToolReply ParseToolReply(string json)
+    {
         try
         {
-            using var res = await _http.SendAsync(req, ct);
-            var text = await res.Content.ReadAsStringAsync(ct);
-            if (!res.IsSuccessStatusCode)
-                throw new AiException(AiFailure.Unavailable, $"AI trả về mã {(int)res.StatusCode}: {Truncate(text, 300)}");
-            return ParseToolReply(text, IsOllama);
+            using var doc = JsonDocument.Parse(json);
+            var msg = doc.RootElement.GetProperty("choices")[0].GetProperty("message");
+            var calls = new List<AiToolCall>();
+            if (msg.TryGetProperty("tool_calls", out var tc) && tc.ValueKind == JsonValueKind.Array)
+                foreach (var c in tc.EnumerateArray())
+                {
+                    if (!c.TryGetProperty("function", out var f) || !f.TryGetProperty("name", out var n) || n.ValueKind != JsonValueKind.String)
+                        continue;
+                    var args = f.TryGetProperty("arguments", out var a)
+                        ? a.ValueKind == JsonValueKind.String ? a.GetString() ?? "{}" : a.GetRawText()
+                        : "{}";
+                    calls.Add(new AiToolCall(n.GetString()!, args));
+                }
+            var content = msg.TryGetProperty("content", out var ct) && ct.ValueKind == JsonValueKind.String ? ct.GetString() ?? "" : "";
+            return new AiToolReply(calls, content.Trim());
         }
-        catch (AiException) { throw; }
-        catch (HttpRequestException ex)
-        {
-            throw new AiException(AiFailure.Unavailable, $"Không kết nối được AI tại {_opt.BaseUrl}. Ollama đã chạy chưa?", ex);
-        }
-        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
-        {
-            throw new AiException(AiFailure.Unavailable, $"AI không trả lời trong {_opt.TimeoutSeconds} giây.", ex);
-        }
-        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
         {
             throw new AiException(AiFailure.BadOutput, "Phản hồi của AI không đúng cấu trúc mong đợi.", ex);
         }
-    }
-
-    /// <summary>Đọc phản hồi có tool_calls (Ollama: message.tool_calls, OpenAI: choices[0].message.tool_calls).</summary>
-    public static AiToolReply ParseToolReply(string json, bool ollama)
-    {
-        using var doc = JsonDocument.Parse(json);
-        var msg = ollama ? doc.RootElement.GetProperty("message") : doc.RootElement.GetProperty("choices")[0].GetProperty("message");
-        var calls = new List<AiToolCall>();
-        if (msg.TryGetProperty("tool_calls", out var tc) && tc.ValueKind == JsonValueKind.Array)
-            foreach (var c in tc.EnumerateArray())
-            {
-                if (!c.TryGetProperty("function", out var f) || !f.TryGetProperty("name", out var n) || n.ValueKind != JsonValueKind.String)
-                    continue;
-                var args = f.TryGetProperty("arguments", out var a)
-                    ? a.ValueKind == JsonValueKind.String ? a.GetString() ?? "{}" : a.GetRawText()
-                    : "{}";
-                calls.Add(new AiToolCall(n.GetString()!, args));
-            }
-        var content = msg.TryGetProperty("content", out var ct) && ct.ValueKind == JsonValueKind.String ? ct.GetString() ?? "" : "";
-        return new AiToolReply(calls, content.Trim());
     }
 
     private static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";

@@ -194,7 +194,9 @@ export function describeGroupAiError(e: unknown): string {
     case 502:
       return 'AI trả lời sai định dạng, bạn thử nhắc lại nhé.'
     case 503:
-      return 'Mình chưa kết nối được AI, hãy mở Ollama rồi thử lại.'
+      return 'Mình chưa gọi được AI, hãy kiểm tra mạng và API key trên máy chủ rồi thử lại.'
+    case 429:
+      return 'Mình đã hết lượt gọi AI, bạn chờ một lát rồi thử lại nhé.'
     default:
       return 'Mình chưa trả lời được lúc này.'
   }

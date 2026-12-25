@@ -157,7 +157,7 @@ public class DailyScanner
             {
                 (intro, var problem) = await TryWriteIntroAsync(name, list, ct);
                 if (intro is not null) aiWritten++;
-                // AI không chạy (Ollama tắt...) thì bỏ AI cho những người còn lại, khỏi chờ từng người
+                // AI không chạy (thiếu key, hết lượt...) thì bỏ AI cho những người còn lại, khỏi chờ từng người
                 if (problem is not null) aiProblem = problem;
             }
             var content = (intro ?? FallbackIntro(d)) + "\n\n" + list;
