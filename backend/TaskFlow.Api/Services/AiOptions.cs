@@ -6,7 +6,10 @@ public class AiOptions
     /// <summary>Địa chỉ API kiểu OpenAI. Gemini: https://generativelanguage.googleapis.com/v1beta/openai</summary>
     public string BaseUrl { get; set; } = "https://generativelanguage.googleapis.com/v1beta/openai";
 
-    public string Model { get; set; } = "gemini-helium";
+    public string Model { get; set; } = "gemini-3.5-flash-lite";
+
+    /// <summary>Model dùng thay khi model chính đang quá tải hoặc hết lượt (mỗi model có lượt riêng). Trống = không dùng.</summary>
+    public string FallbackModel { get; set; } = "gemini-helium";
 
     /// <summary>Mức suy nghĩ trước khi trả lời; "minimal" cho nhanh. Để trống nếu model không hỗ trợ tham số này.</summary>
     public string ReasoningEffort { get; set; } = "minimal";

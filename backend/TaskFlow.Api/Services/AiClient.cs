@@ -18,6 +18,8 @@ public enum AiFailure
 public class AiException : Exception
 {
     public AiFailure Failure { get; }
+    /// <summary>Model này đang quá tải hoặc hết lượt: thử model khác có thể được.</summary>
+    public bool TryOtherModel { get; init; }
     public int StatusCode => Failure switch { AiFailure.Unavailable => 503, AiFailure.RateLimited => 429, _ => 502 };
     public AiException(AiFailure failure, string message, Exception? inner = null) : base(message, inner) => Failure = failure;
 }
@@ -70,7 +72,21 @@ public class AiClient
         if (string.IsNullOrWhiteSpace(_opt.ApiKey))
             throw new AiException(AiFailure.Unavailable, AiRuntimeState.NoKey);
 
-        body["model"] = _opt.Model;
+        try
+        {
+            return await SendAsync(_opt.Model, body, completion, ct);
+        }
+        catch (AiException ex) when (ex.TryOtherModel && !string.IsNullOrEmpty(_opt.FallbackModel) && _opt.FallbackModel != _opt.Model)
+        {
+            _log?.LogInformation("{Model} chưa trả lời được, chuyển sang {Fallback}", _opt.Model, _opt.FallbackModel);
+            return await SendAsync(_opt.FallbackModel, body, completion, ct);
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(
+        string model, Dictionary<string, object> body, HttpCompletionOption completion, CancellationToken ct)
+    {
+        body["model"] = model;
         if (!string.IsNullOrEmpty(_opt.ReasoningEffort)) body["reasoning_effort"] = _opt.ReasoningEffort;
         using var req = new HttpRequestMessage(HttpMethod.Post, $"{_opt.BaseUrl.TrimEnd('/')}/chat/completions")
         {
@@ -104,7 +120,8 @@ public class AiClient
     /// <summary>Đổi mã lỗi của nhà cung cấp thành lỗi dễ hiểu. Gemini báo sai key bằng mã 400.</summary>
     public static AiException FailureFor(int status, string body) => status switch
     {
-        429 => new(AiFailure.RateLimited, "Đã hết lượt gọi AI của gói hiện tại. Chờ một lát rồi thử lại."),
+        429 => new(AiFailure.RateLimited, "Đã hết lượt gọi AI của gói hiện tại. Chờ một lát rồi thử lại.") { TryOtherModel = true },
+        >= 500 => new(AiFailure.Unavailable, "Dịch vụ AI đang quá tải. Chờ một lát rồi thử lại.") { TryOtherModel = true },
         403 when body.Contains("free tier", StringComparison.OrdinalIgnoreCase)
             => new(AiFailure.Unavailable, "API key đúng nhưng dự án của key không dùng được gói miễn phí. Xem dự án trong Google AI Studio."),
         413 => new(AiFailure.Unavailable, "Dữ liệu gửi kèm câu hỏi quá dài so với gói AI hiện tại."),

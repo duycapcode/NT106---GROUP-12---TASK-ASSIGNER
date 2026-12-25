@@ -30,6 +30,7 @@ dotnet user-secrets set "Ai:ApiKey" (Read-Host "Dan API key") | Out-Null
 
 Khởi động lại backend rồi xem <http://localhost:7000/api/ai/status>: `"ready": true` là dùng được.
 
+- Model chính quá tải hoặc hết lượt thì tự chuyển sang `FallbackModel`.
 - Model và địa chỉ API nằm trong mục `Ai` của `appsettings.json`. Nhà cung cấp khác có API kiểu OpenAI thì đổi `BaseUrl`,
   `Model` và `ReasoningEffort` (để trống nếu model không hỗ trợ).
 - Câu hỏi, công việc và tin nhắn dùng để trả lời được gửi tới Google. Ở gói miễn phí, Google được dùng dữ liệu đó để cải
