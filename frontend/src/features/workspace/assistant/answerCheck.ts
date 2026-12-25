@@ -40,6 +40,10 @@ const codesIn = (s: string) => [...new Set([...s.matchAll(/\bTF-?\s?(\d+)\b/gi)]
 const datesIn = (s: string) =>
   [...s.matchAll(/\b(\d{1,2})\/(\d{1,2})(?:\/\d{2,4})?\b/g)].map((m) => `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}`)
 
+/** Đầu dòng kế hoạch "- thứ Bảy 26/12: …": là ngày làm, không phải hạn của việc */
+const PLAN_DAY =
+  /^[\s\-•*]*(?:(?:hôm nay|ngày mai|ngày|thứ\s+\p{L}+|chủ nhật|t[2-7]|cn)[\s,(]*)*(\d{1,2}\/\d{1,2})(?:\/\d{2,4})?\)?\**\s*(?:\([^)\d]*\)\s*)?[:–-]/iu
+
 /** Cụm mã việc (có thể kèm tên trong ngoặc) rồi "do/của/giao cho" + tên người */
 const CODE_ITEM = String.raw`TF-?\s?\d+(?:\s*\([^)]*\))?`
 const OWNED = new RegExp(String.raw`((?:${CODE_ITEM}\s*(?:,|và)\s*)+${CODE_ITEM})\s+(?:đều\s+)?(?:do|của|thuộc về|giao cho)\s+([^.,;:!?\n]+)`, 'giu')
@@ -194,7 +198,14 @@ export function checkAnswer(inp: CheckInput): string[] {
     if (codes.length !== 1) continue
     const t = byCode.get(codes[0])
     if (!t) continue
-    for (const d of datesIn(clause)) {
+    const plan = PLAN_DAY.exec(clause)
+    if (plan) {
+      const day = datesIn(plan[1])[0]
+      // Người dùng tự nêu ngày xa hơn ("thi ngày 02/01") thì được xếp tới ngày đó
+      const askedLater = datesIn(inp.question).some((d) => daysLeft(day, d) >= 0)
+      if (!askedLater && daysLeft(inp.today, t.due) >= 0 && daysLeft(t.due, day) > 0) issues.push(`TF-${t.code} hạn ${t.due}, không xếp sang ${day}`)
+    }
+    for (const d of datesIn(plan ? clause.slice(plan[0].length) : clause)) {
       if (d !== t.due && d !== inp.today) issues.push(`hạn của TF-${t.code} là ${t.due}, không phải ${d}`)
     }
     const claim = t.status ? statusClaim(clause, t.status) : null

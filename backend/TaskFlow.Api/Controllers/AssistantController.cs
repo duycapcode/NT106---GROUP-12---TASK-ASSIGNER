@@ -53,6 +53,11 @@ public class AssistantController : ControllerBase
         _log = log;
     }
 
+    /// <summary>"thứ Sáu 25/12 (hôm nay), thứ Bảy 26/12, …": ghi sẵn để AI khỏi tính sai thứ khi chia lịch.</summary>
+    private static string UpcomingDays(DateTime today) =>
+        string.Join(", ", Enumerable.Range(0, 14).Select(i =>
+            GroupAssistant.DayLabel(today.AddDays(i)).Replace(",", "")[..^5] + (i == 0 ? " (hôm nay)" : "")));
+
     public static string BuildSystemPrompt(string? context, DateTime today, string? userName)
     {
         var who = string.IsNullOrWhiteSpace(userName) ? "người dùng" : userName.Trim();
@@ -61,8 +66,14 @@ public class AssistantController : ControllerBase
             "Bạn là Trợ lý TaskFlow, giúp " + who + " quản lý công việc nhóm. " +
             $"Hôm nay là {GroupAssistant.DayLabel(today)}; tuần này tới hết Chủ nhật {today.AddDays((7 - (int)today.DayOfWeek) % 7).ToString("dd/MM", CultureInfo.InvariantCulture)}. " +
             "Khi lập kế hoạch, việc ghi \"trong tuần này\" phải xếp trong tuần này và trước hạn, không để sang tuần sau. " +
+            $"Lịch các ngày tới: {UpcomingDays(today)}. " +
+            "Khi được nhờ lên kế hoạch hay chia lịch (ôn thi, làm báo cáo…): chia THEO NGÀY, mỗi ngày một dòng dạng \"- thứ Bảy 26/12: việc cụ thể làm trong ngày đó\", " +
+            "từ hôm nay (hoặc ngày được nêu) tới hạn. Câu hỏi có ghi ngày (vd. \"thi ngày 02/01\") thì hạn là ngày đó, chia tới sát ngày đó, không dừng ở hạn trong dữ liệu. " +
+            "Tối đa 9 dòng; dài hơn thì gộp vài ngày liền nhau vào một dòng. Mỗi dòng nói rõ làm phần nào, bước nào (vd. ôn lý thuyết, làm đề thử, xem lại chỗ sai), " +
+            "ngày sau khác ngày trước, không chỉ ghi lại tên việc và KHÔNG ghi mã việc trong các dòng ngày. Chỉ nói về đúng việc được hỏi; việc khác trễ hạn thì nhắc thêm tối đa một dòng. " +
+            "Chưa biết nội dung cụ thể (môn gì, phần nào) thì vẫn chia ngày trước, rồi cuối câu hỏi đúng một ý để chia kỹ hơn. " +
             // Ngắn để nhanh: CPU chỉ viết khoảng 10 token/giây, tiếng Việt có dấu tốn nhiều token
-            "Trả lời bằng tiếng Việt, thân thiện và NGẮN: tối đa 5 dòng. Xưng \"mình\", gọi \"bạn\"; không viết \"Thưa\". Không chào hỏi, không nhắc lại câu hỏi. " +
+            "Trả lời bằng tiếng Việt, thân thiện và NGẮN: tối đa 5 dòng (kế hoạch theo ngày thì tối đa 11 dòng). Xưng \"mình\", gọi \"bạn\"; không viết \"Thưa\". Không chào hỏi, không nhắc lại câu hỏi. " +
             "Khi liệt kê công việc, mỗi dòng một việc theo dạng: mã – tên ngắn – lý do trong vài chữ; " +
             "không chép nguyên dòng dữ liệu. " +
             "Khi nhắc tới một công việc, luôn ghi kèm mã của nó (ví dụ TF-128). " +

@@ -19,6 +19,9 @@ public static class AnswerCheck
     private static readonly Regex TaskLine = new(@"^\s*-\s*TF-(\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|.*\(hạn (\d{1,2}/\d{1,2})\)\s*\|\s*([^|]+?)\s*$", RegexOptions.Multiline);
     private static readonly Regex Code = new(@"\bTF-?\s?(\d+)\b", RegexOptions.IgnoreCase);
     private static readonly Regex Date = new(@"\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\b");
+    /// <summary>Đầu dòng kế hoạch "- thứ Bảy 26/12: …": là ngày làm, không phải hạn của việc.</summary>
+    private static readonly Regex PlanDay = new(
+        @"^[\s\-•*]*(?:(?:hôm nay|ngày mai|ngày|thứ\s+\p{L}+|chủ nhật|t[2-7]|cn)[\s,(]*)*(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\)?\**\s*(?:\([^)\d]*\)\s*)?[:–-]", RegexOptions.IgnoreCase);
     private static readonly Regex ClauseSplit = new(@"\n|(?<=[.;!?])\s+");
     private const string CodeItem = @"TF-?\s?\d+(?:\s*\([^)]*\))?";
     // Cụm mã việc (có thể kèm tên trong ngoặc) rồi "do/của/giao cho" + tên người
@@ -74,7 +77,15 @@ public static class AnswerCheck
         {
             var codes = Mentioned(clause);
             if (codes.Count != 1 || !byCode.TryGetValue(codes[0], out var t)) continue;
-            foreach (Match d in Date.Matches(clause))
+            var plan = PlanDay.Match(clause);
+            if (plan.Success && t.Due.Length > 0)
+            {
+                var day = Dd($"{plan.Groups[1].Value}/{plan.Groups[2].Value}");
+                // Người dùng tự nêu ngày xa hơn ("thi ngày 02/01") thì được xếp tới ngày đó
+                var askedLater = Date.Matches(question).Any(m => DaysLeft(day, Dd($"{m.Groups[1].Value}/{m.Groups[2].Value}")) >= 0);
+                if (!askedLater && DaysLeft(todayDd, t.Due) >= 0 && DaysLeft(t.Due, day) > 0) issues.Add($"TF-{t.Code} hạn {t.Due}, không xếp sang {day}");
+            }
+            foreach (Match d in Date.Matches(plan.Success ? clause[plan.Length..] : clause))
             {
                 var dd = Dd($"{d.Groups[1].Value}/{d.Groups[2].Value}");
                 if (t.Due.Length == 0) { if (dd != todayDd) issues.Add($"TF-{t.Code} chưa đặt hạn, không phải {dd}"); }
