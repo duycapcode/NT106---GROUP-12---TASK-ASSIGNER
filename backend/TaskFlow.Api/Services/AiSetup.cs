@@ -11,7 +11,7 @@ public static class AiSetup
     {
         var services = builder.Services;
 
-        // AI qua API (mặc định Gemini, đổi trong mục "Ai" của cấu hình; API key đặt bằng user-secrets)
+        // AI qua API (mặc định Groq, đổi trong mục "Ai" của cấu hình; API key đặt bằng user-secrets)
         services.Configure<AiOptions>(builder.Configuration.GetSection("Ai"));
         services.AddHttpClient<AiClient>((sp, http) =>
         {

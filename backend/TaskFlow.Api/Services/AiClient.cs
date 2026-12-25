@@ -23,7 +23,7 @@ public class AiException : Exception
 }
 
 /// <summary>
-/// Gọi model ngôn ngữ qua API kiểu OpenAI (/chat/completions). Mặc định là Gemini; đổi nhà cung cấp chỉ cần
+/// Gọi model ngôn ngữ qua API kiểu OpenAI (/chat/completions). Mặc định là Groq; đổi nhà cung cấp chỉ cần
 /// đổi Ai:BaseUrl, Ai:Model, Ai:ReasoningEffort và API key.
 /// </summary>
 public class AiClient
@@ -107,6 +107,7 @@ public class AiClient
         429 => new(AiFailure.RateLimited, "Đã hết lượt gọi AI của gói hiện tại. Chờ một lát rồi thử lại."),
         403 when body.Contains("free tier", StringComparison.OrdinalIgnoreCase)
             => new(AiFailure.Unavailable, "API key đúng nhưng dự án của key không dùng được gói miễn phí. Xem dự án trong Google AI Studio."),
+        413 => new(AiFailure.Unavailable, "Dữ liệu gửi kèm câu hỏi quá dài so với gói AI hiện tại."),
         401 or 403 => new(AiFailure.Unavailable, "API key của AI không hợp lệ hoặc không có quyền."),
         400 when body.Contains("API key", StringComparison.OrdinalIgnoreCase) || body.Contains("API_KEY", StringComparison.Ordinal)
             => new(AiFailure.Unavailable, "API key của AI không hợp lệ hoặc không có quyền."),

@@ -236,7 +236,7 @@ function openTask(code: string) {
 
 const myOverdue = computed(() => assistant.greeting().myOverdue)
 const statusText = computed(() => {
-  if (!busy.value) return 'AI Gemini · đừng gửi thông tin riêng tư'
+  if (!busy.value) return 'AI qua mạng · đừng gửi thông tin riêng tư'
   const stage = messages.value[messages.value.length - 1]?.stage
   return stage ? progressLabel(stage) : 'Đang trả lời…'
 })

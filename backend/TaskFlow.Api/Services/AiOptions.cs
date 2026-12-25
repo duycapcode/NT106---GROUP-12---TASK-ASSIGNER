@@ -3,16 +3,17 @@ namespace TaskFlow.Api.Services;
 /// <summary>Cấu hình AI, đọc từ mục "Ai" trong appsettings.json.</summary>
 public class AiOptions
 {
-    /// <summary>Địa chỉ API kiểu OpenAI. Gemini: https://generativelanguage.googleapis.com/v1beta/openai</summary>
-    public string BaseUrl { get; set; } = "https://generativelanguage.googleapis.com/v1beta/openai";
+    /// <summary>Địa chỉ API kiểu OpenAI. Groq: https://api.groq.com/openai/v1 —
+    /// Gemini: https://generativelanguage.googleapis.com/v1beta/openai (Model gemini-helium, ReasoningEffort minimal)</summary>
+    public string BaseUrl { get; set; } = "https://api.groq.com/openai/v1";
 
-    public string Model { get; set; } = "gemini-helium";
+    public string Model { get; set; } = "openai/gpt-oss-120b";
 
-    /// <summary>Mức suy nghĩ trước khi trả lời; "minimal" cho nhanh. Để trống nếu model không hỗ trợ tham số này.</summary>
-    public string ReasoningEffort { get; set; } = "minimal";
+    /// <summary>Mức suy nghĩ trước khi trả lời; "low" cho nhanh. Để trống nếu model không hỗ trợ tham số này.</summary>
+    public string ReasoningEffort { get; set; } = "low";
 
     /// <summary>API tính cả phần model suy nghĩ vào max_tokens, nên cộng thêm chừng này để câu trả lời không bị cụt.</summary>
-    public int ThinkingTokens { get; set; } = 1024;
+    public int ThinkingTokens { get; set; } = 600;
 
     /// <summary>AI tự phân tích việc chưa xong (chưa phân tích hoặc đã đổi nội dung) lúc rảnh, chỉ cho nhóm đã tự bật
     /// (AiGroupSettings). false = tắt trên cả máy chủ. Xem AutoTaskAnalyzer.</summary>
