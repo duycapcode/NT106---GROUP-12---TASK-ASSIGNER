@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using Microsoft.Extensions.Options;
 
 namespace TaskFlow.Api.Services;
@@ -23,48 +22,44 @@ public sealed class AiRuntimeState
 }
 
 /// <summary>
-/// Khi backend khởi động: thử API key bằng lời gọi xem danh sách model (không gửi dữ liệu của người dùng),
-/// để biết ngay key thiếu hay sai thay vì đợi người dùng hỏi mới lỗi.
+/// Khi backend khởi động: hỏi thử AI một câu ngắn (không có dữ liệu của người dùng), để biết ngay key thiếu, sai
+/// hay hết lượt. Xem danh sách model thì không đủ: Google trả lời được cả khi dự án không được phép gọi AI.
+/// Chưa được thì thử lại dần, nên sửa xong tài khoản là tự chạy; đổi key thì phải khởi động lại backend.
 /// </summary>
 public sealed class AiKeyCheck(
-    IOptions<AiOptions> options, IHttpClientFactory httpFactory, AiRuntimeState state, ILogger<AiKeyCheck> log) : BackgroundService
+    IOptions<AiOptions> options, IServiceScopeFactory scopes, AiRuntimeState state, ILogger<AiKeyCheck> log) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        var opt = options.Value;
-        if (string.IsNullOrWhiteSpace(opt.ApiKey))
+        if (string.IsNullOrWhiteSpace(options.Value.ApiKey))
         {
             state.Set("unavailable", AiRuntimeState.NoKey);
             log.LogWarning("{Detail}", state.Detail);
             return;
         }
-        // Mạng chập chờn lúc khởi động thì thử lại; key sai thì báo luôn
-        for (var wait = 5; !ct.IsCancellationRequested; wait = Math.Min(wait * 2, 300))
+        try
         {
-            try
+            for (var wait = 10; ; wait = Math.Min(wait * 2, 300))
             {
-                using var http = httpFactory.CreateClient();
-                http.Timeout = TimeSpan.FromSeconds(15);
-                using var req = new HttpRequestMessage(HttpMethod.Get, $"{opt.BaseUrl.TrimEnd('/')}/models");
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", opt.ApiKey);
-                using var res = await http.SendAsync(req, ct);
-                if (res.IsSuccessStatusCode)
+                try
                 {
-                    state.Set("ready", $"AI sẵn sàng ({opt.Model}).");
-                    log.LogInformation("AI sẵn sàng: {Model}", opt.Model);
+                    using var scope = scopes.CreateScope();
+                    using (AiClient.AsBackground())
+                        await scope.ServiceProvider.GetRequiredService<AiClient>().ChatTextAsync("Trả lời một từ.", "Chào", 10, ct);
+                    state.Set("ready", $"AI sẵn sàng ({options.Value.Model}).");
+                    log.LogInformation("{Detail}", state.Detail);
                     return;
                 }
-                state.Set("unavailable", AiClient.FailureFor((int)res.StatusCode, await res.Content.ReadAsStringAsync(ct)).Message);
-                log.LogWarning("Kiểm tra AI: {Detail}", state.Detail);
-                if ((int)res.StatusCode is >= 400 and < 429) return;
+                catch (Exception ex) when (ex is AiException or HttpRequestException or IOException)
+                {
+                    state.Set("unavailable", ex is AiException ? ex.Message : "Mất kết nối tới dịch vụ AI.");
+                    log.LogWarning("Kiểm tra AI: {Detail}", state.Detail);
+                }
+                await Task.Delay(TimeSpan.FromSeconds(wait), ct);
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-            {
-                if (ct.IsCancellationRequested) return;
-                state.Set("unavailable", "Không kết nối được dịch vụ AI. Kiểm tra mạng của máy chủ.");
-            }
-            try { await Task.Delay(TimeSpan.FromSeconds(wait), ct); }
-            catch (OperationCanceledException) { return; }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
     }
 }
