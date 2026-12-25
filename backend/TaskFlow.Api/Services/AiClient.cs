@@ -23,7 +23,7 @@ public class AiException : Exception
 }
 
 /// <summary>
-/// Gọi model ngôn ngữ qua API kiểu OpenAI (/chat/completions). Mặc định là Groq; đổi nhà cung cấp chỉ cần
+/// Gọi model ngôn ngữ qua API kiểu OpenAI (/chat/completions). Mặc định là Gemini; đổi nhà cung cấp chỉ cần
 /// đổi Ai:BaseUrl, Ai:Model, Ai:ReasoningEffort và API key.
 /// </summary>
 public class AiClient

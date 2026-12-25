@@ -9,7 +9,7 @@ public class TaskAiAnalysis
     public string? Feasibility { get; set; }        // high | medium | low
     public string? Reason { get; set; }
     public string? StepsJson { get; set; }          // mảng chuỗi dạng JSON: ["bước 1","bước 2"]
-    public string? Model { get; set; }              // model đã dùng, vd. openai/gpt-oss-120b
+    public string? Model { get; set; }              // model đã dùng, vd. gemini-helium
     public DateTime? CreatedAt { get; set; }
 
     public TaskItem Task { get; set; } = default!;
