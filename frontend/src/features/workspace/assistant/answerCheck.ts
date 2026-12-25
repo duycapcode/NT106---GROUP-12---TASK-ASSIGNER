@@ -121,6 +121,20 @@ export function timeClaim(clause: string, due: string, today: string, toSunday?:
   return null
 }
 
+const WEEKDAYS = ['chủ nhật', 'thứ hai', 'thứ ba', 'thứ tư', 'thứ năm', 'thứ sáu', 'thứ bảy']
+
+/** "thứ Sáu 01/02" khi 01/02 là thứ Hai: AI chép nhầm ngày lúc chia lịch. */
+export function wrongWeekdays(answer: string, today: string, toSunday: number): string[] {
+  const out: string[] = []
+  for (const m of answer.normalize('NFC').matchAll(/(chủ nhật|thứ (?:hai|ba|tư|năm|sáu|bảy))[\s,(]+(?:ngày\s+)?(\d{1,2}\/\d{1,2})(?!\d)/giu)) {
+    const day = datesIn(m[2])[0]
+    if (!day) continue
+    const real = WEEKDAYS[(((7 - toSunday + daysLeft(today, day)) % 7) + 7) % 7]
+    if (real !== m[1].toLowerCase()) out.push(`ngày ${day} là ${real}, không phải ${m[1].toLowerCase()}`)
+  }
+  return out
+}
+
 /** Danh sách lỗi đối chiếu được; rỗng = không thấy gì sai. */
 // "TF-157 là việc gấp nhất / của Huy / cần làm ngay": nói về việc, không phải tên việc
 const DESCRIBES = new RegExp(
@@ -171,6 +185,8 @@ export function checkAnswer(inp: CheckInput): string[] {
     const byTitle = [...keys].filter(([k, codes]) => codes.length === 1 && plain.includes(` ${k} `)).map(([, c]) => c[0])
     return [...new Set([...codesIn(text), ...byTitle])]
   }
+
+  if (inp.toSunday !== undefined) issues.push(...wrongWeekdays(inp.answer, inp.today, inp.toSunday))
 
   // 1. Mã việc không có trong dữ liệu
   for (const c of codesIn(inp.answer)) {
