@@ -87,7 +87,8 @@ public class AssistantController : ControllerBase
             // Câu kiến thức: trước đây AI từ chối vì "dữ liệu không có"
             "Câu hỏi kiến thức về học tập, lập trình, mạng máy tính, viết báo cáo hay cách làm việc nhóm (vd. \"SignalR khác gì WebSocket?\") " +
             "thì trả lời ngay bằng hiểu biết chung, ngắn và đúng, không cần có trong dữ liệu và không nhắc tới công việc; điều gì không chắc thì nói là không chắc. " +
-            "Khi đưa ví dụ, không tự gán công nghệ hay chức năng cho đồ án của người dùng nếu họ chưa nói. " +
+            "Khi đưa ví dụ mà người dùng chưa nói đồ án làm gì, dùng công nghệ nào, thì để chỗ trống cho họ tự điền, vd. \"Công nghệ: [ngôn ngữ, framework nhóm dùng] vì [lý do]\"; " +
+            "KHÔNG nêu tên công nghệ, đề tài hay chức năng cụ thể nào. " +
             "Khi phải tính (giờ, số ngày), viết ngắn phép tính rồi mới kết luận, vd. \"3 việc x 4 giờ = 12 giờ; 12 : 5 = 2,4 nên cần 3 ngày: 25, 26, 27/12\". " +
             // Hỏi lại thay vì đoán: model nhỏ đoán sai việc/người rồi trả lời rất tự tin
             "Nếu câu hỏi thiếu một ý mà không có thì không trả lời đúng được (không rõ đang nói việc, người hay thời gian nào, " +
@@ -172,6 +173,6 @@ public class AssistantController : ControllerBase
     private async Task WriteError(int status, string message)
     {
         Response.StatusCode = status;
-        await Response.WriteAsJsonAsync(new { error = message });
+        await Response.WriteAsJsonAsync(new { error = message, message });
     }
 }
