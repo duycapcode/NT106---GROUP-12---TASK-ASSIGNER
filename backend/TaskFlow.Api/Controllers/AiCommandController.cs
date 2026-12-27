@@ -40,8 +40,9 @@ public class AiCommandController(AiCommandService commands, ILogger<AiCommandCon
             var today = req.Today is { } d ? DateOnly.FromDateTime(d) : NotificationService.ToVietnamDate(DateTime.UtcNow);
             var history = req.History.Where(h => !string.IsNullOrWhiteSpace(h)).Select(h => h.Length > 300 ? h[..300] : h).ToList();
             var r = await commands.RunAsync(me, req.Text.Trim(), history, today, ct);
-            log.LogInformation("AI command: tool={Tool} ok={Ok} notCommand={None}", r.Tool, r.Command is not null, r.NotCommand);
-            return Ok(new { command = (object?)r.Command, reply = r.Reply, tool = r.Tool, notCommand = r.NotCommand, note = r.Note });
+            log.LogInformation("AI command: tool={Tool} ok={Ok} more={More} notCommand={None}", r.Tool, r.Command is not null, r.More.Count, r.NotCommand);
+            return Ok(new { command = (object?)r.Command, reply = r.Reply, tool = r.Tool, notCommand = r.NotCommand, note = r.Note,
+                more = r.More.Select(m => new { command = (object?)m.Command, reply = m.Reply, note = m.Note }) });
         }
         catch (AiException ex) when (ex.Failure == AiFailure.Unavailable)
         {

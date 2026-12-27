@@ -10,7 +10,7 @@ import { taskLabel } from '../tasks/taskNames'
 import { STATUS_LABELS } from '../data/constants'
 import { todayISO } from '../utils/format'
 import type { AiStage } from './aiProgress'
-import { PRIORITY_TEXT, STATUS_TEXT, dueText, fold, looksLikeCommand, parseCommand, unwrap, type CommandContext, type CreateCommand, type TaskChanges, type TaskCommand } from './assistantActions'
+import { PRIORITY_TEXT, STATUS_TEXT, dueText, fold, hasSeveral, looksLikeCommand, parseCommand, unwrap, type CommandContext, type CreateCommand, type TaskChanges, type TaskCommand } from './assistantActions'
 import type { Task } from '../types'
 import { agreement, amendCreate, askedIfDone, isCancel, pointsAt, saysDeleteIt, saysDone } from './assistantDialog'
 import { describeAssistantError, runAiCommand, streamChat, type ChatTurn } from './assistantService'
@@ -52,6 +52,8 @@ export interface AssistantAction {
   agreed?: boolean
   /** Việc vừa tạo / sửa xong, để hiểu các câu nói tiếp về nó */
   taskId?: string
+  /** Các thẻ sinh ra từ cùng một câu (nhờ nhiều việc): "làm đi" / "thôi" áp dụng cho cả nhóm thẻ */
+  batch?: number
 }
 
 /** Số tin gần nhất gửi kèm cho AI để nó hiểu ngữ cảnh (model nhỏ đọc prompt dài rất chậm). */
@@ -200,8 +202,11 @@ export function useAssistant() {
   /** Thẻ mới nhất trong vài lượt gần đây, nếu còn chờ. Không lùi về thẻ cũ hơn: "thôi" rồi "tạo đi" không được chạy thẻ khác */
   const pendingCard = () => {
     const card = [...messages.value.slice(-12)].reverse().find((m) => m.action)
-    return card && isWaiting(card) ? card : undefined
+    if (!card || isWaiting(card)) return card
+    return card.action?.state === 'done' ? batchOf(card).filter(isWaiting).pop() : undefined
   }
+  const batchOf = (card: AssistantMessage) =>
+    card.action?.batch === undefined ? [card] : messages.value.filter((m) => m.action?.batch === card.action?.batch)
 
   async function runPending(id: number): Promise<void> {
     const m = messages.value.find((x) => x.id === id)!
@@ -231,13 +236,13 @@ export function useAssistant() {
     const yes = agreement(q)
     if (yes === 'explicit' || (yes === 'bare' && pending && latest === pending)) {
       user()
-      if (pending) await runPending(pending.id)
+      if (pending) for (const m of batchOf(pending).filter(isWaiting)) await runPending(m.id)
       else say('Bạn muốn tạo việc gì? Nhắn tên việc, kèm hạn nếu có, ví dụ "ôn thi hạn thứ 7".', { asksTitle: emptyDraft() })
       return true
     }
     if (isCancel(q) && (pending || latest?.asksTitle)) {
       user()
-      if (pending) cancelAction(pending.id)
+      if (pending) batchOf(pending).filter(isWaiting).forEach((m) => cancelAction(m.id))
       say('Đã huỷ, mình chưa thay đổi gì.')
       return true
     }
@@ -318,6 +323,7 @@ export function useAssistant() {
         // Thẻ cũ đóng lại, thẻ mới hiện ngay dưới câu vừa nhắn
         pending.action = { ...pending.action, state: 'cancelled', note: 'Đã sửa, xem thẻ mới bên dưới.' }
         const card = pushAction(next.command, next.note)
+        if (pending.action.batch !== undefined) card.action = { ...card.action!, batch: pending.action.batch }
         if (agreed && !next.note) await runPending(card.id)
         return true
       }
@@ -409,7 +415,8 @@ export function useAssistant() {
   async function confirmAction(id: number, command: TaskCommand): Promise<void> {
     const m = messages.value.find((x) => x.id === id)
     if (!m?.action || m.action.state === 'running' || m.action.state === 'done') return
-    m.action = { command, state: 'running' }
+    const batch = m.action.batch
+    m.action = { command, state: 'running', batch }
     let note = ''
     let taskId: string | undefined
     let ok = false
@@ -457,7 +464,7 @@ export function useAssistant() {
       // Xoá được một phần: thẻ chỉ giữ các việc còn lại để bấm lại
       if (done && !ok) command = { kind: 'delete', taskIds: command.taskIds.filter((x) => !!store.taskById(x)) }
     }
-    m.action = { command, state: ok ? 'done' : 'error', note, taskId: ok ? taskId : undefined }
+    m.action = { command, state: ok ? 'done' : 'error', note, taskId: ok ? taskId : undefined, batch }
     m.text = ok ? note : `${describe(command)} Chưa làm được: ${note}`
   }
 
@@ -493,9 +500,11 @@ export function useAssistant() {
       tasks: store.tasks.value, projects: store.projects, me: store.meId.value, people: assignable(), today: todayISO(),
     }
     if (await followUp(q, ctx)) return
-    const cmd = parseCommand(q, ctx)
+    // Một câu nhờ nhiều việc: code chỉ đọc được một lệnh, để AI tách đủ
+    const several = store.remoteTasks.value && hasSeveral(q, ctx)
+    const cmd = several ? null : parseCommand(q, ctx)
     // Thiếu tên việc ("tạo việc mới hạn mai") hoặc câu viết tự do: nhờ AI chọn công cụ (function calling) trên máy chủ
-    const tryAi = store.remoteTasks.value && (cmd ? !cmd.ok && !!cmd.needsTitle : looksLikeCommand(q))
+    const tryAi = store.remoteTasks.value && (cmd ? !cmd.ok && !!cmd.needsTitle : several || looksLikeCommand(q))
     if (cmd && !tryAi) {
       push({ role: 'user', kind: 'user', text: q })
       if (cmd.ok) pushAction(cmd.command, cmd.note)
@@ -601,17 +610,29 @@ export function useAssistant() {
     controller.value = ac
     try {
       const r = await runAiCommand(q, history, ac.signal)
+      const more = r.more ?? []
+      const batch = more.some((m) => m.command) ? reply.id : undefined
+      const pushMore = () => {
+        for (const m of more) {
+          if (m.command) {
+            const card = pushAction(m.command, m.note ?? undefined)
+            card.action = { ...card.action!, batch }
+          } else if (m.reply) say(m.reply)
+        }
+      }
       if (r.command) {
         reply.kind = 'action'
         const command = withProject(r.command)
         reply.text = describe(command) + (r.note ? ` ${r.note}` : '')
-        reply.action = { command, state: 'pending' }
+        reply.action = { command, state: 'pending', batch }
+        pushMore()
         return true
       }
       if (r.reply) {
         reply.kind = 'quick'
         reply.text = r.reply
-        reply.asksTitle = draft
+        if (!more.length) reply.asksTitle = draft
+        pushMore()
         return true
       }
       // Không phải lệnh: bỏ tin tạm, để trợ lý trả lời như câu hỏi thường

@@ -21,7 +21,11 @@ public record CmdProject(int Id, string Name, IReadOnlyList<CmdPerson> Members);
 public record CmdTask(int Id, string Title, int ProjectId, Guid? AssigneeId, string Status, DateOnly? Due);
 
 /// <summary>Dữ liệu người dùng được thấy, để soát tham số model điền. Text = câu lệnh (kèm vài câu trước đó).</summary>
-public record CmdContext(Guid Me, DateOnly Today, string Text, IReadOnlyList<CmdProject> Projects, IReadOnlyList<CmdTask> Tasks);
+public record CmdContext(Guid Me, DateOnly Today, string Text, IReadOnlyList<CmdProject> Projects, IReadOnlyList<CmdTask> Tasks)
+{
+    /// <summary>Câu có nhiều lệnh: hạn của lệnh này không được lấy cho lệnh khác.</summary>
+    public bool Several { get; init; }
+}
 
 /// <summary>Lệnh đã soát, cùng khuôn với TaskCommand ở frontend (assistantActions.ts).</summary>
 public abstract record TaskCommandDto(string Kind);
@@ -35,6 +39,9 @@ public record DeleteTaskCommand(IReadOnlyList<string> TaskIds) : TaskCommandDto(
 /// </summary>
 public record AiCommandResult(TaskCommandDto? Command, string? Reply, string? Tool, bool NotCommand = false, string? Note = null)
 {
+    /// <summary>Các lệnh sau lệnh đầu, khi một câu nhờ nhiều việc: mỗi lệnh một thẻ hoặc một câu hỏi lại.</summary>
+    public IReadOnlyList<AiCommandResult> More { get; init; } = [];
+
     public static AiCommandResult Ask(string reply, string? tool = null) => new(null, reply, tool);
     public static AiCommandResult None() => new(null, null, null, NotCommand: true);
 }
@@ -90,7 +97,10 @@ public static class AiTaskTools
 
     public const string SystemPrompt =
         "Bạn điều khiển ứng dụng quản lý công việc TaskFlow bằng các công cụ được cung cấp. " +
-        "Đọc YÊU CẦU của người dùng: nếu họ nhờ tạo, sửa, giao hay xoá công việc thì gọi ĐÚNG MỘT công cụ phù hợp. " +
+        "Đọc YÊU CẦU của người dùng: nếu họ nhờ tạo, sửa, giao hay xoá công việc thì gọi công cụ phù hợp. " +
+        "Một yêu cầu gọi MỘT lần; câu nhờ nhiều việc thì gọi đủ mỗi việc một lần trong cùng câu trả lời, không bỏ sót và không tự thêm " +
+        "(vd. 'tạo việc A và việc B, hạn mai' → hai lần create_task, cả hai có due 'mai'; 'xong A rồi giao B cho An' → update_task và assign_task). " +
+        "Xoá nhiều việc thì gọi delete_task một lần với đủ các việc. Một tên việc có chữ 'và' ('mua bánh và nước') vẫn là một việc. " +
         "Chỉ dùng mã việc, tên việc, tên người, tên nhóm có trong YÊU CẦU hoặc DỮ LIỆU; không bịa, không tự thêm. " +
         "Tham số due: chép nguyên cụm chữ người dùng nói về hạn, không tự tính ra ngày. " +
         "Thiếu ý bắt buộc (không biết tên việc, việc nào, giao cho ai) hoặc có nhiều việc/người khớp thì gọi ask_user. " +
@@ -101,8 +111,11 @@ public static class AiTaskTools
 
     /* ---------------- Soát lời gọi công cụ ---------------- */
 
-    /// <summary>Soát lời gọi công cụ đầu tiên của model với dữ liệu thật. Xem AiCommandResult.</summary>
-    /// <summary>text: chữ model trả lời khi không gọi công cụ nào.</summary>
+    /// <summary>Số lệnh tối đa trong một câu.</summary>
+    public const int MaxCommands = 8;
+
+    /// <summary>Soát các lời gọi công cụ của model với dữ liệu thật; lệnh đầu là kết quả chính, các lệnh sau nằm trong More.
+    /// text: chữ model trả lời khi không gọi công cụ nào.</summary>
     public static AiCommandResult Validate(IReadOnlyList<AiToolCall> calls, CmdContext ctx, string text = "")
     {
         // Không gọi công cụ mà cũng không báo KHÔNG_PHẢI_LỆNH: model hỏi lại bằng chữ. Hỏi bằng câu cố định,
@@ -111,7 +124,42 @@ public static class AiTaskTools
             return string.IsNullOrWhiteSpace(text) || Plain(text).Replace('_', ' ').Contains("khong phai lenh")
                 ? AiCommandResult.None()
                 : AiCommandResult.Ask("Mình chưa rõ bạn muốn làm gì với việc nào. Ghi tên việc và điều cần đổi giúp mình, ví dụ dời hạn việc \"Viết báo cáo\" sang thứ 6.");
-        var call = calls[0];
+        if (calls.Count == 1) return ValidateOne(calls[0], ctx);
+
+        var results = new List<AiCommandResult>();
+        foreach (var call in calls.Take(MaxCommands))
+        {
+            var r = ValidateOne(call, ctx with { Several = true });
+            // "đánh dấu xong TF-9 rồi giao TF-9 cho An": hai lần sửa cùng một việc gộp vào một thẻ
+            if (r.Command is UpdateTaskCommand u)
+            {
+                var same = results.FindIndex(x => x.Command is UpdateTaskCommand o && o.TaskId == u.TaskId);
+                if (same >= 0)
+                {
+                    var merged = new Dictionary<string, object?>(((UpdateTaskCommand)results[same].Command!).Changes);
+                    foreach (var (k, v) in u.Changes) merged[k] = v;
+                    results[same] = results[same] with { Command = new UpdateTaskCommand(u.TaskId, merged) };
+                    continue;
+                }
+            }
+            if (results.Any(x => Same(x, r))) continue;
+            results.Add(r);
+        }
+        if (calls.Count > MaxCommands)
+            results.Add(AiCommandResult.Ask($"Mỗi lần mình làm tối đa {MaxCommands} yêu cầu, còn {calls.Count - MaxCommands} yêu cầu sau bạn nhắn tiếp giúp mình nhé."));
+        return results[0] with { More = results.Skip(1).ToList() };
+    }
+
+    private static bool Same(AiCommandResult a, AiCommandResult b) => a.Reply == b.Reply && (a.Command, b.Command) switch
+    {
+        (null, null) => true,
+        (CreateTaskCommand x, CreateTaskCommand y) => x == y,
+        (DeleteTaskCommand x, DeleteTaskCommand y) => x.TaskIds.SequenceEqual(y.TaskIds),
+        _ => false,
+    };
+
+    private static AiCommandResult ValidateOne(AiToolCall call, CmdContext ctx)
+    {
         JsonElement args;
         try
         {
@@ -134,10 +182,7 @@ public static class AiTaskTools
             AskUser => ValidateAsk(args),
             _ => AiCommandResult.Ask("Mình chỉ tạo, sửa, giao hoặc xoá công việc được thôi. Bạn nói lại yêu cầu giúp mình nhé."),
         };
-        result = result with { Tool = call.Name };
-        return calls.Count > 1 && result.Command is not null
-            ? result with { Note = "Mình làm yêu cầu đầu tiên trước, phần còn lại bạn nhắn tiếp nhé." }
-            : result;
+        return result with { Tool = call.Name };
     }
 
     private static AiCommandResult ValidateAsk(JsonElement a)
@@ -171,7 +216,7 @@ public static class AiTaskTools
 
         var due = "";
         var dueArg = Arg(a, "due");
-        if (!string.IsNullOrWhiteSpace(dueArg) || HasDuePhrase(ctx.Text))
+        if (!string.IsNullOrWhiteSpace(dueArg) || !ctx.Several && HasDuePhrase(ctx.Text))
         {
             var (date, problem) = ReadDue(dueArg, ctx);
             if (problem is not null) return AiCommandResult.Ask(problem);
@@ -370,7 +415,7 @@ public static class AiTaskTools
     {
         var said = LastLine(ctx.Text);
         var date = ParseDue(phrase ?? "", ctx.Today);
-        var fromText = ParseDue(said, ctx.Today);
+        var fromText = ctx.Several ? null : ParseDue(said, ctx.Today);
         if (fromText is not null && (date is null || Regex.IsMatch((phrase ?? "").Trim(), @"^\d{4}-\d{2}-\d{2}$"))) date = fromText;
         if (date is null)
             return string.IsNullOrWhiteSpace(phrase) && fromText is null

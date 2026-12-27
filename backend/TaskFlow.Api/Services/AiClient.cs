@@ -231,7 +231,7 @@ public class AiClient
             ["messages"] = msgs,
             ["tools"] = tools,
             ["temperature"] = 0.1,
-            ["max_tokens"] = 300 + _opt.ThinkingTokens,
+            ["max_tokens"] = 700 + _opt.ThinkingTokens,
         }, HttpCompletionOption.ResponseContentRead, ct);
         return ParseToolReply(await res.Content.ReadAsStringAsync(ct));
     }

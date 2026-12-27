@@ -1,5 +1,5 @@
 import { API_ORIGIN, apiFetch } from '@/features/auth/services/api'
-import { toTaskCommand, type ServerCommandResult } from './assistantActions'
+import { toTaskCommand, type ServerCommandItem, type ServerCommandResult } from './assistantActions'
 import { getClient } from '@/features/auth/services/supabaseAuthService'
 import { todayISO } from '../utils/format'
 
@@ -113,7 +113,12 @@ export async function runAiCommand(text: string, history: string[], signal?: Abo
     if (/đăng nhập|login|session/i.test(String((e as Error)?.message))) throw new AssistantError('login')
     throw e
   }
+  const str = (v: unknown) => (typeof v === 'string' ? v : null)
+  const more = (Array.isArray(res?.more) ? (res.more as Record<string, unknown>[]) : [])
+    .map<ServerCommandItem>((m) => ({ command: toTaskCommand(m?.command), reply: str(m?.reply), note: str(m?.note) }))
+    .filter((m) => m.command || m.reply)
   return {
+    more,
     command: toTaskCommand(res?.command),
     reply: typeof res?.reply === 'string' ? res.reply : null,
     tool: typeof res?.tool === 'string' ? res.tool : null,

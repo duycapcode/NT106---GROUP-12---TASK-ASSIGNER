@@ -451,12 +451,43 @@ export function looksLikeCommand(question: string): boolean {
   return ACTION_RE.test(f) && (TASK_WORD_RE.test(f) || /(^|\s)(giao|phan cong|xoa|gia han|danh dau)\b/.test(f))
 }
 
+/** Các lệnh sau lệnh đầu, khi một câu nhờ nhiều việc */
+export interface ServerCommandItem {
+  command: TaskCommand | null
+  reply: string | null
+  note: string | null
+}
+
 export interface ServerCommandResult {
+  more?: ServerCommandItem[]
   command: TaskCommand | null
   reply: string | null
   tool: string | null
   notCommand: boolean
   note: string | null
+}
+
+const JOIN = String.raw`(?:(?:^|\s)(?:va|roi|xong|sau do|dong thoi|cung voi)\s+|[,;\n]\s*(?:va\s+|roi\s+)?)`
+const NEXT_CREATE_RE = new RegExp(String.raw`${JOIN}(?:(?:tao|them|lap)\s+)?(?:them\s+|mot\s+|1\s+)?(?:cong viec|viec|task)\s+(?!nay\b|do\b|kia\b|nay\b|o\b|trong\b|thuoc\b)`)
+const NEXT_ACTION_RE = new RegExp(String.raw`${JOIN}(?:tao|them|xoa|giao|phan cong|danh dau|doi|chuyen|gia han|lui|dat|sua)\s`)
+
+/**
+ * Một câu nhờ nhiều việc ("tạo việc A và việc B", "đánh dấu xong TF-9 rồi giao TF-12 cho An"): code chỉ đọc được
+ * một lệnh nên phải nhờ AI tách, không thì phần sau bị bỏ hoặc dính vào tên việc.
+ */
+export function hasSeveral(question: string, ctx: CommandContext): boolean {
+  const text = unwrap(question)
+  const f = fold(text)
+  if (HOW_RE.test(f) || isQuestion(f)) return false
+  // Bỏ chữ trong ngoặc kép và tên việc có sẵn: "và", "xoá" trong tên không phải lệnh
+  const bare = maskTitles(f, ctx).replace(/["“«][^"”»]*["”»]/g, (s) => '_'.repeat(s.length))
+  const create = CREATE_RE.exec(bare)
+  const rest = create ? bare.slice(create.index + create[0].length) : ''
+  if (create && NEXT_CREATE_RE.test(rest)) return true
+  const tasks = codesIn(f, ctx).tasks.length + (bare.match(/_{3,}/g)?.length ?? 0)
+  // Xoá nhiều việc cùng lúc thì code đọc được sẵn
+  if (tasks > 1 && UPDATE_RE.test(bare)) return true
+  return tasks > 0 && !!create && (NEXT_ACTION_RE.test(rest) || UPDATE_RE.test(bare.slice(0, create.index)) || DELETE_RE.test(bare.slice(0, create.index)))
 }
 
 const PRIORITIES = ['high', 'medium', 'low']
