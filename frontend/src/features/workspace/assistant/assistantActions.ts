@@ -104,6 +104,13 @@ export function findDue(f: string, today: string): Found<string> | null {
   add(new RegExp(String.raw`(^|\s)(?:(?:han|truoc|vao|den|toi)\s+)?ngay mai\b|(^|\s)(?:han|truoc|vao|den|toi)\s+mai\b`), () => addDays(today, 1))
   add(new RegExp(String.raw`(^|\s)${lead}(ngay kia|ngay mot)\b`), () => addDays(today, 2))
   add(new RegExp(String.raw`(^|\s)${lead}(\d{1,3})\s*ngay\s*(nua|toi)\b`), (m) => addDays(today, Number(m[2])))
+  add(new RegExp(String.raw`(^|\s)${lead}(\d{1,2})\s*tuan\s*(nua|toi)\b`), (m) => addDays(today, 7 * Number(m[2])))
+  add(new RegExp(String.raw`(^|\s)${lead}(dau|giua|cuoi) thang(?!\s*\d)( sau| toi| nay)?\b`), (m) => {
+    const next = m[3] && m[3] !== ' nay' ? 1 : 0
+    const at = (month: number, day: number) => iso(new Date(Date.UTC(year, Number(today.slice(5, 7)) - 1 + month, day)))
+    return m[2] === 'dau' ? at(next, 1) : m[2] === 'giua' ? at(next, 15) : at(next + 1, 0)
+  })
+  add(new RegExp(String.raw`(^|\s)${lead}dau tuan (sau|toi)\b`), () => addDays(today, 8 - (fromIso(today).getUTCDay() || 7)))
   add(new RegExp(String.raw`(^|\s)${lead}(thu\s*(2|3|4|5|6|7|hai|ba|tu|nam|sau|bay)|t([2-7])|chu nhat|cn)\b(?:\s+(?:(tuan sau|tuan toi)|tuan nay))?`), (m) => {
     const day = m[3] ?? m[4]
     // Thứ 2 = 1 … Chủ nhật = 7
@@ -353,8 +360,14 @@ function parseUpdate(text: string, f: string, task: Task, ctx: CommandContext, t
   const rename = /\b(doi ten|sua ten|dat ten|doi tieu de|sua tieu de)\b.*?\b(thanh|la|sang)\s+/.exec(f)
   if (rename) changes.title = (quoted(text.slice(rename.index)) ?? clean(text.slice(rename.index + rename[0].length))).slice(0, 200)
 
-  const extend = /\b(gia han|lui han|day han|lui|hoan)\s+(tf\s*-?\s*\d+\s+)?(them\s+)?(\d{1,3})\s*ngay\b/.exec(f)
-  if (extend) changes.due = addDays(task.due && /^\d{4}-\d{2}-\d{2}$/.test(task.due) ? task.due : today, Number(extend[4]))
+  const base = task.due && /^\d{4}-\d{2}-\d{2}$/.test(task.due) ? task.due : today
+  const shift = (n: string, unit: string) => addDays(base, Number(n) * (unit === 'tuan' ? 7 : 1))
+  // "gia hạn TF-9 3 ngày", "lùi hạn Viết báo cáo thêm 1 tuần", "dời TF-9 sớm hơn 2 ngày": tính từ hạn đang có
+  const extend = rename ? null : (/\b(?:gia han|lui han|day han|lui|hoan)\s+(?:tf\s*-?\s*\d+\s+|_+\s+)?(\d{1,3})\s*(ngay|tuan)\b(?!\s*(?:nua|toi))/.exec(f)
+    ?? /\bthem\s+(\d{1,3})\s*(ngay|tuan)\b/.exec(f))
+  const earlier = rename ? null : /\bsom (?:hon |len )?(\d{1,3})\s*(ngay|tuan)\b/.exec(f)
+  if (earlier) changes.due = shift(`-${earlier[1]}`, earlier[2])
+  else if (extend) changes.due = shift(extend[1], extend[2])
   else if (!rename) {
     const due = findDue(f, today)
     if (due) changes.due = due.value
