@@ -130,7 +130,7 @@ function openCreate(categoryId: string | null): void {
       <span class="ai__icon"><AppIcon name="sparkles" :size="22" /></span>
       <div class="gs-row__text">
         <strong>Trợ lý AI</strong>
-        <small>Nhắc “@Trợ lý AI” trong kênh đã bật AI để nhờ tóm tắt hoặc lập kế hoạch. Kế hoạch có thể chuyển thành công việc.</small>
+        <small>Nhắc “@Trợ lý AI” trong kênh đã bật AI để nhờ tóm tắt hoặc lập kế hoạch. Kế hoạch có thể chuyển thành công việc. Khi có người hỏi AI, tin gần đây và công việc của nhóm được gửi cho Google; kênh có thông tin riêng tư thì nên tắt.</small>
       </div>
       <span class="gs-badge gs-badge--ok">{{ group.channels.filter((c) => c.aiAccess).length }} kênh đã bật</span>
     </section>

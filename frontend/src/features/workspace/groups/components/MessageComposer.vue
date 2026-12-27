@@ -7,7 +7,7 @@ import { useToast } from '../../composables/useToast'
 import { formatBytes } from '../format'
 import { AI_BOT_ID } from '../data'
 import { useGroups } from '../useGroups'
-import { AI_TAG } from '../groupAiChat'
+import { AI_NOTICE, AI_TAG } from '../groupAiChat'
 import type { Attachment, Channel, Message } from '../types'
 import PersonAvatar from './PersonAvatar.vue'
 
@@ -218,6 +218,10 @@ function addEmoji(e: string): void {
   store.notifyTyping(props.groupId, props.channel.id, true)
 }
 
+/* ----- Nhắc trước khi hỏi AI: tin trong kênh sẽ được gửi ra ngoài ----- */
+const asksAi = computed(() => store.canUseAI(props.groupId, props.channel.id)
+  && (text.value.toLocaleLowerCase('vi').includes(`@${AI_TAG.toLocaleLowerCase('vi')}`) || (!!text.value.trim() && props.replyTo?.authorId === AI_BOT_ID)))
+
 /* ----- Đang nhập ----- */
 const typingText = computed(() => {
   const ids = store.typing.value[props.channel.id] ?? []
@@ -357,6 +361,7 @@ defineExpose({ focus: () => input.value?.focus(), insertMention })
       <template v-if="typingText">
         <span class="composer__dots" aria-hidden="true"><i /><i /><i /></span>{{ typingText }}
       </template>
+      <span v-else-if="asksAi" data-test="ai-notice">{{ AI_NOTICE }}</span>
     </p>
   </div>
 </template>

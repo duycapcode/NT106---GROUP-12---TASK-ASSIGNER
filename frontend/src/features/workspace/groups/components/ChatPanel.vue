@@ -169,7 +169,7 @@ const isAnnouncement = computed(() => props.channel.type === 'announcement')
       <p v-if="channel.topic" class="chat__topic" :title="channel.topic">{{ channel.topic }}</p>
 
       <div class="chat__actions">
-        <span v-if="channel.aiAccess" class="chat__ai" title="Trợ lý AI có thể đọc và trả lời trong kênh này">
+        <span v-if="channel.aiAccess" class="chat__ai" title="Trợ lý AI có thể đọc và trả lời trong kênh này. Khi có người hỏi AI, tin gần đây được gửi cho AI của Google.">
           <AppIcon name="sparkles" :size="14" /> AI
         </span>
         <div ref="pinsRoot" class="chat__pins-wrap">

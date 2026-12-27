@@ -33,6 +33,9 @@ export const AI_MENTION = /@(ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
 /** Tag gợi ý trong khung soạn tin để gọi Trợ lý AI */
 export const AI_TAG = 'AI TaskFlow'
 
+/** Hiện dưới ô nhập khi sắp hỏi AI: AI chạy qua API của Google, không nằm trên máy chủ của nhóm */
+export const AI_NOTICE = 'Câu hỏi, tin gần đây và công việc của nhóm sẽ được gửi cho AI của Google. Đừng hỏi AI khi kênh có thông tin riêng tư.'
+
 type Result<T> = { ok: true; value: T } | { ok: false; error: string }
 
 /** Những gì của useGroups.ts mà phần AI cần dùng (truyền hàm để không phải sửa code của nhóm). */
