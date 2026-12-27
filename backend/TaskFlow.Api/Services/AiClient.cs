@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 
 namespace TaskFlow.Api.Services;
@@ -20,6 +21,16 @@ public class AiException : Exception
     public AiFailure Failure { get; }
     /// <summary>Model này đang quá tải hoặc hết lượt: thử model khác có thể được.</summary>
     public bool TryOtherModel { get; init; }
+    /// <summary>Nên chờ chừng này giây rồi hỏi lại; null nếu không biết.</summary>
+    public int? RetryAfter { get; init; }
+    /// <summary>Hết lượt của cả ngày, không phải của một phút.</summary>
+    public bool Daily { get; init; }
+
+    public static AiException OutOfQuota(int seconds, bool daily) => new(AiFailure.RateLimited, daily
+        ? "AI đã hết lượt miễn phí của hôm nay. Lượt mới có vào khoảng 14–15 giờ chiều (giờ Việt Nam)."
+        : $"AI đang hết lượt gọi. Chờ khoảng {seconds} giây rồi hỏi lại nhé.")
+    { TryOtherModel = true, RetryAfter = seconds, Daily = daily };
+
     public int StatusCode => Failure switch { AiFailure.Unavailable => 503, AiFailure.RateLimited => 429, _ => 502 };
     public AiException(AiFailure failure, string message, Exception? inner = null) : base(message, inner) => Failure = failure;
 }
@@ -33,11 +44,16 @@ public class AiClient
     private readonly HttpClient _http;
     private readonly AiOptions _opt;
     private readonly ILogger? _log;
+    private readonly AiLimits _limits;
+    private readonly IHttpContextAccessor? _request;
 
     public string ModelName => _opt.Model;
 
-    public AiClient(HttpClient http, IOptions<AiOptions> opt, ILogger<AiClient>? log = null)
+    public AiClient(HttpClient http, IOptions<AiOptions> opt, ILogger<AiClient>? log = null,
+        AiLimits? limits = null, IHttpContextAccessor? request = null)
     {
+        _limits = limits ?? new AiLimits();
+        _request = request;
         _log = log;
         _http = http;
         _opt = opt.Value;
@@ -72,19 +88,49 @@ public class AiClient
         if (string.IsNullOrWhiteSpace(_opt.ApiKey))
             throw new AiException(AiFailure.Unavailable, AiRuntimeState.NoKey);
 
-        try
+        CountAsk();
+
+        var now = DateTime.UtcNow;
+        var errors = new List<AiException>();
+        var models = new List<string>();
+        foreach (var m in new[] { _opt.Model, _opt.FallbackModel }.Where(m => !string.IsNullOrWhiteSpace(m)).Distinct())
+            if (_limits.QuotaError(m, now) is { } blocked) errors.Add(blocked);
+            else models.Add(m);
+        models = models.OrderBy(m => _limits.IsSlow(m, now)).ToList();   // OrderBy giữ thứ tự: model chính vẫn đứng trước
+
+        for (var i = 0; i < models.Count; i++)
         {
-            return await SendAsync(_opt.Model, body, completion, ct);
+            try
+            {
+                // Còn model khác thì không chờ lâu; model cuối cùng thì chờ lâu hơn
+                var wait = i < models.Count - 1 ? _opt.FailoverSeconds : _opt.LastModelSeconds;
+                return await SendAsync(models[i], body, completion, TimeSpan.FromSeconds(wait), ct);
+            }
+            catch (AiException ex) when (ex.TryOtherModel)
+            {
+                errors.Add(ex);
+                if (ex.Failure == AiFailure.RateLimited) _limits.OutOfQuota(models[i], ex, DateTime.UtcNow);
+                else _limits.Slow(models[i], DateTime.UtcNow);
+                _log?.LogInformation("{Model} chưa trả lời được: {Error}", models[i], ex.Message);
+            }
         }
-        catch (AiException ex) when (ex.TryOtherModel && !string.IsNullOrEmpty(_opt.FallbackModel) && _opt.FallbackModel != _opt.Model)
-        {
-            _log?.LogInformation("{Model} chưa trả lời được, chuyển sang {Fallback}", _opt.Model, _opt.FallbackModel);
-            return await SendAsync(_opt.FallbackModel, body, completion, ct);
-        }
+        // Báo lỗi có số giây phải chờ ngắn nhất; không có thì báo lỗi sau cùng
+        throw errors.Where(e => e.RetryAfter is not null).OrderBy(e => e.RetryAfter).FirstOrDefault() ?? errors[^1];
+    }
+
+    /// <summary>Mỗi yêu cầu của người dùng tính một lần, dù bên trong phải gọi AI hai ba lượt. Việc chạy nền không tính.</summary>
+    private void CountAsk()
+    {
+        const string counted = "ai-counted";
+        if (_request?.HttpContext is not { } http || http.User.FindFirst("sub")?.Value is not { Length: > 0 } user || http.Items.ContainsKey(counted)) return;
+        var wait = _limits.Ask(user, _opt.UserPerMinute, DateTime.UtcNow);
+        if (wait > 0)
+            throw new AiException(AiFailure.RateLimited, $"Bạn hỏi AI hơi nhanh (tối đa {_opt.UserPerMinute} lần mỗi phút). Chờ khoảng {wait} giây rồi hỏi tiếp nhé.") { RetryAfter = wait };
+        http.Items[counted] = true;
     }
 
     private async Task<HttpResponseMessage> SendAsync(
-        string model, Dictionary<string, object> body, HttpCompletionOption completion, CancellationToken ct)
+        string model, Dictionary<string, object> body, HttpCompletionOption completion, TimeSpan wait, CancellationToken ct)
     {
         body["model"] = model;
         if (!string.IsNullOrEmpty(_opt.ReasoningEffort)) body["reasoning_effort"] = _opt.ReasoningEffort;
@@ -95,17 +141,19 @@ public class AiClient
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _opt.ApiKey);
 
         HttpResponseMessage res;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(wait);
         try
         {
-            res = await _http.SendAsync(req, completion, ct);
+            res = await _http.SendAsync(req, completion, limit.Token);
         }
         catch (HttpRequestException ex)
         {
             throw new AiException(AiFailure.Unavailable, "Không kết nối được dịch vụ AI. Kiểm tra mạng của máy chủ.", ex);
         }
-        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
-            throw new AiException(AiFailure.Unavailable, $"AI không trả lời trong {_opt.TimeoutSeconds} giây.", ex);
+            throw new AiException(AiFailure.Unavailable, "AI đang trả lời quá chậm. Chờ một lát rồi thử lại.", ex) { TryOtherModel = true };
         }
         if (res.IsSuccessStatusCode) return res;
 
@@ -120,7 +168,9 @@ public class AiClient
     /// <summary>Đổi mã lỗi của nhà cung cấp thành lỗi dễ hiểu. Gemini báo sai key bằng mã 400.</summary>
     public static AiException FailureFor(int status, string body) => status switch
     {
-        429 => new(AiFailure.RateLimited, "Đã hết lượt gọi AI của gói hiện tại. Chờ một lát rồi thử lại.") { TryOtherModel = true },
+        // Hết lượt trong ngày: Google vẫn ghi thời gian chờ ngắn, nhưng thử lại sớm cũng vô ích
+        429 when body.Contains("PerDay", StringComparison.OrdinalIgnoreCase) => AiException.OutOfQuota(600, daily: true),
+        429 => AiException.OutOfQuota(RetrySeconds(body), daily: false),
         >= 500 => new(AiFailure.Unavailable, "Dịch vụ AI đang quá tải. Chờ một lát rồi thử lại.") { TryOtherModel = true },
         403 when body.Contains("free tier", StringComparison.OrdinalIgnoreCase)
             => new(AiFailure.Unavailable, "API key đúng nhưng dự án của key không dùng được gói miễn phí. Xem dự án trong Google AI Studio."),
@@ -130,6 +180,12 @@ public class AiClient
             => new(AiFailure.Unavailable, "API key của AI không hợp lệ hoặc không có quyền."),
         _ => new(AiFailure.Unavailable, $"Dịch vụ AI đang lỗi (mã {status})."),
     };
+
+    private static readonly Regex RetryDelay = new("""(?:"retryDelay"\s*:\s*"|retry in |try again in )(\d{1,4})""", RegexOptions.IgnoreCase);
+
+    /// <summary>Số giây nhà cung cấp bảo phải chờ ("retryDelay": "41s", "Please retry in 41.2s"); không ghi thì 60.</summary>
+    private static int RetrySeconds(string body) =>
+        RetryDelay.Match(body) is { Success: true } m ? Math.Clamp(int.Parse(m.Groups[1].Value) + 1, 1, 120) : 60;
 
     private static readonly AsyncLocal<bool> Background = new();
 
@@ -173,6 +229,15 @@ public class AiClient
         return ReadChunks(res, ct);
     }
 
+    /// <summary>Đang viết mà đứng im quá 20 giây thì coi như mất kết nối, không để người dùng chờ mãi.</summary>
+    private static async Task<string?> NextLineAsync(StreamReader reader, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(20));
+        try { return await reader.ReadLineAsync(limit.Token); }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) { throw new IOException("AI ngừng gửi chữ giữa chừng.", ex); }
+    }
+
     /// <summary>API gửi "data: {...choices[0].delta.content...}" và kết thúc bằng "data: [DONE]".</summary>
     private static async IAsyncEnumerable<string> ReadChunks(
         HttpResponseMessage res,
@@ -182,7 +247,7 @@ public class AiClient
         await using var stream = await res.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
-        while (await reader.ReadLineAsync(ct) is { } line)
+        while (await NextLineAsync(reader, ct) is { } line)
         {
             if (!line.StartsWith("data:")) continue;
             var json = line[5..].Trim();

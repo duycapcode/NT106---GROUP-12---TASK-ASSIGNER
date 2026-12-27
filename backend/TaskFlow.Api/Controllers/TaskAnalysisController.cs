@@ -72,13 +72,9 @@ public class TaskAnalysisController : ControllerBase
         {
             return Ok(await _analysis.AnalyzeAndSaveAsync(task, ct));
         }
-        catch (AiException ex) when (ex.Failure == AiFailure.Unavailable)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = ex.Message });
-        }
         catch (AiException ex)
         {
-            return StatusCode(ex.StatusCode, new { error = ex.Message });
+            return ex.ToResult();
         }
         finally
         {

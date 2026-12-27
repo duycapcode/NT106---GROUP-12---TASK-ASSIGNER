@@ -1,5 +1,5 @@
 import { API_ORIGIN, ApiError, apiFetch, getAccessToken } from '@/features/auth/services/api'
-import { isAiStage, type AiStage } from '../assistant/aiProgress'
+import { aiWaitText, isAiStage, type AiStage } from '../assistant/aiProgress'
 import type { ChannelMessageDto } from '@/services/ProjectService'
 import { STATUS_LABELS } from '../data/constants'
 import { daysUntil, shortDate } from '../tasks/taskFormat'
@@ -196,7 +196,7 @@ export function describeGroupAiError(e: unknown): string {
     case 503:
       return 'Mình chưa gọi được AI, hãy kiểm tra mạng và API key trên máy chủ rồi thử lại.'
     case 429:
-      return 'Mình đã hết lượt gọi AI, bạn chờ một lát rồi thử lại nhé.'
+      return aiWaitText(message) ?? 'Mình đã hết lượt gọi AI, bạn chờ một lát rồi thử lại nhé.'
     default:
       return 'Mình chưa trả lời được lúc này.'
   }

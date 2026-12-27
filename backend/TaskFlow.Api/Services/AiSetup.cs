@@ -18,6 +18,8 @@ public static class AiSetup
             var ai = sp.GetRequiredService<IOptions<AiOptions>>().Value;
             http.Timeout = TimeSpan.FromSeconds(ai.TimeoutSeconds);
         });
+        services.AddSingleton<AiLimits>();        // giới hạn lượt hỏi mỗi người, nhớ model đang hết lượt
+        services.AddHttpContextAccessor();
         services.AddScoped<TaskAnalyzer>();
         services.AddScoped<TaskAnalysisService>();
         services.AddScoped<AiCommandService>();   // AI Function Calling: câu lệnh tự do → lệnh công việc đã soát

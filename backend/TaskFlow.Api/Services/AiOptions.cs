@@ -38,7 +38,17 @@ public class AiOptions
     /// tuyệt đối không ghi vào file cấu hình vì kho code công khai.</summary>
     public string ApiKey { get; set; } = "";
 
+    /// <summary>Chặn trên cho một lời gọi HTTP; bình thường hai mức chờ dưới đây dừng trước.</summary>
     public int TimeoutSeconds { get; set; } = 60;
+
+    /// <summary>Model chính quá ngần này giây chưa trả lời thì chuyển sang model dự phòng (bình thường mất 1–3 giây).</summary>
+    public int FailoverSeconds { get; set; } = 12;
+
+    /// <summary>Thời gian chờ model cuối cùng, khi không còn model nào khác để chuyển.</summary>
+    public int LastModelSeconds { get; set; } = 25;
+
+    /// <summary>Số lần hỏi AI tối đa của một người trong một phút (gói miễn phí của Gemini: 15 lượt/phút cho cả máy chủ). 0 = không giới hạn.</summary>
+    public int UserPerMinute { get; set; } = 8;
 
     /// <summary>Số token tối đa cho một câu trả lời chat.</summary>
     public int ChatMaxTokens { get; set; } = 600;

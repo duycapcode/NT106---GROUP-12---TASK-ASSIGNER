@@ -81,13 +81,9 @@ public class AiController : ControllerBase
                 .Select(x => new TaskFlow.Api.Dtos.SolutionDto(x.Problem, x.Solution, x.FromData)).ToList();
             return Ok(new AnalyzeDraftResponse(r.EstimatedHours, r.Feasibility, r.Reason, r.Steps, _analyzer.ModelName, solutions));
         }
-        catch (AiException ex) when (ex.Failure == AiFailure.Unavailable)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = ex.Message });
-        }
         catch (AiException ex)
         {
-            return StatusCode(ex.StatusCode, new { error = ex.Message });
+            return ex.ToResult();
         }
         finally
         {

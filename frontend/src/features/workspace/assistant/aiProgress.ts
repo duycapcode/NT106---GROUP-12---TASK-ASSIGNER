@@ -36,3 +36,7 @@ export function draftText(raw: string): string {
     .replace(/\*\*/g, '')
     .trimStart()
 }
+
+/** Câu máy chủ báo hết lượt có ghi phải chờ bao lâu ("… Chờ khoảng 41 giây …"); null nếu không phải câu đó. */
+export const aiWaitText = (message: string): string | null =>
+  /^(?:AI (?:đang|đã) hết lượt|Bạn hỏi AI hơi nhanh)/.test(message) ? message : null

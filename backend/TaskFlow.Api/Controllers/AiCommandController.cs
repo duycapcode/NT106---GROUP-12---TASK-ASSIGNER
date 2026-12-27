@@ -44,13 +44,9 @@ public class AiCommandController(AiCommandService commands, ILogger<AiCommandCon
             return Ok(new { command = (object?)r.Command, reply = r.Reply, tool = r.Tool, notCommand = r.NotCommand, note = r.Note,
                 more = r.More.Select(m => new { command = (object?)m.Command, reply = m.Reply, note = m.Note }) });
         }
-        catch (AiException ex) when (ex.Failure == AiFailure.Unavailable)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = ex.Message });
-        }
         catch (AiException ex)
         {
-            return StatusCode(ex.StatusCode, new { error = ex.Message });
+            return ex.ToResult();
         }
         finally
         {

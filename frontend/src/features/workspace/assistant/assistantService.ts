@@ -2,6 +2,7 @@ import { API_ORIGIN, apiFetch } from '@/features/auth/services/api'
 import { toTaskCommand, type ServerCommandItem, type ServerCommandResult } from './assistantActions'
 import { getClient } from '@/features/auth/services/supabaseAuthService'
 import { todayISO } from '../utils/format'
+import { aiWaitText } from './aiProgress'
 
 /* =============================================================
  * Gọi POST /api/ai/chat và đọc câu trả lời dần từng đoạn (stream).
@@ -85,7 +86,7 @@ export function describeAssistantError(e: unknown): string {
       case 503:
         return 'Chưa gọi được AI. Kiểm tra mạng và API key trên máy chủ rồi hỏi lại.'
       case 429:
-        return 'Đã hết lượt gọi AI. Chờ một lát rồi hỏi lại, các nút hỏi nhanh vẫn dùng được.'
+        return `${aiWaitText(e.message) ?? 'Đã hết lượt gọi AI. Chờ một lát rồi hỏi lại.'} Các nút hỏi nhanh vẫn dùng được.`
       case 400:
         return 'Câu hỏi chưa hợp lệ, hãy thử viết lại.'
     }
@@ -108,7 +109,7 @@ export async function runAiCommand(text: string, history: string[], signal?: Abo
   } catch (e) {
     // Đổi về AssistantError để describeAssistantError báo đúng lý do (chưa đăng nhập, mất mạng, AI chưa chạy…)
     const status = (e as { status?: unknown } | null)?.status
-    if (typeof status === 'number') throw new AssistantError('http', status)
+    if (typeof status === 'number') throw new AssistantError(String((e as Error).message ?? ''), status)
     if (e instanceof TypeError) throw new AssistantError('network')
     if (/đăng nhập|login|session/i.test(String((e as Error)?.message))) throw new AssistantError('login')
     throw e

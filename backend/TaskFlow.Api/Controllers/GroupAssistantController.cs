@@ -238,13 +238,9 @@ public class GroupAssistantController : ControllerBase
             }
             return Ok(new GroupAiResponse(result.Text, result.Plan, _ai.ModelName, saved));
         }
-        catch (AiException ex) when (ex.Failure == AiFailure.Unavailable)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = ex.Message });
-        }
         catch (AiException ex)
         {
-            return StatusCode(ex.StatusCode, new { error = ex.Message });
+            return ex.ToResult();
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {

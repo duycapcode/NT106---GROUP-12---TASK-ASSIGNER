@@ -2,6 +2,7 @@ import { reactive } from 'vue'
 import { apiFetch } from '@/features/auth/services/api'
 import type { AiFeasibility, Task, TaskAi } from '../types'
 import { todayISO } from '../utils/format'
+import { aiWaitText } from '../assistant/aiProgress'
 
 /* =============================================================
  * Gọi backend để AI phân tích một công việc: giờ ước lượng, khả năng kịp hạn
@@ -104,7 +105,7 @@ export function describeAiError(e: unknown): string {
     case 503:
       return 'Chưa gọi được AI. Kiểm tra mạng và API key trên máy chủ rồi thử lại.'
     case 429:
-      return 'Đã hết lượt gọi AI. Chờ một lát rồi thử lại.'
+      return aiWaitText(message) ?? 'Đã hết lượt gọi AI. Chờ một lát rồi thử lại.'
     default:
       return 'Không phân tích được lúc này. Hãy thử lại sau.'
   }
