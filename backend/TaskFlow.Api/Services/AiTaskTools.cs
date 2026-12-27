@@ -150,6 +150,28 @@ public static class AiTaskTools
         return results[0] with { More = results.Skip(1).ToList() };
     }
 
+    private static readonly Regex NextTask = new(@"(?:\b(?:va|roi|cung voi)\s+|[,;]\s*(?:va\s+)?)(?:(?:tao|them)\s+)?(?:mot\s+|1\s+)?(?:cong viec|viec|task)\s+(?!nay\b|do\b|kia\b|o\b|trong\b|thuoc\b)");
+
+    /// <summary>"tạo việc A và việc B, việc C" → 3; câu không nói rõ nhiều việc mới → 1.
+    /// Model nhỏ hay chỉ làm việc đầu, nên code đếm trước để nhắc nó và để báo khi vẫn thiếu.</summary>
+    public static int CountCreates(string text)
+    {
+        // Bỏ chữ trong ngoặc kép: đó là tên việc
+        var s = Regex.Replace(Plain(LastLine(text)), "[\"“«][^\"”»]*[\"”»]", "_");
+        var first = Regex.Match(s, @"\b(?:tao|them)\s+(?:cho (?:minh|toi)\s+)?(?:mot\s+|1\s+)?(?:cong viec|viec|task)\s");
+        return first.Success ? 1 + NextTask.Matches(s[(first.Index + first.Length)..]).Count : 1;
+    }
+
+    /// <summary>Đọc thiếu việc thì nói ra, không lặng lẽ bỏ qua.</summary>
+    public static AiCommandResult WarnMissing(AiCommandResult r, string text)
+    {
+        var want = CountCreates(text);
+        var got = r.More.Prepend(r).Count(x => x.Tool == "create_task");
+        return want > 1 && r.Command is CreateTaskCommand && got < want
+            ? r with { More = [.. r.More, AiCommandResult.Ask($"Câu này có vẻ nhờ tạo {want} việc nhưng mình mới đọc được {got}. Bạn nhắn lại tên việc còn thiếu nhé.")] }
+            : r;
+    }
+
     private static bool Same(AiCommandResult a, AiCommandResult b) => a.Reply == b.Reply && (a.Command, b.Command) switch
     {
         (null, null) => true,

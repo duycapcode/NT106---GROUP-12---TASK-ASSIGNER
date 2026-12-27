@@ -25,7 +25,7 @@ public class AiCommandService(AppDbContext db, AiClient ai)
             ("user", BuildPrompt(ctx, text, history)),
         };
         var reply = await ai.ChatToolsAsync(messages, AiTaskTools.Schema, ct);
-        return AiTaskTools.Validate(reply.Calls, ctx, reply.Text);
+        return AiTaskTools.WarnMissing(AiTaskTools.Validate(reply.Calls, ctx, reply.Text), text);
     }
 
     /// <summary>Nhóm người dùng được xem việc (cùng thành viên) và các việc gần nhất của các nhóm đó.</summary>
@@ -74,6 +74,9 @@ public class AiCommandService(AppDbContext db, AiClient ai)
         if (history.Count > 0)
             sb.Append("Các câu trước của người dùng (để hiểu \"việc đó\", \"nó\"):\n")
               .Append(string.Join("\n", history.TakeLast(4).Select(h => "- " + h))).Append('\n');
-        return sb.Append("YÊU CẦU: ").Append(text).ToString();
+        sb.Append("YÊU CẦU: ").Append(text);
+        if (AiTaskTools.CountCreates(text) is > 1 and var n)
+            sb.Append("\n(Câu này nhờ tạo ").Append(n).Append(" việc: gọi create_task ").Append(n).Append(" lần, mỗi việc một tên; hạn nói chung thì ghi due cho cả ").Append(n).Append(" lần.)");
+        return sb.ToString();
     }
 }
