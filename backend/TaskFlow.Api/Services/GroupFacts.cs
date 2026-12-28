@@ -34,6 +34,33 @@ public static class GroupFacts
     private static readonly Regex Advice = new(
         @"\b(tai sao|vi sao|lam sao|lam the nao|the nao de|cach|goi y|de xuat|ke hoach|chia nho|chia viec|phan cong|viet|soan|nhan xet|danh gia|tom tat|giai thich|nen lam the nao|co nen)\b");
 
+    /// <summary>Câu có nói tới công việc không: "bao nhiêu", "hôm nay" đứng một mình chưa đủ ("1+1 bằng bao nhiêu", "hôm nay ăn gì").</summary>
+    private static readonly Regex AboutWork = new(
+        @"\b(viec|task|deadline|han|xong|hoan tat|hoan thanh|chua lam|dang lam|dang mo|con lai|qua han|bi tre|da tre|nhom|team|(?<!\b(am|duong) )lich(?! (su|am|duong)\b))\b|\b(co|lam|lo) (nhung )?gi\b|\b(can|phai) lam\b");
+
+    /// <summary>Đếm thứ khác, không phải đếm việc: "bao nhiêu ngày nữa", "bao nhiêu thành viên".</summary>
+    private static readonly Regex OtherUnit = new(
+        @"\b(bao nhieu|so luong|dem) (ngay|gio|phut|tuan|thang|nam|tien|tuoi|nguoi|thanh vien|nhom|du an|tin nhan)\b");
+
+    private static readonly Regex NotByDate = new(
+        @"\b(qua han|tre han|bi tre|da tre|dang tre|nguy co|rui ro|lam gi truoc|viec nao truoc|bat dau (tu|voi)|nen lam|gap nhat|gan nhat|hoan tat|hoan thanh|da lam|tien do)\b|(?<!chua )\bxong\b(?! (truoc|trong|vao))");
+
+    /// <summary>Chỉ gồm các chữ này thì cả câu là hỏi ngày; có chữ khác ("hạn", "họp") là hỏi chuyện khác.</summary>
+    private static readonly Regex CalendarOnly = new(
+        @"^(?:(?:hom|hon|bua|nay|ngay|mai|mot|qua|kia|la|thu|thang|nam|may|bao nhieu|nao|gi|va|the|vay|roi|nhi|nhe|a|oi|cho|hoi|toi|minh|ban|biet|ai|taskflow|tro ly|bay gio|duong lich)(?: |$))+$");
+
+    /// <summary>"Hôm nay là ngày bao nhiêu?", "mai thứ mấy": tính từ lịch, không để AI đoán.</summary>
+    private static string? Calendar(string q, DateOnly today)
+    {
+        if (!CalendarOnly.IsMatch(q) || !Has(q, @"\b(ngay|thu) (bao nhieu|may|nao|gi)\b")) return null;
+        var (label, offset) = Has(q, @"\b(hom|bua) kia\b") ? ("Hôm kia", -2)
+            : Has(q, @"\b(hom|bua) qua\b") ? ("Hôm qua", -1)
+            : Has(q, @"\bngay (kia|mot)\b") ? ("Ngày kia", 2)
+            : Has(q, @"\bmai\b") ? ("Ngày mai", 1)
+            : ("Hôm nay", 0);
+        return $"{label} là {GroupAssistant.DayLabel(today.AddDays(offset).ToDateTime(TimeOnly.MinValue))}.";
+    }
+
     public static string StatusText(string status) => StatusLabel.GetValueOrDefault(status, status);
 
     public static string? Answer(string question, IReadOnlyList<FactTask> tasks, IReadOnlyList<FactPerson> people,
@@ -41,6 +68,7 @@ public static class GroupFacts
     {
         var q = Regex.Replace(Regex.Replace(AnswerCheck.Norm(question), @"[^\p{L}\p{N}\s-]+", " "), @"\s+", " ").Trim();
         if (q.Length == 0) return null;
+        if (Calendar(q, today) is { } day) return day;
         var c = new Ctx(tasks, people, me, today, question);
 
         var code = Regex.Match(q, @"\btf-?\s?(\d+)\b");
@@ -50,7 +78,7 @@ public static class GroupFacts
             return c.Overview(q);
         if (Advice.IsMatch(q)) return null;
         if (Has(q, @"\bcho duyet\b") || Has(q, @"\bai (can |se |dang )?duyet\b")) return c.ReviewList();
-        return c.Count(q) ?? c.PersonTasks(q) ?? c.Rest(q);
+        return c.ByDate(q) ?? c.Count(q) ?? c.PersonTasks(q) ?? c.Rest(q);
     }
 
     private static bool Has(string q, string pattern) => Regex.IsMatch(q, pattern);
@@ -121,6 +149,7 @@ public static class GroupFacts
             var dueText = t.Status == "done" ? $"đã hoàn tất (hạn {Short(t.Due)})" : DueText(t);
             var parts = new List<string>();
             if (Has(q, @"\b(han|deadline|khi nao|bao gio|ngay nao|may gio|tre|qua han)\b")) parts.Add(dueText);
+            if (Has(q, @"\bthu (may|nao)\b") && t.Due is DateOnly due) parts.Add($"rơi vào {GroupAssistant.DayLabel(due.ToDateTime(TimeOnly.MinValue))}");
             if (Has(q, @"\b(ai|nguoi|phu trach|duoc giao|giao cho|cua ai)\b")) parts.Add($"người phụ trách: {who}");
             if (Has(q, @"\b(duyet)\b")) parts.Add($"người duyệt: {(t.Reviewer is null ? "chưa chỉ định" : NameOf(t.Reviewer))}");
             if (Has(q, @"\b(trang thai|tinh trang|tien do|xong chua|den dau|dang o)\b")) parts.Add(StatusText(t.Status) + subs);
@@ -158,9 +187,26 @@ public static class GroupFacts
             return List($"Có {pool.Count} việc chờ duyệt. Người duyệt: {who}.", pool, "Không có việc nào đang chờ duyệt.");
         }
 
+        /// <summary>Việc theo ngày được hỏi: "mai có việc gì", "7 ngày tới", "việc hạn trước 5/1", "tháng sau có bao nhiêu việc".</summary>
+        public string? ByDate(string q)
+        {
+            // Hỏi việc trễ, việc đã xong, nên làm gì trước, còn bao nhiêu ngày: không phải lọc việc theo ngày hạn
+            if (!AboutWork.IsMatch(q) || OtherUnit.IsMatch(q) || NotByDate.IsMatch(q)) return null;
+            if (DateFacts.Window(raw, today) is not var (from, to, label) || from == today && to == today && Has(q, @"\bhom nay\b")) return null;
+            var person = Person();
+            var pool = ByDue(tasks.Where(t => Open(t) && t.Due is not null && (person is not null ? t.Assignee == person.Id : !MineOnly || t.Assignee == me)
+                && (!Has(q, @"\buu tien cao\b") || t.Priority == "high") && (!Has(q, @"\bdang lam\b") || t.Status == "doing")));
+            var whose = person is not null ? $" của {person.Name}" : MineOnly ? $" của {MeName}" : "";
+            var hit = pool.Where(t => t.Due >= from && t.Due <= to).ToList();
+            var next = pool.FirstOrDefault(t => t.Due >= today);
+            return List($"Có {hit.Count} việc{whose} đến hạn {label}:", hit, $"Không có việc{whose} nào đến hạn {label}." +
+                (next is null ? "" : $"\nViệc{whose} gần hạn nhất:\n{Line(next)}"));
+        }
+
         public string? Count(string q)
         {
             if (!Has(q, @"\b(bao nhieu|may viec|may cong viec|so viec|so luong|dem)\b")) return null;
+            if (OtherUnit.IsMatch(q) || !(AboutWork.IsMatch(q) || Has(q, @"\bcon bao nhieu( nua)?$"))) return null;
             var person = Person();
             var pool = person is not null ? tasks.Where(t => t.Assignee == person.Id).ToList()
                 : MineOnly ? tasks.Where(t => t.Assignee == me).ToList() : tasks.ToList();
@@ -246,9 +292,9 @@ public static class GroupFacts
                 return List($"Có {late.Count} việc{whose} đã quá hạn{(own > 0 && !MineOnly ? $", trong đó {own} việc của {MeName}" : "")}:", late,
                     $"Không có việc{whose} nào quá hạn. Tốt lắm! 🎉");
             }
-            if (Has(q, @"\b(lam gi truoc|bat dau tu|bat dau voi|nen lam gi|uu tien lam|lam viec nao truoc|viec nao truoc)\b"))
+            if (Has(q, @"\b(lam gi truoc|bat dau (tu|voi)(?= (dau|viec|cong viec|task|cai|gi|nao)\b|$)|nen lam gi|uu tien lam|lam viec nao truoc|viec nao truoc)\b"))
                 return First(WholeTeam(q));
-            if (Has(q, @"\btuan nay\b"))
+            if (Has(q, "^tuan nay$"))
             {
                 // Tuần này = tới hết Chủ nhật, không phải 3 ngày tới
                 var sunday = Short(today.AddDays(ToSunday));
@@ -256,13 +302,13 @@ public static class GroupFacts
                 return List($"Có {week.Count} việc{whose} đến hạn trong tuần này (tới Chủ nhật {sunday}):", week,
                     $"Không có việc{whose} nào đến hạn trong tuần này (tới Chủ nhật {sunday}).");
             }
-            if (Has(q, @"\b(sap den han|sap het han|sap toi han|\d+ ngay toi)\b"))
+            if (Has(q, @"\b(sap den han|sap het han|sap toi han)\b"))
             {
                 var soon = ByDue(tasks.Where(t => DueWithin(t, SoonDays) && (!MineOnly || t.Assignee == me)));
                 return List($"Có {soon.Count} việc{whose} đến hạn trong {SoonDays} ngày tới (tính cả hôm nay):", soon,
                     $"Không có việc{whose} nào đến hạn trong {SoonDays} ngày tới.");
             }
-            if (Has(q, @"\bhom nay\b")) return Today(WholeTeam(q));
+            if (Has(q, "^hom nay$") || Has(q, @"\bhom nay\b") && AboutWork.IsMatch(q)) return Today(WholeTeam(q));
             if (Has(q, @"\btien do\b")) return Progress();
             return null;
         }

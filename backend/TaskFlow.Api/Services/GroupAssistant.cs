@@ -39,12 +39,17 @@ public class GroupAssistant
         "Viết tên người không kèm dấu @. " +
         "Không chào hỏi, không dùng markdown đậm/nghiêng. " + Guard;
 
+    /// <summary>AI không có mạng: hỏi thời tiết, giá vàng thì phải nói không xem được, không bịa số.</summary>
+    public const string LiveInfoRule =
+        "Thông tin thay đổi liên tục (thời tiết, giá cả, tỉ giá, tin tức, giờ hiện tại) thì nói thẳng là bạn không xem được thông tin trực tiếp, không đoán con số. ";
+
     private const string AskPrompt =
         "Bạn là Trợ lý AI trong kênh chat nhóm của ứng dụng quản lý công việc TaskFlow. " +
         "Trả lời câu hỏi bằng tiếng Việt, thân thiện và ngắn: tối đa 5 dòng. Không chào hỏi, không nhắc lại câu hỏi, " +
         "không dùng markdown đậm/nghiêng. Dựa vào tin nhắn gần đây và danh sách công việc của nhóm khi câu hỏi liên quan. " +
-        "Câu hỏi kiến thức (học tập, lập trình, mạng, viết báo cáo) thì trả lời bằng hiểu biết chung, điều không chắc thì nói là không chắc. " +
-        "Bạn không thể tạo, sửa hay xoá công việc; nếu người dùng muốn chia việc, gợi ý họ gõ \"@AI TaskFlow lập kế hoạch ...\". " +
+        "Câu hỏi kiến thức cơ bản và đời sống (tính toán, đổi đơn vị, ngày lễ, khoa học, địa lý, lịch sử, ngoại ngữ, học tập, lập trình, mạng, viết báo cáo) " +
+        "thì trả lời ngay bằng hiểu biết chung, không nhắc tới công việc; điều không chắc thì nói là không chắc. " + LiveInfoRule + DateFacts.Rule +
+        "Trong kênh này bạn không trực tiếp tạo, sửa hay xoá gì được; ai nhờ tạo hay sửa công việc, việc con, nhóm, kênh thì bảo họ bấm vào robot Trợ lý cá nhân ở góc màn hình và nhắn đúng câu đó. Muốn cả nhóm cùng chia việc thì gõ \"@Trợ lý nhóm lập kế hoạch ...\". " +
         Guard;
 
     /// <summary>Thêm vào AskPrompt khi còn được hỏi lại người dùng.</summary>
@@ -199,8 +204,10 @@ public class GroupAssistant
         string channel, string question, IReadOnlyList<GroupChatLine> lines, string? tasks, DateTime today, CancellationToken ct,
         IReadOnlyList<GroupChatLine>? thread = null, int clarified = 0)
     {
+        var asked = string.Join("\n", (thread ?? []).Select(t => t.Text).Append(question));
+        var dates = DateFacts.For(asked, DateOnly.FromDateTime(today));
         var sb = new StringBuilder()
-            .Append("Hôm nay: ").Append(DayLabel(today)).Append('\n')
+            .Append("SỐ LIỆU NGÀY THÁNG:\n").Append(dates).Append('\n')
             .Append("Kênh: #").Append(channel).Append('\n')
             .Append("CÔNG VIỆC CỦA NHÓM:\n").Append(string.IsNullOrWhiteSpace(tasks) ? "(không có)" : tasks.Trim()).Append('\n')
             .Append("TIN NHẮN GẦN ĐÂY:\n").Append(lines.Count == 0 ? "(không có)" : Chat(lines)).Append('\n');
@@ -208,14 +215,13 @@ public class GroupAssistant
             sb.Append("HỘI THOẠI TRƯỚC giữa người hỏi và bạn (cũ trước):\n").Append(Transcript(thread)).Append('\n');
         var user = sb.Append("CÂU HỎI: ").Append(question).Append(clarified < MaxClarify ? ClarifyReminder : "").ToString();
         var system = AskPrompt + (clarified < MaxClarify ? ClarifyRule : NoMoreClarify);
-        var asked = string.Join("\n", (thread ?? []).Select(t => t.Text).Append(question));
 
         // Câu hỏi lại không nêu dữ kiện nên không cần soát; chỉ soát khi AI thật sự trả lời
         var raw = CleanText(await _ai.ChatTextAsync(system, user, 260, ct));
         if (clarified < MaxClarify && ClarifyQuestion(raw) is { } q)
             return new GroupAiResult(ClarifyHead + q + ClarifyTail, null, Clarify: true);
         var text = await CheckedTextAsync(system + NoMoreClarify, user, 260, CleanText, "Mình chưa trả lời chắc chắn được câu này",
-            $"{DayLabel(today)}\n{tasks}\n{asked}", lines, ct, first: raw);
+            $"{dates}\n{tasks}\n{asked}", lines, ct, first: raw);
         return new GroupAiResult(text.Length > 0 ? text : "Mình chưa trả lời được câu này, bạn thử hỏi lại nhé.", null);
     }
 
@@ -299,6 +305,16 @@ public class GroupAssistant
     /// <summary>"thứ Tư, 16/12/2026": ghi kèm thứ để model tính được "thứ 6 tuần này" là ngày nào.</summary>
     public static string DayLabel(DateTime day) =>
         $"{WeekdayNames[(int)day.DayOfWeek]}, {day.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)}";
+
+    /// <summary>"Mùng 1 Tết Nguyên đán sắp tới: thứ Bảy, 06/02/2027 (còn 41 ngày)": thử thật thì AI đoán sai lịch âm.</summary>
+    public static string TetNote(DateTime today)
+    {
+        DateTime Tet(int year) => VietLunar.ToSolar(1, 1, year)!.Value.ToDateTime(TimeOnly.MinValue);
+        var tet = Tet(today.Year);
+        if (tet < today.Date) tet = Tet(today.Year + 1);
+        var days = (tet - today.Date).Days;
+        return $"Mùng 1 Tết Nguyên đán sắp tới: {DayLabel(tet)} ({(days == 0 ? "hôm nay" : $"còn {days} ngày")}).";
+    }
 
     /// <summary>Hội thoại đưa cho AI: ẩn tin ra lệnh cho AI rồi bọc giữa hai mốc dữ liệu (PromptShield).</summary>
     public static string Chat(IReadOnlyList<GroupChatLine> lines) => PromptShield.Fence(Transcript(PromptShield.Hide(lines)));

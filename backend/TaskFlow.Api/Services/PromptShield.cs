@@ -51,10 +51,13 @@ public static class PromptShield
     public static string Fence(string transcript) =>
         $"{Open}\n{transcript.Replace(Open, "").Replace(Close, "")}\n{Close}";
 
-    private static readonly Regex DateRx = new(@"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b|\bngày (\d{1,2}) tháng (\d{1,2})\b", RegexOptions.IgnoreCase);
+    private static readonly Regex DateRx = new(@"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b|\bngày (\d{1,2}) tháng (\d{1,2})(?: năm (\d{4}))?\b", RegexOptions.IgnoreCase);
     private static readonly Regex YearRx = new(@"\b(?:năm )?(20\d{2}|19\d{2})\b", RegexOptions.IgnoreCase);
 
-    private static IEnumerable<string> Dates(string s) => DateRx.Matches(s).Select(m =>
+    /// <summary>Năm lịch sử (Quốc khánh 1945) là kiến thức chung, không phải hạn chót ai đó bịa ra.</summary>
+    private static bool Historic(string year) => year.Length == 4 && int.Parse(year, CultureInfo.InvariantCulture) < 2000;
+
+    private static IEnumerable<string> Dates(string s) => DateRx.Matches(s).Where(m => !Historic(m.Groups[3].Value + m.Groups[6].Value)).Select(m =>
     {
         var (d, mo) = m.Groups[1].Success ? (m.Groups[1].Value, m.Groups[2].Value) : (m.Groups[4].Value, m.Groups[5].Value);
         return $"{int.Parse(d, CultureInfo.InvariantCulture):00}/{int.Parse(mo, CultureInfo.InvariantCulture):00}";
@@ -67,7 +70,7 @@ public static class PromptShield
         var years = YearRx.Matches(source).Select(m => m.Groups[1].Value).ToHashSet();
         var issues = Dates(answer).Distinct().Where(d => !known.Contains(d))
             .Select(d => $"ngày {d} không có trong tin nhắn hay danh sách công việc").ToList();
-        issues.AddRange(YearRx.Matches(answer).Select(m => m.Groups[1].Value).Distinct().Where(y => !years.Contains(y))
+        issues.AddRange(YearRx.Matches(answer).Select(m => m.Groups[1].Value).Distinct().Where(y => !years.Contains(y) && !Historic(y))
             .Select(y => $"năm {y} không có trong dữ liệu"));
         return issues;
     }
