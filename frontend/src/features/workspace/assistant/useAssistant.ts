@@ -10,9 +10,11 @@ import { taskLabel } from '../tasks/taskNames'
 import { STATUS_LABELS } from '../data/constants'
 import { todayISO } from '../utils/format'
 import type { AiStage } from './aiProgress'
-import { PRIORITY_TEXT, STATUS_TEXT, dueText, fold, hasSeveral, looksLikeCommand, parseCommand, unwrap, type CommandContext, type CreateCommand, type TaskChanges, type TaskCommand } from './assistantActions'
+import { PRIORITY_TEXT, STATUS_TEXT, askWhichTwin, dueText, findProject, fold, hasSeveral, parseCommand, unwrap, maybeAction, type CommandContext, type CreateCommand, type TaskChanges } from './assistantActions'
+import { appReady, describeApp, isDestructive, isTaskCommand, needsAppTools, type AnyCommand, type AppLookup } from './appActions'
+import { addSubtasks, runAppCommand } from './appRunner'
 import type { Task } from '../types'
-import { agreement, amendCreate, askedIfDone, isCancel, pointsAt, saysDeleteIt, saysDone } from './assistantDialog'
+import { asksUndo, pickChoice, saysYesDelete, agreement, amendCreate, askedIfDone, asksMembers, emptyPromise, isActionMark, isCancel, wantsAction, saysMissing, pointsAt, saysDeleteIt, saysDone } from './assistantDialog'
 import { describeAssistantError, runAiCommand, streamChat, type ChatTurn } from './assistantService'
 
 /* =============================================================
@@ -39,12 +41,20 @@ export interface AssistantMessage {
   action?: AssistantAction
   /** Trợ lý vừa hỏi tên việc: câu sau của người dùng là tên, ghép với phần đã đọc được */
   asksTitle?: CreateCommand
+  /** Trợ lý vừa hỏi lại một ý của yêu cầu này: câu sau của người dùng là phần bổ sung */
+  asks?: string
+  /** Vừa đưa ra các việc trùng tên để chọn: ids theo thứ tự đã đánh số, q là yêu cầu ban đầu */
+  choose?: { q: string; ids: string[] }
+  /** AI chat vừa đề nghị làm gì đó: câu đáp ("đúng", "chủ nhật") phải đi đường lệnh, phần chat không làm được */
+  offers?: boolean
+  /** Câu nhắc lại thẻ đang chờ: "ok" ngay sau đó vẫn là đồng ý với thẻ */
+  reminds?: boolean
   /** Trợ lý vừa nói về việc này */
   about?: string
 }
 
 export interface AssistantAction {
-  command: TaskCommand
+  command: AnyCommand
   state: 'pending' | 'running' | 'done' | 'cancelled' | 'error'
   /** Kết quả hoặc lỗi sau khi chạy */
   note?: string
@@ -52,6 +62,8 @@ export interface AssistantAction {
   agreed?: boolean
   /** Việc vừa tạo / sửa xong, để hiểu các câu nói tiếp về nó */
   taskId?: string
+  /** Nhóm / kênh vừa tạo, để mở thẳng từ thẻ */
+  open?: { groupId: string; channelId?: string }
   /** Các thẻ sinh ra từ cùng một câu (nhờ nhiều việc): "làm đi" / "thôi" áp dụng cho cả nhóm thẻ */
   batch?: number
 }
@@ -134,9 +146,6 @@ export function toTurns(list: AssistantMessage[]): ChatTurn[] {
 }
 
 /** Công việc chỉ có hạn chót, nên khoảng thời gian ghi thành một dòng trong mô tả */
-const periodText = (start: string, due: string) => `Thời gian: từ ${dueText(start)}${due ? ` đến ${dueText(due)}` : ''}`
-const withPeriod = (description: string | undefined, line: string) =>
-  [line, ...(description ?? '').split('\n').filter((l) => !/^Thời gian: từ /.test(l))].join('\n').trim()
 
 export function useAssistant() {
   const store = useTasks()
@@ -180,20 +189,32 @@ export function useAssistant() {
   }
 
   /** Không nói nhóm nào: chọn sẵn nhóm của việc gần nhất của mình (vẫn đổi được trên thẻ). */
-  function withProject(c: TaskCommand): TaskCommand {
+  function withProject(c: AnyCommand): AnyCommand {
     if (c.kind !== 'create' || c.projectId) return c
     const recent = store.tasks.value.filter((t) => t.assigneeId === store.meId.value).sort((x, y) => y.key - x.key)
     return { ...c, projectId: recent.find((t) => store.projects.some((p) => p.id === t.projectId))?.projectId ?? null }
   }
 
-  function pushAction(command: TaskCommand, note?: string, lead = ''): AssistantMessage {
+  /** Đã có việc chưa xong cùng tên: báo trên thẻ, kẻo tạo trùng */
+  function twinText(c: AnyCommand): string {
+    if (c.kind !== 'create') return ''
+    const twin = store.tasks.value.find((t) => t.status !== 'done' && t.projectId === c.projectId && fold(t.title).trim() === fold(c.title).trim())
+    return twin ? `Nhóm này đang có sẵn việc "${twin.title}" (${twin.due ? `hạn ${dueText(twin.due)}` : 'chưa đặt hạn'}) rồi.` : ''
+  }
+  const twinNote = (c: AnyCommand, note?: string) => [note, twinText(c)].filter(Boolean).join(' ') || undefined
+
+  /** Nhắn lại cùng một việc: thẻ mới thay thẻ cũ, khỏi bấm nhầm thành hai việc */
+  function supersede(c: AnyCommand): void {
+    if (c.kind !== 'create') return
+    for (const m of messages.value)
+      if (isWaiting(m) && m.action?.command.kind === 'create' && fold(m.action.command.title) === fold(c.title))
+        m.action = { ...m.action, state: 'cancelled', note: 'Đã thay bằng thẻ mới bên dưới.' }
+  }
+
+  function pushAction(command: AnyCommand, note?: string, lead = ''): AssistantMessage {
     const c = withProject(command)
-    // Nhắn lại cùng một việc: thẻ mới thay thẻ cũ, khỏi bấm nhầm thành hai việc
-    if (c.kind === 'create')
-      for (const m of messages.value)
-        if (isWaiting(m) && m.action?.command.kind === 'create' && fold(m.action.command.title) === fold(c.title))
-          m.action = { ...m.action, state: 'cancelled', note: 'Đã thay bằng thẻ mới bên dưới.' }
-    return push({ role: 'bot', kind: 'action', text: lead + describe(c), action: { command: c, state: 'pending', note } })
+    supersede(c)
+    return push({ role: 'bot', kind: 'action', text: lead + describe(c), action: { command: c, state: 'pending', note: twinNote(c, note) } })
   }
 
   const say = (text: string, extra: Partial<AssistantMessage> = {}) => push({ role: 'bot', kind: 'quick', text, ...extra })
@@ -211,8 +232,12 @@ export function useAssistant() {
   async function runPending(id: number): Promise<void> {
     const m = messages.value.find((x) => x.id === id)!
     const c = m.action!.command
-    if (c.kind === 'delete') {
-      say('Xoá thì không lấy lại được, nên bạn bấm nút Xoá trên thẻ giúp mình nhé.')
+    if (isDestructive(c)) {
+      say('Xoá thì không lấy lại được, nên bạn bấm nút Xoá trên thẻ giúp mình nhé.', { reminds: true })
+      return
+    }
+    if (!isTaskCommand(c) && !appReady(c, lookup)) {
+      say('Thẻ này còn thiếu thông tin hoặc việc đã thay đổi. Bạn xem lại trên thẻ, hoặc nhắn lại yêu cầu giúp mình.')
       return
     }
     if (c.kind === 'create' && !c.projectId) {
@@ -231,16 +256,29 @@ export function useAssistant() {
     const user = () => push({ role: 'user', kind: 'user', text: q })
 
     const topic = askedIfDone(q)
-    if (topic !== null) return answerIfDone(user, topic, pending)
+    // "tạo nhóm chưa?" không phải hỏi về công việc
+    if (topic !== null && !/^(nhom|group|kenh|lich hop|su kien)\b/.test(fold(topic))) return answerIfDone(user, topic, pending)
 
-    const yes = agreement(q)
-    if (yes === 'explicit' || (yes === 'bare' && pending && latest === pending)) {
+    if (saysMissing(q)) {
+      const card = pending ?? [...messages.value].reverse().find((m) => m.action?.state === 'done')
+      if (card) {
+        user()
+        say(pending ? `Chưa làm đâu, thẻ này còn chờ bạn bấm Xác nhận (hoặc nhắn "ok"): ${describe(card.action!.command)}`
+          : `${card.text} Nếu danh sách chưa hiện, bạn kiểm tra bộ lọc nhóm hoặc tải lại trang (Ctrl+R).`, { reminds: !!pending })
+        return true
+      }
+    }
+    // "có", "xoá đi" cho thẻ xoá: vẫn phải bấm nút, nói rõ thay vì hỏi lại từ đầu
+    const deleting = !!pending && isDestructive(pending.action!.command) && (latest === pending || latest?.reminds)
+    const yes = agreement(q) ?? (deleting && saysYesDelete(q) ? 'bare' : null)
+    if (yes && !pending && latest?.offers) return false
+    if (yes === 'explicit' || (yes === 'bare' && pending && (latest === pending || latest?.reminds))) {
       user()
       if (pending) for (const m of batchOf(pending).filter(isWaiting)) await runPending(m.id)
       else say('Bạn muốn tạo việc gì? Nhắn tên việc, kèm hạn nếu có, ví dụ "ôn thi hạn thứ 7".', { asksTitle: emptyDraft() })
       return true
     }
-    if (isCancel(q) && (pending || latest?.asksTitle)) {
+    if (isCancel(q) && (pending || latest?.asksTitle || latest?.asks || latest?.choose)) {
       user()
       if (pending) batchOf(pending).filter(isWaiting).forEach((m) => cancelAction(m.id))
       say('Đã huỷ, mình chưa thay đổi gì.')
@@ -316,6 +354,12 @@ export function useAssistant() {
       }
     }
     if (pending?.action?.command.kind === 'create' && !parseCommand(q, ctx)) {
+      // Nhắc lại đúng tên việc trên thẻ
+      if (fold(unwrap(q)).trim() === fold(pending.action.command.title).trim()) {
+        user()
+        say(`Thẻ này đã sẵn sàng: ${describe(pending.action.command)} Bạn bấm Xác nhận hoặc nhắn "ok" là mình tạo.`, { reminds: true })
+        return true
+      }
       const next = amendCreate(q, pending.action.command, ctx)
       if (next) {
         const agreed = pending.action.agreed
@@ -329,6 +373,29 @@ export function useAssistant() {
       }
     }
     return false
+  }
+
+  /** Người dùng chọn trong các việc trùng tên: đọc lại yêu cầu ban đầu, chỉ với việc đã chọn. */
+  async function applyChoice(q: string, choose: { q: string; ids: string[] }, ctx: CommandContext): Promise<boolean> {
+    const listed = choose.ids.map((id) => store.taskById(id)).filter((t): t is Task => !!t)
+    const picks = listed.length === choose.ids.length ? pickChoice(q, listed.length) : null
+    if (!picks) return false
+    const chosen = picks.map((i) => listed[i])
+    const parsed = chosen.map((t) => parseCommand(choose.q, { ...ctx, tasks: ctx.tasks.filter((x) => x.id === t.id || !choose.ids.includes(x.id)) }))
+    const commands = parsed.flatMap((r) => (r?.ok ? [r.command] : []))
+    if (commands.length < chosen.length) {
+      // Code chưa đọc được yêu cầu: gửi AI kèm mã việc để không còn trùng
+      if (!store.remoteTasks.value) return false
+      return askCommandAi(`${choose.q} (${chosen.map((t) => `TF-${t.key}`).join(', ')})`.slice(0, 1500), { shown: q })
+    }
+    push({ role: 'user', kind: 'user', text: q })
+    const deletes = commands.flatMap((c) => (c.kind === 'delete' ? c.taskIds : []))
+    if (deletes.length) pushAction({ kind: 'delete', taskIds: [...new Set(deletes)] })
+    else {
+      const cards = commands.map((c) => pushAction(c))
+      if (cards.length > 1) for (const m of cards) m.action = { ...m.action!, batch: cards[0].id }
+    }
+    return true
   }
 
   /** Việc đang được nói tới trong vài lượt gần đây */
@@ -353,7 +420,7 @@ export function useAssistant() {
     if (to.due !== t.due) changes.due = to.due
     if (to.priority !== t.priority) changes.priority = to.priority
     if (to.assigneeId !== t.assigneeId && !note) changes.assigneeId = to.assigneeId
-    if (to.start && !t.description?.includes(periodText(to.start, to.due))) changes.start = to.start
+    if (to.start && to.start !== t.start) changes.start = to.start
     if (Object.keys(changes).length) pushAction({ kind: 'update', taskId: t.id, changes }, note)
     else say(note ?? `${taskLabel(t)} đã đúng như vậy rồi, không cần đổi gì.`, { about: t.id })
   }
@@ -383,13 +450,25 @@ export function useAssistant() {
   }
 
   /** Người dùng sửa tay trên thẻ */
-  function editAction(id: number, command: TaskCommand): void {
+  function editAction(id: number, command: AnyCommand): void {
     const m = messages.value.find((x) => x.id === id)
-    if (m?.action && (m.action.state === 'pending' || m.action.state === 'error')) m.action = { ...m.action, command }
+    if (!m?.action || !isWaiting(m)) return
+    // Dòng chữ phía trên và lời nhắc trùng việc phải theo đúng những gì đang có trên thẻ
+    const old = m.action.command
+    m.text = m.text.replace(describe(old), () => describe(command))
+    const note = m.action.note?.replace(twinText(old), '').trim()
+    m.action = { ...m.action, command, note: twinNote(command, note) }
   }
 
   /** Câu mô tả lệnh (hiện trên thẻ và gửi cho AI làm ngữ cảnh cuộc trò chuyện) */
-  function describe(c: TaskCommand): string {
+  const lookup: AppLookup = {
+    task: (id) => store.taskById(id),
+    groupName: (id) => (id ? groups.group(id)?.name : undefined),
+    channelName: (g, id) => (g && id ? groups.group(g)?.channels.find((c) => c.id === id)?.name : undefined),
+  }
+
+  function describe(c: AnyCommand): string {
+    if (!isTaskCommand(c)) return describeApp(c, lookup)
     const code = (id: string) => {
       const t = store.taskById(id)
       return t ? taskLabel(t) : 'việc đã xoá'
@@ -397,22 +476,24 @@ export function useAssistant() {
     if (c.kind === 'delete') return `Xoá ${c.taskIds.length} công việc: ${c.taskIds.map(code).join(', ')}.`
     if (c.kind === 'create') {
       const project = store.projects.find((p) => p.id === c.projectId)?.name ?? 'chưa chọn nhóm'
-      return `Tạo công việc "${c.title}" trong nhóm ${project}, ${c.start ? `từ ${dueText(c.start)} đến` : 'hạn'} ${dueText(c.due)}, ưu tiên ${PRIORITY_TEXT[c.priority].toLowerCase()}, giao cho ${c.assigneeId ? nameOf(c.assigneeId) : 'chưa ai'}.`
+      return `Tạo công việc "${c.title}" trong nhóm ${project}, ${c.start && c.due ? `từ ${dueText(c.start)} đến ${dueText(c.due)}` : c.start ? `bắt đầu ${dueText(c.start)}, chưa đặt hạn` : c.due ? `hạn ${dueText(c.due)}` : 'chưa đặt hạn'}, ưu tiên ${PRIORITY_TEXT[c.priority].toLowerCase()}, giao cho ${c.assigneeId ? nameOf(c.assigneeId) : 'chưa ai'}${c.subtasks?.length ? `, kèm ${c.subtasks.length} việc con: ${c.subtasks.join('; ')}` : ''}.`
     }
     const ch = c.changes
     const parts = [
       ch.title !== undefined && `đổi tên thành "${ch.title}"`,
-      ch.start !== undefined && `ghi thời gian bắt đầu ${dueText(ch.start)}`,
-      ch.due !== undefined && `đổi hạn sang ${dueText(ch.due)}`,
+      ch.start !== undefined && (ch.start ? `bắt đầu ${dueText(ch.start)}` : 'bỏ ngày bắt đầu'),
+      ch.due !== undefined && (ch.due ? `đổi hạn sang ${dueText(ch.due)}` : 'bỏ hạn'),
       ch.assigneeId !== undefined && (ch.assigneeId ? `giao cho ${nameOf(ch.assigneeId)}` : 'bỏ người làm'),
       ch.priority !== undefined && `ưu tiên ${PRIORITY_TEXT[ch.priority].toLowerCase()}`,
+      ch.reviewerId !== undefined && (ch.reviewerId ? `người duyệt ${nameOf(ch.reviewerId)}` : 'bỏ người duyệt'),
+      ch.description !== undefined && 'cập nhật mô tả',
       ch.status !== undefined && `chuyển sang "${STATUS_TEXT[ch.status]}"`,
     ].filter(Boolean)
     return `Sửa ${code(c.taskId)}: ${parts.join(', ')}.`
   }
 
   /** Chạy lệnh người dùng đã xác nhận (có thể đã sửa trên thẻ). Máy chủ vẫn kiểm tra quyền như khi làm tay. */
-  async function confirmAction(id: number, command: TaskCommand): Promise<void> {
+  async function confirmAction(id: number, command: AnyCommand): Promise<void> {
     const m = messages.value.find((x) => x.id === id)
     if (!m?.action || m.action.state === 'running' || m.action.state === 'done') return
     const batch = m.action.batch
@@ -420,7 +501,15 @@ export function useAssistant() {
     let note = ''
     let taskId: string | undefined
     let ok = false
-    if (command.kind === 'create') {
+    let to: AssistantAction['open']
+    if (!isTaskCommand(command)) {
+      const r = await runAppCommand(command, lookup)
+      ok = r.ok
+      note = r.note
+      to = r.open
+      if (r.rest) command = r.rest
+      if ('taskId' in command) taskId = command.taskId
+    } else if (command.kind === 'create') {
       if (!command.projectId) note = 'Hãy chọn nhóm cho công việc.'
       else {
         const r = await store.submitTask({
@@ -429,17 +518,24 @@ export function useAssistant() {
           due: command.due || undefined,
           priority: command.priority,
           assigneeId: command.assigneeId,
-          description: command.start ? periodText(command.start, command.due) : undefined,
+          ...(command.start && { start: command.start }),
         })
         ok = r.ok
         if (r.ok) taskId = r.value.id
         note = r.ok ? `Đã tạo việc ${taskLabel(r.value)}.` : r.error
+        if (r.ok && command.subtasks?.length) {
+          // Việc đã tạo rồi: thêm việc con lỗi thì chỉ báo, không cho bấm lại kẻo tạo hai việc
+          const { left, error } = await addSubtasks(store, r.value.id, command.subtasks)
+          note = left.length
+            ? `${note} Chưa thêm được việc con ${left.join('; ')} (${error}).`
+            : `Đã tạo việc ${taskLabel(r.value)} kèm ${command.subtasks.length} việc con.`
+        }
       }
     } else if (command.kind === 'update') {
-      const { status, start, ...rest } = command.changes
-      const t = store.taskById(command.taskId)
-      const patch = start && t ? { ...rest, description: withPeriod(t.description, periodText(start, rest.due ?? t.due)) } : rest
-      const r = await store.updateTaskRemote(command.taskId, status ? { ...patch, status } : patch)
+      const { status, ...patch } = command.changes
+      // Bỏ hạn thì bỏ luôn giờ hạn
+      const time = patch.due === '' && store.taskById(command.taskId)?.time ? { time: '' } : {}
+      const r = await store.updateTaskRemote(command.taskId, { ...patch, ...time, ...(status && { status }) })
       ok = r.ok
       taskId = command.taskId
       note = r.ok ? `Đã cập nhật ${taskLabel(r.value)}.` : r.error
@@ -464,7 +560,7 @@ export function useAssistant() {
       // Xoá được một phần: thẻ chỉ giữ các việc còn lại để bấm lại
       if (done && !ok) command = { kind: 'delete', taskIds: command.taskIds.filter((x) => !!store.taskById(x)) }
     }
-    m.action = { command, state: ok ? 'done' : 'error', note, taskId: ok ? taskId : undefined, batch }
+    m.action = { command, state: ok ? 'done' : 'error', note, taskId: ok ? taskId : undefined, open: ok ? to : undefined, batch }
     m.text = ok ? note : `${describe(command)} Chưa làm được: ${note}`
   }
 
@@ -499,22 +595,54 @@ export function useAssistant() {
     const ctx: CommandContext = {
       tasks: store.tasks.value, projects: store.projects, me: store.meId.value, people: assignable(), today: todayISO(),
     }
-    if (await followUp(q, ctx)) return
-    // Một câu nhờ nhiều việc: code chỉ đọc được một lệnh, để AI tách đủ
-    const several = store.remoteTasks.value && hasSeveral(q, ctx)
-    const cmd = several ? null : parseCommand(q, ctx)
-    // Thiếu tên việc ("tạo việc mới hạn mai") hoặc câu viết tự do: nhờ AI chọn công cụ (function calling) trên máy chủ
-    const tryAi = store.remoteTasks.value && (cmd ? !cmd.ok && !!cmd.needsTitle : several || looksLikeCommand(q))
-    if (cmd && !tryAi) {
+    const app = needsAppTools(q, ctx)
+    if (app && !store.remoteTasks.value) {
       push({ role: 'user', kind: 'user', text: q })
-      if (cmd.ok) pushAction(cmd.command, cmd.note)
-      else say(cmd.reply, { asksTitle: cmd.draft })
+      say('Bạn đăng nhập bằng tài khoản thật thì mình mới làm việc này giúp được nhé.')
+      return
+    }
+    if (asksUndo(q)) {
+      push({ role: 'user', kind: 'user', text: q })
+      say('Mình chưa hoàn tác được. Việc đã xoá thì không lấy lại được, bạn nhờ mình tạo lại nhé; việc vừa sửa thì nhắn lại giá trị cũ, ví dụ: đổi hạn "Viết báo cáo" sang thứ 6.')
+      return
+    }
+    if (asksMembers(q)) {
+      push({ role: 'user', kind: 'user', text: q })
+      const card = pendingCard()?.action?.command
+      const id = findProject(fold(q), store.projects)?.value ?? (card?.kind === 'create' ? card.projectId : null)
+      const shown = groups.groups.value.filter((g) => !id || g.id === id)
+      say(shown.length
+        ? shown.map((g) => `Nhóm ${g.name} có ${g.members.length} người: ${g.members.map((m) => (m.userId === store.meId.value ? 'bạn' : groups.displayName(g.id, m.userId))).join(', ')}.`).join('\n')
+        : 'Bạn chưa ở nhóm nào.', { reminds: !!card })
       return
     }
     let userPushed = false
+    // Trợ lý vừa hỏi lại ("đặt tên nhóm là gì?"): ghép câu này vào yêu cầu trước rồi đọc lại
+    const latest = lastBot()
+    if (latest?.choose && (await applyChoice(q, latest.choose, ctx))) return
+    const replying = !app && !isCancel(q) && !/\?\s*$/.test(q) && !saysMissing(q) && store.remoteTasks.value && !parseCommand(q, ctx)
+    if (replying && latest?.asks && !agreement(q)) {
+      if (await askCommandAi(`${latest.asks} (bổ sung: ${q})`.slice(0, 1500), { shown: q })) return
+      userPushed = true
+    } else if (replying && latest?.offers) {
+      if (await askCommandAi(q)) return
+      userPushed = true
+    }
+    if (!app && !userPushed && (await followUp(q, ctx))) return
+    // Một câu nhờ nhiều việc: code chỉ đọc được một lệnh, để AI tách đủ
+    const several = store.remoteTasks.value && hasSeveral(q, ctx)
+    const cmd = several || app ? null : parseCommand(q, ctx)
+    // Thiếu tên việc ("tạo việc mới hạn mai") hoặc câu viết tự do: nhờ AI chọn công cụ (function calling) trên máy chủ
+    const tryAi = !userPushed && store.remoteTasks.value && (app || (cmd ? !cmd.ok && !!cmd.needsTitle : several || maybeAction(q, ctx.today)))
+    if (cmd && !tryAi) {
+      push({ role: 'user', kind: 'user', text: q })
+      if (cmd.ok) pushAction(cmd.command, cmd.note)
+      else say(cmd.reply, { asksTitle: cmd.draft, choose: cmd.choose && { q, ids: cmd.choose } })
+      return
+    }
     if (tryAi) {
       userPushed = true
-      if (await askCommandAi(q, cmd && !cmd.ok ? cmd.draft : undefined)) return
+      if (await askCommandAi(q, { draft: cmd && !cmd.ok ? cmd.draft : undefined })) return
     }
     // Hỏi dữ kiện (hạn, ai làm, đếm, danh sách): trả lời bằng code từ dữ liệu thật, không để AI đoán
     const fact = factAnswer({
@@ -543,6 +671,8 @@ export function useAssistant() {
     const ac = new AbortController()
     controller.value = ac
     // replaceFirst: chữ đầu tiên của lần trả lời mới thay cho dòng báo "đang trả lời lại"
+    let whole = ''
+    let pendingText = ''
     const run = (history: ChatTurn[], replaceFirst = false) =>
       streamChat({
         messages: history,
@@ -551,15 +681,20 @@ export function useAssistant() {
         signal: ac.signal,
         onChunk: (t) => {
           if (replaceFirst) {
+            whole = pendingText = ''
             reply.text = ''
             replaceFirst = false
           }
           if (reply.stage === 'reading' || reply.stage === 'retrying') reply.stage = 'writing'
-          reply.text += t
+          whole += t
+          // Chữ CẦN_LÀM là để chuyển sang đường lệnh, không cho người dùng thấy
+          if (!isActionMark(whole)) reply.text += pendingText + t
+          pendingText = isActionMark(whole) ? pendingText + t : ''
         },
       })
     try {
       await run(turns)
+      if (isActionMark(whole) || wantsAction(whole)) reply.text = ''
       reply.stage = 'checking'
       // Có chỗ không khớp dữ liệu: hỏi lại một lần, chỉ rõ chỗ sai; vẫn sai thì không hiện câu bịa
       let issues = reply.text.trim() ? verify(q, reply.text) : []
@@ -574,6 +709,7 @@ export function useAssistant() {
       }
       // Model nhỏ hay chép mã mẫu "(ví dụ: TF-XXX)"
       reply.text = reply.text.replace(/\s*\((?:ví dụ|vd)[^()]*TF-[Xx…]+[^()]*\)|\s*\bTF-[Xx…]+/giu, '')
+      if (isActionMark(whole) || wantsAction(whole)) reply.text = 'CẦN_LÀM'
       if (!reply.text.trim()) {
         reply.kind = 'error'
         reply.text = 'AI không trả lời gì. Hãy hỏi lại theo cách khác.'
@@ -593,15 +729,39 @@ export function useAssistant() {
       busy.value = false
       controller.value = null
     }
+    if (reply.kind === 'ai' && !ac.signal.aborted) await keepPromise(q, reply, userPushed && tryAi)
+  }
+
+  /**
+   * AI chat nói "mình đã tạo…" hay hỏi "bạn muốn mình tạo…?" trong khi nó không làm được gì. Đọc lại câu của người dùng
+   * như một lệnh để ra thẻ thật; không ra lệnh thì không để lại lời nói sai.
+   */
+  async function keepPromise(q: string, reply: AssistantMessage, tried: boolean): Promise<void> {
+    const promise = emptyPromise(reply.text)
+    if (!promise) return
+    // Vừa có việc làm xong thật thì "mình đã tạo…" là nói đúng
+    if (promise === 'claim' && messages.value.slice(-8).some((m) => m.action?.state === 'done')) return
+    if (!tried && store.remoteTasks.value && !/\?\s*$/.test(q)) {
+      const said = reply.text
+      messages.value = messages.value.filter((m) => m.id !== reply.id)
+      if (await askCommandAi(q, { silent: true })) return
+      reply = push({ role: 'bot', kind: 'ai', text: said })
+    }
+    if (promise === 'claim' || wantsAction(reply.text)) {
+      reply.kind = 'quick'
+      reply.text = 'Mình chưa làm gì cả. Bạn nhắn gọn trong một câu giúp mình, ví dụ: thêm Ôn thi DSA hạn thứ 7. Thẻ xác nhận sẽ hiện ra, bạn bấm là xong.'
+    } else reply.offers = true
   }
 
   /**
    * AI Function Calling: máy chủ cho model chọn công cụ rồi soát tham số. true = đã xử lý (thẻ xác nhận, hỏi lại
    * hoặc báo lỗi); false = model thấy đây không phải lệnh, để askAi trả lời như câu hỏi thường.
    */
-  async function askCommandAi(q: string, draft?: CreateCommand): Promise<boolean> {
+  async function askCommandAi(q: string, { draft, shown = q, silent = false }: { draft?: CreateCommand; shown?: string; silent?: boolean } = {}): Promise<boolean> {
     const history = messages.value.filter((m) => m.role === 'user').slice(-3).map((m) => m.text)
-    push({ role: 'user', kind: 'user', text: q })
+    // Cả lời trợ lý, để AI biết "đúng", "chủ nhật" đang trả lời câu gì. silent: câu này đã nằm trong hội thoại
+    const dialog = toTurns(silent ? messages.value.slice(0, -1) : messages.value)
+    if (!silent) push({ role: 'user', kind: 'user', text: shown })
     const reply = push({
       role: 'bot', kind: 'ai', text: '', streaming: true, stage: 'reading', since: Date.now(), reading: 'Đang hiểu yêu cầu…',
     })
@@ -609,7 +769,7 @@ export function useAssistant() {
     const ac = new AbortController()
     controller.value = ac
     try {
-      const r = await runAiCommand(q, history, ac.signal)
+      const r = await runAiCommand(q, history, ac.signal, dialog)
       const more = r.more ?? []
       const batch = more.some((m) => m.command) ? reply.id : undefined
       const pushMore = () => {
@@ -623,15 +783,27 @@ export function useAssistant() {
       if (r.command) {
         reply.kind = 'action'
         const command = withProject(r.command)
+        supersede(command)
         reply.text = describe(command) + (r.note ? ` ${r.note}` : '')
-        reply.action = { command, state: 'pending', batch }
+        reply.action = { command, state: 'pending', note: twinNote(command), batch }
         pushMore()
+        return true
+      }
+      const twins = r.reply && !more.length ? askWhichTwin(q, { tasks: store.tasks.value, projects: store.projects, me: store.meId.value, people: assignable(), today: todayISO() }) : null
+      if (twins?.choose) {
+        reply.kind = 'quick'
+        reply.text = twins.reply
+        reply.choose = { q, ids: twins.choose }
         return true
       }
       if (r.reply) {
         reply.kind = 'quick'
         reply.text = r.reply
-        if (!more.length) reply.asksTitle = draft
+        if (!more.length) {
+          reply.asksTitle = draft
+          // Chỉ giữ yêu cầu khi đang thật sự hỏi, không phải lời từ chối
+          if (!draft && /\?|giúp mình/.test(r.reply)) reply.asks = q
+        }
         pushMore()
         return true
       }

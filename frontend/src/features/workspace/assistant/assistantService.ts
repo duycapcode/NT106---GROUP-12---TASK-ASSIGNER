@@ -1,4 +1,5 @@
 import { API_ORIGIN, apiFetch } from '@/features/auth/services/api'
+import { toAppCommand } from './appActions'
 import { toTaskCommand, type ServerCommandItem, type ServerCommandResult } from './assistantActions'
 import { getClient } from '@/features/auth/services/supabaseAuthService'
 import { todayISO } from '../utils/format'
@@ -95,16 +96,16 @@ export function describeAssistantError(e: unknown): string {
 }
 
 /**
- * AI Function Calling: máy chủ cho model chọn công cụ (tạo / sửa / giao / xoá việc) rồi soát tham số với DB.
+ * AI Function Calling: máy chủ cho model chọn công cụ (công việc, việc con, nhóm, kênh, tin nhắn, lịch) rồi soát tham số với DB.
  * Trả lệnh chờ xác nhận, câu hỏi lại, hoặc notCommand (câu hỏi thường, để trợ lý trả lời như chat).
  */
-export async function runAiCommand(text: string, history: string[], signal?: AbortSignal): Promise<ServerCommandResult> {
+export async function runAiCommand(text: string, history: string[], signal?: AbortSignal, dialog: ChatTurn[] = []): Promise<ServerCommandResult> {
   let res: Record<string, unknown> | null
   try {
     res = (await apiFetch('/ai/command', {
       method: 'POST',
       signal,
-      body: JSON.stringify({ text, history: history.slice(-4), today: todayISO() }),
+      body: JSON.stringify({ text, history: history.slice(-4), dialog: dialog.slice(-8), today: todayISO() }),
     })) as Record<string, unknown> | null
   } catch (e) {
     // Đổi về AssistantError để describeAssistantError báo đúng lý do (chưa đăng nhập, mất mạng, AI chưa chạy…)
@@ -114,13 +115,14 @@ export async function runAiCommand(text: string, history: string[], signal?: Abo
     if (/đăng nhập|login|session/i.test(String((e as Error)?.message))) throw new AssistantError('login')
     throw e
   }
+  const toCommand = (v: unknown) => toTaskCommand(v) ?? toAppCommand(v)
   const str = (v: unknown) => (typeof v === 'string' ? v : null)
   const more = (Array.isArray(res?.more) ? (res.more as Record<string, unknown>[]) : [])
-    .map<ServerCommandItem>((m) => ({ command: toTaskCommand(m?.command), reply: str(m?.reply), note: str(m?.note) }))
+    .map<ServerCommandItem>((m) => ({ command: toCommand(m?.command), reply: str(m?.reply), note: str(m?.note) }))
     .filter((m) => m.command || m.reply)
   return {
     more,
-    command: toTaskCommand(res?.command),
+    command: toCommand(res?.command),
     reply: typeof res?.reply === 'string' ? res.reply : null,
     tool: typeof res?.tool === 'string' ? res.tool : null,
     notCommand: res?.notCommand === true,

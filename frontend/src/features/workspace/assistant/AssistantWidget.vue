@@ -13,7 +13,7 @@ import { progressLabel } from './aiProgress'
 
 /* =============================================================
  * Robot trợ lý nổi trên khu làm việc: kéo đi đâu cũng được (thả ra tự dạt vào mép
- * gần nhất, nhớ vị trí), bấm để mở ô chat. Trả lời câu hỏi; tạo/sửa/xoá việc khi được nhờ, sau khi người dùng xác nhận.
+ * gần nhất, nhớ vị trí), bấm để mở ô chat. Trả lời câu hỏi; làm việc, nhóm, kênh, lịch khi được nhờ, sau khi người dùng xác nhận.
  * ============================================================= */
 
 /** Cỡ robot (px). CSS dùng chung số này qua v-bind, chỉ cần sửa ở đây. */
@@ -234,6 +234,11 @@ function openTask(code: string) {
   if (mobile.value) close()
 }
 
+function openGroup(to: { groupId: string; channelId?: string }) {
+  void router.push({ name: 'team-channel', params: { groupId: to.groupId, channelId: to.channelId } })
+  if (mobile.value) close()
+}
+
 const myOverdue = computed(() => assistant.greeting().myOverdue)
 const statusText = computed(() => {
   if (!busy.value) return 'AI Gemini · đừng gửi thông tin riêng tư'
@@ -340,6 +345,7 @@ onBeforeUnmount(() => {
               @confirm="(c) => assistant.confirmAction(m.id, c)"
               @cancel="assistant.cancelAction(m.id)"
               @edit="(c) => assistant.editAction(m.id, c)"
+              @open="openGroup"
             />
 
             <ul v-if="m.tasks?.length" class="asst-tasks">
@@ -372,8 +378,8 @@ onBeforeUnmount(() => {
         >
           ✦ {{ q }}
         </button>
-        <button type="button" class="asst-chip" title="Ví dụ: tạo việc Viết báo cáo hạn thứ 6 giao cho Huy · xoá việc Viết báo cáo · đổi hạn Viết báo cáo sang mai" data-test="assistant-hint-command" @click="hintCommand">
-          + Tạo / sửa / xoá việc
+        <button type="button" class="asst-chip" title="Ví dụ: tạo việc Viết báo cáo hạn thứ 6 giao cho Huy · chia nhỏ việc Viết báo cáo · tạo nhóm chat Ôn thi với Huy · tạo kênh tài liệu · đặt lịch họp 9h thứ 6" data-test="assistant-hint-command" @click="hintCommand">
+          + Nhờ làm giúp
         </button>
       </div>
 
@@ -383,7 +389,7 @@ onBeforeUnmount(() => {
           v-model="input"
           rows="1"
           maxlength="1500"
-          placeholder="Hỏi, hoặc nhờ tạo, xoá việc…"
+          placeholder="Hỏi, hoặc nhờ tạo việc, chia việc, tạo nhóm…"
           aria-label="Câu hỏi cho trợ lý"
           data-test="assistant-input"
           @keydown="onKeydown"
