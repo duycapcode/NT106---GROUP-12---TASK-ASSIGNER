@@ -43,7 +43,7 @@ function onKeydown(event: KeyboardEvent): void {
       <span v-if="task.labels.length > 1" class="card__more">+{{ task.labels.length - 1 }}</span>
     </div>
 
-    <p class="card__title">{{ task.title }}</p>
+    <p class="card__title" :title="task.title">{{ task.title }}</p>
 
     <div class="card__bottom">
       <TaskAvatar :id="task.assigneeId" :size="24" ring="var(--ws-surface-2)" />
@@ -124,6 +124,7 @@ function onKeydown(event: KeyboardEvent): void {
   font-size: 0.9375rem;
   font-weight: 600;
   line-height: 1.35;
+  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
@@ -134,10 +135,12 @@ function onKeydown(event: KeyboardEvent): void {
   text-decoration: line-through;
 }
 
+/* Thẻ hẹp: hạn chót xuống dòng thay vì tràn ra ngoài thẻ */
 .card__bottom {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.625rem;
+  gap: 0.375rem 0.625rem;
   min-height: 1.625rem;
 }
 
@@ -148,6 +151,7 @@ function onKeydown(event: KeyboardEvent): void {
   color: var(--ws-text-2);
   font-size: 0.8125rem;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .card__meta :deep(svg) {

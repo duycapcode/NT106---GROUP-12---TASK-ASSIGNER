@@ -203,7 +203,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
               </label>
             </td>
             <td class="col-title">
-              <button type="button" class="row__title" :data-test="`open-${taskCode(task)}`" @click="emit('open', task)">{{ task.title }}</button>
+              <button type="button" class="row__title" :title="task.title" :data-test="`open-${taskCode(task)}`" @click="emit('open', task)">{{ task.title }}</button>
               <span class="row__meta">
                 <span v-if="task.subtasks.length" title="Việc con">
                   <AppIcon name="list-checks" :size="14" /> {{ task.subtasks.filter((s) => s.done).length }}/{{ task.subtasks.length }}
@@ -224,7 +224,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
             <td class="col-person">
               <TaskMenu label="Giao cho">
                 <template #trigger="{ toggle, open }">
-                  <button type="button" class="cellbtn" :aria-expanded="open" :aria-label="`Người phụ trách: ${view.nameOf(task.assigneeId)}`" @click="toggle">
+                  <button type="button" class="cellbtn" :aria-expanded="open" :aria-label="`Người phụ trách: ${view.nameOf(task.assigneeId)}`" :title="view.nameOf(task.assigneeId)" @click="toggle">
                     <TaskAvatar :id="task.assigneeId" :size="26" />
                     <span class="cellbtn__text" :class="{ 'is-muted': !task.assigneeId }">{{ view.nameOf(task.assigneeId) }}</span>
                   </button>
@@ -324,9 +324,11 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
   background: var(--ws-surface);
 }
 
+/* fixed: tên việc dài thì rút gọn bằng …, không đẩy các cột khác ra ngoài */
 .tbl {
   width: 100%;
   min-width: 62rem;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 0.9375rem;
@@ -389,15 +391,15 @@ td {
 }
 
 .col-prio {
-  width: 9.5rem;
+  width: 8.5rem;
 }
 
 .col-due {
-  width: 10.5rem;
+  width: 10rem;
 }
 
 .col-status {
-  width: 10.5rem;
+  width: 9.75rem;
 }
 
 .col-more {
@@ -565,6 +567,13 @@ tbody:first-of-type .grp td {
   height: 0.5rem;
 }
 
+.row__labels .tk-label {
+  display: block;
+  max-width: 100%;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+}
+
 .row__labels {
   display: flex;
   flex-wrap: wrap;
@@ -597,6 +606,7 @@ tbody:first-of-type .grp td {
 }
 
 .cellbtn__text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -701,6 +711,37 @@ tbody:first-of-type .grp td {
   font-size: 1.0625rem;
 }
 
+/* ---- Cửa sổ vừa: ẩn nhãn để đủ chỗ cho tên việc, khỏi cuộn ngang ---- */
+@media (max-width: 90rem) {
+  .tbl {
+    min-width: 52rem;
+  }
+
+  .col-labels {
+    width: 0;
+    padding: 0;
+  }
+
+  .col-labels > * {
+    display: none;
+  }
+
+  /* Cột tên việc hẹp hơn: cho xuống tối đa 2 dòng */
+  .row__title {
+    display: -webkit-box;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .row td {
+    padding-block: 0.375rem;
+  }
+}
+
 /* ---- Màn hẹp: mỗi việc thành một khối gọn ---- */
 @media (max-width: 47.99rem) {
   .list {
@@ -770,7 +811,8 @@ tbody:first-of-type .grp td {
   }
 
   .row .col-due {
-    justify-self: center;
+    justify-self: start;
+    margin-left: 2.25rem;
   }
 
   .row .col-status {
@@ -782,7 +824,7 @@ tbody:first-of-type .grp td {
   }
 
   .row__title {
-    white-space: normal;
+    display: block;
   }
 }
 </style>

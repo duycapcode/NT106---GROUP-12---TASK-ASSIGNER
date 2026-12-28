@@ -9,7 +9,7 @@
   min-width: 13rem;
   max-width: min(22rem, calc(100vw - 1rem));
   padding: 0.375rem;
-  overflow-y: auto;
+  overflow: hidden auto;
   border: 1px solid var(--ws-border-strong);
   border-radius: 0.875rem;
   background: var(--ws-surface);
@@ -17,6 +17,11 @@
   color: var(--ws-text);
   font-size: 0.875rem;
   animation: tk-pop 0.12s ease-out;
+}
+
+/* Menu dài thì cuộn, không ép dẹt các mục */
+.tk-menu > * {
+  flex-shrink: 0;
 }
 
 @keyframes tk-pop {
@@ -78,6 +83,7 @@
 }
 
 .tk-menu__search {
+  width: calc(100% - 0.25rem);
   margin: 0.125rem 0.125rem 0.375rem;
   height: 2.375rem;
   font-size: 0.875rem;

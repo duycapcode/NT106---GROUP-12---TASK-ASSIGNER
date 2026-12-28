@@ -126,5 +126,6 @@ defineExpose({ show, close, toggle })
 .tk-anchor {
   display: inline-flex;
   min-width: 0;
+  max-width: 100%;
 }
 </style>

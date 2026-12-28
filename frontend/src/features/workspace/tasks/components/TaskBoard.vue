@@ -446,7 +446,7 @@ const showPlaceholderEnd = (lane: Lane, status: TaskStatus) =>
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  min-width: 60rem;
+  min-width: 52rem;
 }
 
 /* ---- Tiêu đề cột: dính trên cùng khi cuộn trang ---- */
