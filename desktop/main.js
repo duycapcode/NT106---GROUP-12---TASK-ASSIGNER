@@ -1,6 +1,6 @@
 // App desktop TaskFlow: một cửa sổ mở giao diện do máy chủ TaskFlow chung phục vụ.
 // Máy chủ (backend) lo dữ liệu và AI; app chỉ cần biết địa chỉ máy chủ.
-const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, Menu, Notification, ipcMain, shell } = require('electron')
 const fs = require('fs')
 const path = require('path')
 
@@ -51,7 +51,41 @@ async function checkServer(url) {
 // Ô chọn ngày theo kiểu Việt Nam (30/12/2026), không phải tháng trước ngày sau
 app.commandLine.appendSwitch('lang', 'vi')
 
+// Windows chỉ hiện thông báo của app có mã định danh; bản cài dùng đúng appId trong package.json
+app.setAppUserModelId(app.isPackaged ? 'vn.nt106.group12.taskflow' : process.execPath)
+
 let win = null
+// Giữ tham chiếu để thông báo không bị dọn trước khi người dùng bấm vào
+const notifications = new Map()
+
+function focusWindow() {
+  if (!win) return
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+// Trả về true khi Windows đã nhận thông báo
+function showNotification({ id, title, body }) {
+  if (!Notification.isSupported()) return false
+  return new Promise((resolve) => {
+    const n = new Notification({ title, body })
+    notifications.delete(id)
+    notifications.set(id, n)
+    if (notifications.size > 50) notifications.delete(notifications.keys().next().value)
+    n.on('show', () => resolve(true))
+    n.on('failed', (_e, error) => {
+      console.error('Không hiện được thông báo:', error)
+      resolve(false)
+    })
+    n.on('click', () => {
+      focusWindow()
+      win?.webContents.send('taskflow:notify-click', id)
+    })
+    setTimeout(() => resolve(false), 5000)
+    n.show()
+  })
+}
 
 function showSetup(message) {
   const cfg = readConfig()
@@ -143,15 +177,20 @@ ipcMain.handle('taskflow:connect', async (_e, url) => {
   return status
 })
 
+ipcMain.handle('taskflow:notify', (e, n) => {
+  const server = normalize(readConfig().serverUrl)
+  if (!server || e.senderFrame?.origin !== server) return false
+  return showNotification({
+    id: String(n?.id ?? '').slice(0, 64),
+    title: String(n?.title ?? '').slice(0, 120),
+    body: String(n?.body ?? '').slice(0, 400),
+  })
+})
+
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (win) {
-      if (win.isMinimized()) win.restore()
-      win.focus()
-    }
-  })
+  app.on('second-instance', focusWindow)
   app.whenReady().then(() => {
     buildMenu()
     createWindow()

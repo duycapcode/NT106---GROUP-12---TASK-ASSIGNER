@@ -63,3 +63,8 @@ Lần đầu mở, app hỏi **địa chỉ máy chủ**:
 
 Bấm **Kiểm tra** để xem đúng máy chủ và AI đã chạy chưa. Đổi máy chủ sau: menu **TaskFlow → Đổi máy chủ…**
 Địa chỉ được lưu ở `%APPDATA%\TaskFlow\config.json`.
+
+### Thông báo công việc trên Windows
+
+Khi app đang mở (kể cả thu nhỏ), việc được giao, đổi trạng thái, có bình luận hoặc sắp đến hạn sẽ hiện ở góc màn hình.
+Bật/tắt và gửi thử ở **Cài đặt → Thông báo**. Đóng hẳn app thì không nhận được.
