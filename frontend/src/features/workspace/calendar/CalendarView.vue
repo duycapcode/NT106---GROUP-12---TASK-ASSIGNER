@@ -269,9 +269,9 @@ function openGroup(groupId: string): void {
           >
             <span class="day__num">{{ c.day }}</span>
             <span class="day__events">
-              <span v-for="e in c.shownEvents" :key="e.id" class="day__event" :style="{ '--c': e.color }">
+              <span v-for="e in c.shownEvents" :key="e.id" class="day__event" :style="{ '--c': e.color }" :title="`${e.start} ${e.title}`">
                 <AppIcon v-if="e.groupId" name="users" :size="10" />
-                <span class="day__label">{{ e.start }} {{ e.title }}</span>
+                <span class="day__label"><span class="day__time">{{ e.start }}</span> {{ e.title }}</span>
               </span>
               <span
                 v-for="t in c.shownTasks"
@@ -974,6 +974,7 @@ function openGroup(groupId: string): void {
 }
 
 .dt__title {
+  overflow-wrap: anywhere;
   font-size: 0.875rem;
 }
 
@@ -1040,6 +1041,24 @@ function openGroup(groupId: string): void {
 .up__text small {
   color: var(--ws-text-3);
   font-size: 0.75rem;
+}
+
+/* Ô ngày hẹp vì có cột bên phải: nhường chỗ cho tên việc (giờ và biểu tượng vẫn có ở cột bên) */
+@media (min-width: 72.01rem) and (max-width: 96rem) {
+  .cal__body {
+    grid-template-columns: minmax(0, 1fr) 17rem;
+  }
+
+  .day__event,
+  .day__task {
+    padding-inline: 0.25rem 0.125rem;
+  }
+
+  .day__event :deep(svg),
+  .day__task :deep(svg),
+  .day__time {
+    display: none;
+  }
 }
 
 @media (max-width: 72rem) {
