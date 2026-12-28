@@ -48,6 +48,9 @@ async function checkServer(url) {
   }
 }
 
+// Ô chọn ngày theo kiểu Việt Nam (30/12/2026), không phải tháng trước ngày sau
+app.commandLine.appendSwitch('lang', 'vi')
+
 let win = null
 
 function showSetup(message) {
