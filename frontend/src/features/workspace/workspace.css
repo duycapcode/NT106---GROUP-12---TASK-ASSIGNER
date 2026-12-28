@@ -17,7 +17,7 @@
   --ws-border-strong: rgb(148 170 220 / 0.2);
   --ws-text: #f4f6fc;
   --ws-text-2: #b0bfdc;
-  --ws-text-3: #7f8fb0;
+  --ws-text-3: #8797b8;
   --ws-overlay: rgb(5 9 20 / 0.66);
   --ws-shadow: 0 24px 60px -20px rgb(0 0 0 / 0.6);
   --ws-danger: #f97066;
@@ -84,10 +84,10 @@
   --ws-border-strong: rgb(15 23 42 / 0.14);
   --ws-text: #131a2e;
   --ws-text-2: #485270;
-  --ws-text-3: #737d98;
+  --ws-text-3: #636d89;
   --ws-overlay: rgb(15 23 42 / 0.45);
   --ws-shadow: 0 24px 60px -24px rgb(15 23 42 / 0.35);
-  --ws-danger: #d92d20;
+  --ws-danger: #b42318;
   --ws-success: #067647;
   --ws-warning: #b54708;
   --ws-info: #1d6fe0;
@@ -96,13 +96,13 @@
   --ws-dnd: #e5484d;
   --ws-offline: #98a2b3;
   --ws-role-mix: 52%;
-  --st-todo-text: #b45309;
+  --st-todo-text: #92400e;
   --st-doing-text: #6d4ae8;
   --st-review-text: #1668cc;
   --st-done-text: #047857;
-  --pr-high: #c2410c;
-  --pr-medium: #6d4ae8;
-  --pr-low: #5b6478;
+  --pr-high: #9a3412;
+  --pr-medium: #5b38d6;
+  --pr-low: #4f586b;
   --tk-cell: #eaeff8;
 
   color-scheme: light;
