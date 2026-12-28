@@ -69,6 +69,7 @@ public static class GroupFacts
         var q = Regex.Replace(Regex.Replace(AnswerCheck.Norm(question), @"[^\p{L}\p{N}\s-]+", " "), @"\s+", " ").Trim();
         if (q.Length == 0) return null;
         if (Calendar(q, today) is { } day) return day;
+        if (ActionHelp(q, question, tasks) is { } help) return help;
         var c = new Ctx(tasks, people, me, today, question);
 
         var code = Regex.Match(q, @"\btf-?\s?(\d+)\b");
@@ -79,6 +80,31 @@ public static class GroupFacts
         if (Advice.IsMatch(q)) return null;
         if (Has(q, @"\bcho duyet\b") || Has(q, @"\bai (can |se |dang )?duyet\b")) return c.ReviewList();
         return c.ByDate(q) ?? c.Count(q) ?? c.PersonTasks(q) ?? c.Rest(q);
+    }
+
+    private static readonly Regex ActionLead = new(
+        @"^(?:(?:ai taskflow|tro ly nhom|tro ly ai|ai|ban|oi|a|em|hay|nho|lam on|giup|cho|minh|toi|voi) )*(xoa|go|huy|bo|doi|sua|chuyen|giao|phan cong|tao|them|danh dau|gia han|lui|dat)\b");
+
+    /// <summary>
+    /// Nhờ tạo, sửa, xoá ngay trong kênh: trợ lý nhóm chỉ đọc và trả lời, nên chỉ luôn chỗ làm được. Để AI trả lời thì nó
+    /// hay hỏi lại lòng vòng; để phần dữ kiện bên dưới đọc thì "xoá tin nhắn của Lan" thành câu hỏi về việc của Lan.
+    /// </summary>
+    private static string? ActionHelp(string q, string question, IReadOnlyList<FactTask> tasks)
+    {
+        var lead = ActionLead.Match(q);
+        // Bỏ tên việc trước khi soát: "Viết báo cáo", "Chia việc" có chữ của câu xin gợi ý
+        var bare = tasks.Select(t => AnswerCheck.Norm(t.Title)).Where(t => t.Contains(' ')).Aggregate(q, (s, t) => s.Replace(t, "_"));
+        if (!lead.Success || Advice.IsMatch(bare) || Has(bare, @"\b(nen|hop ly|danh sach|cac viec|nhung viec)\b|\b(khong|chua|gi|nao|may|ai|sao)$")) return null;
+        var verb = lead.Groups[1].Value;
+        if (Has(q, @"\btin nhan\b") && verb is ("xoa" or "go" or "huy" or "bo" or "sua"))
+            return "Mình không xoá hay sửa tin nhắn giúp được. Bạn rê chuột vào tin đó rồi bấm nút Xoá: tin của chính bạn, hoặc tin của người khác nếu bạn quản lý kênh.";
+        var aboutWork = Has(q, @"\b(viec|task|han|deadline|nguoi lam|nguoi duyet|uu tien|trang thai)\b")
+            || Has(q, @"\b(tao|them|xoa|doi ten) (nhom|kenh|su kien|lich hop)\b")
+            || tasks.Select(t => AnswerCheck.Norm(t.Title)).Any(t => t.Contains(' ') && q.IndexOf(t, StringComparison.Ordinal) > lead.Groups[1].Index);
+        if (!aboutWork) return null;
+        var said = GroupTaskData.StripMention(question).Trim().Trim('"');
+        return "Trong kênh này mình chỉ đọc và trả lời, không tự sửa dữ liệu của nhóm. Bạn bấm vào robot Trợ lý cá nhân ở góc màn hình rồi nhắn: \""
+            + (said.Length <= 200 ? said : said[..199] + "…") + "\", xem lại thẻ và xác nhận là xong.";
     }
 
     private static bool Has(string q, string pattern) => Regex.IsMatch(q, pattern);
