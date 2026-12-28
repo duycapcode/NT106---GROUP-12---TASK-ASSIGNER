@@ -44,8 +44,7 @@ public sealed class AiKeyCheck(
                 try
                 {
                     using var scope = scopes.CreateScope();
-                    using (AiClient.AsBackground())
-                        await scope.ServiceProvider.GetRequiredService<AiClient>().ChatTextAsync("Trả lời một từ.", "Chào", 10, ct);
+                    await scope.ServiceProvider.GetRequiredService<AiClient>().ChatTextAsync("Trả lời một từ.", "Chào", 10, ct);
                     state.Set("ready", $"AI sẵn sàng ({options.Value.Model}).");
                     log.LogInformation("{Detail}", state.Detail);
                     return;

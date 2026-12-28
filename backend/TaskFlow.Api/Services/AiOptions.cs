@@ -17,13 +17,6 @@ public class AiOptions
     /// <summary>API tính cả phần model suy nghĩ vào max_tokens, nên cộng thêm chừng này để câu trả lời không bị cụt.</summary>
     public int ThinkingTokens { get; set; } = 1024;
 
-    /// <summary>AI tự phân tích việc chưa xong (chưa phân tích hoặc đã đổi nội dung) lúc rảnh, chỉ cho nhóm đã tự bật
-    /// (AiGroupSettings). false = tắt trên cả máy chủ. Xem AutoTaskAnalyzer.</summary>
-    public bool AutoAnalyze { get; set; } = true;
-
-    /// <summary>Chỉ tự phân tích khi không ai hỏi AI trong ngần này giây, để không làm chậm câu hỏi của người dùng.</summary>
-    public int AutoAnalyzeIdleSeconds { get; set; } = 45;
-
     /// <summary>Bot đăng tin nhắc hạn hằng ngày vào kênh đã bật AI, chỉ cho nhóm đã tự bật (AiGroupSettings).
     /// false = tắt trên cả máy chủ. Xem DeadlineDigest.</summary>
     public bool DeadlineDigest { get; set; } = true;

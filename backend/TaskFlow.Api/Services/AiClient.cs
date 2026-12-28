@@ -61,7 +61,6 @@ public class AiClient
 
     public async Task<string> ChatJsonAsync(string system, string user, CancellationToken ct)
     {
-        Touch();
         AiProgress.Report("reading");
         var messages = new[]
         {
@@ -187,28 +186,6 @@ public class AiClient
     private static int RetrySeconds(string body) =>
         RetryDelay.Match(body) is { Success: true } m ? Math.Clamp(int.Parse(m.Groups[1].Value) + 1, 1, 120) : 60;
 
-    private static readonly AsyncLocal<bool> Background = new();
-
-    /// <summary>Lần cuối người dùng gọi AI (không tính việc chạy nền), để việc nền chỉ chạy lúc AI rảnh.</summary>
-    public static DateTime LastInteractiveUtc { get; private set; } = DateTime.MinValue;
-
-    /// <summary>Đánh dấu các lời gọi AI trong khối using là việc chạy nền (không tính là người dùng đang hỏi).</summary>
-    public static IDisposable AsBackground()
-    {
-        Background.Value = true;
-        return new EndBackground();
-    }
-
-    private sealed class EndBackground : IDisposable
-    {
-        public void Dispose() => Background.Value = false;
-    }
-
-    private static void Touch()
-    {
-        if (!Background.Value) LastInteractiveUtc = DateTime.UtcNow;
-    }
-
     /// <summary>
     /// Mở một cuộc trò chuyện trả chữ dần. Lỗi kết nối được ném ra NGAY tại đây (trước khi có chữ nào),
     /// để controller còn trả được mã 503; sau đó đọc từng đoạn chữ qua kết quả trả về.
@@ -216,7 +193,6 @@ public class AiClient
     public async Task<IAsyncEnumerable<string>> OpenChatStreamAsync(
         IReadOnlyList<(string Role, string Content)> messages, CancellationToken ct, int? maxTokens = null, double temperature = 0.4)
     {
-        Touch();
         var msgs = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray();
         var limit = maxTokens ?? _opt.ChatMaxTokens;
         var res = await SendAsync(new Dictionary<string, object>
@@ -288,7 +264,6 @@ public class AiClient
     public async Task<AiToolReply> ChatToolsAsync(
         IReadOnlyList<(string Role, string Content)> messages, IReadOnlyList<object> tools, CancellationToken ct)
     {
-        Touch();
         AiProgress.Report("reading");
         var msgs = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray();
         using var res = await SendAsync(new Dictionary<string, object>

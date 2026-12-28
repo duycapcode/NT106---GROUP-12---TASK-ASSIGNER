@@ -20,8 +20,6 @@ public static class AiSetup
         });
         services.AddSingleton<AiLimits>();        // giới hạn lượt hỏi mỗi người, nhớ model đang hết lượt
         services.AddHttpContextAccessor();
-        services.AddScoped<TaskAnalyzer>();
-        services.AddScoped<TaskAnalysisService>();
         services.AddScoped<AiCommandService>();   // AI Function Calling: câu lệnh tự do → lệnh công việc đã soát
         services.AddScoped<GroupAssistant>();
         services.AddScoped<AiChannelBot>();
@@ -30,8 +28,7 @@ public static class AiSetup
         services.AddHttpClient();
         services.AddSingleton<AiRuntimeState>();
         services.AddHostedService<AiKeyCheck>();
-        services.AddSingleton<AiGroupSettings>();        // nhóm nào tự bật hai phần chạy nền dưới đây
-        services.AddHostedService<AutoTaskAnalyzer>();   // AI tự phân tích việc lúc rảnh
+        services.AddSingleton<AiGroupSettings>();        // nhóm nào tự bật nhắc hạn mỗi sáng
         services.AddHostedService<DeadlineDigest>();     // bot nhắc hạn hằng ngày trong kênh đã bật AI
 
         // Quét buổi sáng: nhắc việc trễ hạn / sắp hạn / quá tải (mục "DailyScan" của cấu hình)

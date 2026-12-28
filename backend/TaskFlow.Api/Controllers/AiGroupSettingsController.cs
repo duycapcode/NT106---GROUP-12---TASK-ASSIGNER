@@ -6,7 +6,7 @@ using TaskFlow.Api.Services;
 
 namespace TaskFlow.Api.Controllers;
 
-/// <summary>Bật / tắt AI chạy nền cho một nhóm. Thành viên xem được, người có MANAGE_CHANNELS mới đổi được.</summary>
+/// <summary>Bật / tắt tin nhắc hạn mỗi sáng cho một nhóm. Thành viên xem được, người có MANAGE_CHANNELS mới đổi được.</summary>
 [ApiController]
 [Authorize]
 [Route("api/projects/{projectId:int}/ai-settings")]
@@ -32,5 +32,5 @@ public class AiGroupSettingsController(AppDbContext db, AiGroupSettings settings
     }
 
     private object View(AiGroupSetting s) =>
-        new { s.AutoAnalyze, s.DeadlineDigest, digestHour = options.Value.DeadlineDigestHour };
+        new { s.DeadlineDigest, digestHour = options.Value.DeadlineDigestHour };
 }
