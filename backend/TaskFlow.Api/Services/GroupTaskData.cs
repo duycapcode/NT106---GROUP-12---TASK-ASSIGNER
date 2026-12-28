@@ -50,7 +50,7 @@ public sealed record GroupTaskData(List<FactTask> Tasks, List<FactPerson> People
     public const int ContextMessages = 40;
 
     private static readonly System.Text.RegularExpressions.Regex Mention =
-        new(@"@(ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        new(@"@(trợ lý nhóm|ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>
     /// Tin nhắn của kênh đọc từ DB (tên người gửi thật, client không khai được), cũ trước mới sau.

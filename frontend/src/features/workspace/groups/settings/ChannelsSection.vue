@@ -119,7 +119,7 @@ function openCreate(categoryId: string | null): void {
     <header class="gs-head">
       <div>
         <h1 class="gs-title">Kênh & tích hợp AI</h1>
-        <p class="gs-desc">Sắp xếp kênh theo danh mục, đặt quyền riêng tư và bật Trợ lý AI cho từng kênh.</p>
+        <p class="gs-desc">Sắp xếp kênh theo danh mục, đặt quyền riêng tư và bật Trợ lý nhóm cho từng kênh.</p>
       </div>
       <button type="button" class="gs-btn gs-btn--primary" :disabled="!canManage" data-test="settings-create-channel" @click="openCreate(null)">
         <AppIcon name="plus" :size="16" /> Tạo kênh
@@ -129,8 +129,8 @@ function openCreate(categoryId: string | null): void {
     <section class="gs-card ai">
       <span class="ai__icon"><AppIcon name="sparkles" :size="22" /></span>
       <div class="gs-row__text">
-        <strong>Trợ lý AI</strong>
-        <small>Nhắc “@Trợ lý AI” trong kênh đã bật AI để nhờ tóm tắt hoặc lập kế hoạch. Kế hoạch có thể chuyển thành công việc. Khi có người hỏi AI, tin gần đây và công việc của nhóm được gửi cho Google; kênh có thông tin riêng tư thì nên tắt.</small>
+        <strong>Trợ lý nhóm</strong>
+        <small>Nhắc “@Trợ lý nhóm” trong kênh đã bật AI để nhờ tóm tắt hoặc lập kế hoạch. Kế hoạch có thể chuyển thành công việc. Khi có người hỏi AI, tin gần đây và công việc của nhóm được gửi cho Google; kênh có thông tin riêng tư thì nên tắt.</small>
       </div>
       <span class="gs-badge gs-badge--ok">{{ group.channels.filter((c) => c.aiAccess).length }} kênh đã bật</span>
     </section>
@@ -155,7 +155,7 @@ function openCreate(categoryId: string | null): void {
               </small>
               <small v-else-if="c.topic">{{ c.topic }}</small>
             </div>
-            <label v-if="c.type !== 'voice'" class="item__ai" :title="'Trợ lý AI trong #' + c.name">
+            <label v-if="c.type !== 'voice'" class="item__ai" :title="'Trợ lý nhóm trong #' + c.name">
               <AppIcon name="sparkles" :size="14" /> AI
               <ToggleSwitch
                 :model-value="c.aiAccess"

@@ -211,8 +211,8 @@ public static class AnswerCheck
         ". Hãy trả lời lại, chỉ dùng đúng mã việc, tên người và ngày có trong CÔNG VIỆC CỦA NHÓM.";
 
     public static string UnsureText() =>
-        "Mình chưa trả lời chắc chắn được câu này vì có chỗ không khớp dữ liệu công việc. Bạn thử hỏi cụ thể hơn, ví dụ \"@AI TaskFlow việc nào sắp đến hạn?\" " +
-        "hoặc \"@AI TaskFlow Huy đang làm những việc gì?\", mình sẽ trả lời từ dữ liệu thật.";
+        "Mình chưa trả lời chắc chắn được câu này vì có chỗ không khớp dữ liệu công việc. Bạn thử hỏi cụ thể hơn, ví dụ \"@Trợ lý nhóm việc nào sắp đến hạn?\" " +
+        "hoặc \"@Trợ lý nhóm Huy đang làm những việc gì?\", mình sẽ trả lời từ dữ liệu thật.";
 
     /// <summary>Đầu tên việc: 4 chữ đầu nếu tên từ 5 chữ, không thì 3 chữ ("lập kế hoạch" quá chung).</summary>
     private static string TitleKey(string title)

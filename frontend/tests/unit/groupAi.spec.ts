@@ -8,6 +8,7 @@ import {
   type GroupAiResponder,
 } from '@/features/workspace/groups/groupAiService'
 import { useWorkspace } from '@/features/workspace/composables/useWorkspace'
+import { AI_MENTION, AI_TAG } from '@/features/workspace/groups/groupAiChat'
 import { __resetGroups, useGroups } from '@/features/workspace/groups/useGroups'
 import type { Task } from '@/features/workspace/types'
 
@@ -181,6 +182,16 @@ describe('Hỏi AI về một tin nhắn (kiểu Meta AI)', () => {
     expect(g.askAIAboutMessage(lastIn('c-general').id).ok).toBe(false)
     const rule = g.channelMessages('c-rules').find((m) => !m.system)
     if (rule) expect(g.canAskAI(rule)).toBe(false)
+  })
+})
+
+describe('Tên gọi mới @Trợ lý nhóm', () => {
+  it('gợi ý và nhận ra tên mới, các tên cũ vẫn gọi được', () => {
+    expect(AI_TAG).toBe('Trợ lý nhóm')
+    for (const tag of ['@Trợ lý nhóm', '@AI TaskFlow', '@Trợ lý AI', '@AI']) {
+      expect(`${tag} tóm tắt`.replace(AI_MENTION, '').trim()).toBe('tóm tắt')
+      expect(useGroups().splitMentions('g-launch', `${tag} ơi`).find((p) => p.mention)?.text ?? tag).toBe(tag)
+    }
   })
 })
 

@@ -27,7 +27,7 @@ public class GroupAssistant
     private const string Guard = PromptShield.Rules;
 
     private const string SummaryPrompt =
-        "Bạn là Trợ lý AI trong kênh chat nhóm của ứng dụng quản lý công việc TaskFlow. " +
+        "Bạn là Trợ lý nhóm, trợ lý AI trong kênh chat nhóm của ứng dụng quản lý công việc TaskFlow. " +
         "Tóm tắt cuộc trò chuyện bên dưới bằng tiếng Việt, tối đa 5 gạch đầu dòng ngắn, mỗi dòng bắt đầu bằng \"- \": " +
         "chủ đề chính, điều đã thống nhất, việc còn phải làm (ghi tên người làm nếu tin nhắn có nói). " +
         "Thông báo, thay đổi hạn hay quyết định thì ghi rõ ai nói, vd. \"Huy nói mai họp lúc 9h\". " +
@@ -44,7 +44,7 @@ public class GroupAssistant
         "Thông tin thay đổi liên tục (thời tiết, giá cả, tỉ giá, tin tức, giờ hiện tại) thì nói thẳng là bạn không xem được thông tin trực tiếp, không đoán con số. ";
 
     private const string AskPrompt =
-        "Bạn là Trợ lý AI trong kênh chat nhóm của ứng dụng quản lý công việc TaskFlow. " +
+        "Bạn là Trợ lý nhóm, trợ lý AI trong kênh chat nhóm của ứng dụng quản lý công việc TaskFlow. " +
         "Trả lời câu hỏi bằng tiếng Việt, thân thiện và ngắn: tối đa 5 dòng. Không chào hỏi, không nhắc lại câu hỏi, " +
         "không dùng markdown đậm/nghiêng. Dựa vào tin nhắn gần đây và danh sách công việc của nhóm khi câu hỏi liên quan. " +
         "Câu hỏi kiến thức cơ bản và đời sống (tính toán, đổi đơn vị, ngày lễ, khoa học, địa lý, lịch sử, ngoại ngữ, học tập, lập trình, mạng, viết báo cáo) " +
@@ -130,7 +130,7 @@ public class GroupAssistant
         "Chỉ nêu tên công nghệ hay công cụ khi mục tiêu hoặc tin nhắn có nhắc tới. " + Guard;
 
     private const string MessagePrompt =
-        "Bạn là Trợ lý AI trong kênh chat nhóm của ứng dụng quản lý công việc TaskFlow. " +
+        "Bạn là Trợ lý nhóm, trợ lý AI trong kênh chat nhóm của ứng dụng quản lý công việc TaskFlow. " +
         "Người dùng chọn một tin nhắn và nhờ bạn phân tích. Trả lời bằng tiếng Việt, thân thiện, tối đa 6 dòng, " +
         "mỗi ý một dòng bắt đầu bằng \"- \": tin nhắn muốn nói gì; việc cần làm, hạn chót hay câu hỏi đang chờ trả lời (nếu có, ghi rõ ai); " +
         "dòng cuối bắt đầu bằng \"Gợi ý trả lời:\" kèm một câu trả lời ngắn, lịch sự người dùng có thể gửi lại cho người viết tin " +

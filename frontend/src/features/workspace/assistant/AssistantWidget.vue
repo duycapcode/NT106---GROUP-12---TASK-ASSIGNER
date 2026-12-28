@@ -272,7 +272,7 @@ onBeforeUnmount(() => {
     :aria-label="open ? 'Đóng trợ lý TaskFlow' : 'Mở trợ lý TaskFlow'"
     :aria-expanded="open"
     aria-controls="asst-panel"
-    title="Trợ lý TaskFlow · kéo để di chuyển, nhấn đúp để về góc"
+    title="Trợ lý cá nhân · kéo để di chuyển, nhấn đúp để về góc"
     data-test="assistant-bot"
     @pointerdown="onPointerDown"
     @dragstart.prevent
@@ -294,13 +294,13 @@ onBeforeUnmount(() => {
       :class="{ 'is-mobile': mobile }"
       :style="panelStyle"
       role="dialog"
-      aria-label="Trợ lý TaskFlow"
+      aria-label="Trợ lý cá nhân"
       data-test="assistant-panel"
     >
       <header class="asst-panel__head">
         <img :src="robotUrl" alt="" class="asst-panel__avatar" />
         <div class="asst-panel__title">
-          <strong>Trợ lý TaskFlow</strong>
+          <strong>Trợ lý cá nhân</strong>
           <span :class="{ 'is-busy': busy }">{{ statusText }}</span>
         </div>
         <button type="button" class="asst-icon" title="Xoá cuộc trò chuyện" aria-label="Xoá cuộc trò chuyện" data-test="assistant-clear" @click="assistant.clear()">

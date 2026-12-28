@@ -28,10 +28,12 @@ import { factAnswer } from '../assistant/assistantFacts'
 import { shortDate } from '../tasks/taskFormat'
 import { draftText } from '../assistant/aiProgress'
 
-/** Gọi bot: @AI TaskFlow, @Trợ lý AI hoặc @AI (tên dài đứng trước để bỏ trọn cả tag). */
-export const AI_MENTION = /@(ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
+/** Gọi bot: @Trợ lý nhóm; các tên cũ @AI TaskFlow, @Trợ lý AI, @AI vẫn dùng được (tên dài đứng trước để bỏ trọn cả tag). */
+export const AI_MENTION = /@(trợ lý nhóm|ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
 /** Tag gợi ý trong khung soạn tin để gọi Trợ lý AI */
-export const AI_TAG = 'AI TaskFlow'
+export const AI_TAG = 'Trợ lý nhóm'
+/** Tên bot trong đoạn hội thoại gửi cho máy chủ: phải trùng GroupAssistant.BotName ở backend */
+export const AI_AUTHOR = 'AI TaskFlow'
 
 /** Hiện dưới ô nhập khi sắp hỏi AI: AI chạy qua API của Google, không nằm trên máy chủ của nhóm */
 export const AI_NOTICE = 'Câu hỏi, tin gần đây và công việc của nhóm sẽ được gửi cho AI của Google. Đừng hỏi AI khi kênh có thông tin riêng tư.'
@@ -148,7 +150,7 @@ export function createGroupAi(host: GroupAiHost) {
       .filter((m) => m.channelId === channel.id && !m.system && m.authorId !== AI_BOT_ID && m.id !== sent?.id && m.text.trim() && !AI_MENTION.test(m.text))
       .slice(-CONTEXT_MESSAGES)
       .map((m) => ({ author: host.personOf(m.authorId).name, text: m.text, at: m.at }))
-    if (previous) lines.push({ author: AI_TAG, text: previous.text, at: previous.at })
+    if (previous) lines.push({ author: AI_AUTHOR, text: previous.text, at: previous.at })
 
     const ids = serverIds(group, channel)
     let tasks: string | undefined
@@ -276,8 +278,8 @@ export function createGroupAi(host: GroupAiHost) {
     const group = host.state.value.groups.find((g) => g.channels.some((c) => c.id === target.channelId))
     const channel = group?.channels.find((c) => c.id === target.channelId)
     if (!group || !channel) return fail('Không tìm thấy kênh của tin nhắn.')
-    if (!allowed(group, channel)) return fail('Kênh này chưa bật Trợ lý AI hoặc bạn chưa có quyền dùng AI.')
-    if ((host.typing.value[channel.id] ?? []).includes(AI_BOT_ID)) return fail('Trợ lý AI đang trả lời, chờ chút nhé.')
+    if (!allowed(group, channel)) return fail('Kênh này chưa bật Trợ lý nhóm hoặc bạn chưa có quyền dùng AI.')
+    if ((host.typing.value[channel.id] ?? []).includes(AI_BOT_ID)) return fail('Trợ lý nhóm đang trả lời, chờ chút nhé.')
 
     const channelId = channel.id
     const ownerKey = host.owner()

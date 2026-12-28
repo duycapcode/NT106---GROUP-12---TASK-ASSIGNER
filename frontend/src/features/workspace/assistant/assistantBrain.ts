@@ -196,7 +196,7 @@ export interface Greeting {
 export function greet(all: Task[], me: string, name: string): Greeting {
   const myOverdue = all.filter((t) => mine(t, me) && isOverdue(t)).length
   const mySoon = all.filter((t) => mine(t, me) && isDueWithin(t, SOON_DAYS)).length
-  const hello = `Chào ${name || 'bạn'}! Mình là Trợ lý TaskFlow.`
+  const hello = `Chào ${name || 'bạn'}! Mình là Trợ lý cá nhân.`
   const status =
     myOverdue || mySoon
       ? ` Bạn đang có ${[myOverdue ? `${myOverdue} việc trễ hạn` : '', mySoon ? `${mySoon} việc sắp đến hạn` : '']

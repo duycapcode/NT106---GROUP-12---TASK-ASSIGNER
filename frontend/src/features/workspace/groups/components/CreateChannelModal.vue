@@ -159,10 +159,10 @@ async function submit(): Promise<void> {
       <div v-if="type !== 'voice'" class="opt">
         <span class="opt__icon opt__icon--ai"><AppIcon name="sparkles" :size="18" /></span>
         <div class="opt__text">
-          <strong>Cho phép Trợ lý AI</strong>
+          <strong>Cho phép Trợ lý nhóm</strong>
           <small>AI có thể đọc tin nhắn để tóm tắt, lập kế hoạch và trả lời khi được nhắc.</small>
         </div>
-        <ToggleSwitch v-model="ai" label="Cho phép Trợ lý AI" />
+        <ToggleSwitch v-model="ai" label="Cho phép Trợ lý nhóm" />
       </div>
 
       <p v-if="error" class="error" role="alert" data-test="channel-error">{{ error }}</p>

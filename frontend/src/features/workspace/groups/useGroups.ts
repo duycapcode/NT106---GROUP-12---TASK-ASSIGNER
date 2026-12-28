@@ -9,7 +9,7 @@ import { ensureProject, projects as taskProjects, releaseProject, remoteTasks, s
 import { ApiError } from '@/features/auth/services/api'
 import { chatRealtime } from '@/services/ChatRealtimeService'
 import { resolveAvatarUrl } from '@/services/UserService'
-import { AI_TAG, createGroupAi } from './groupAiChat' // Trợ lý AI thật + bot AI TaskFlow
+import { AI_AUTHOR, AI_TAG, createGroupAi } from './groupAiChat' // Trợ lý AI thật + bot AI TaskFlow
 import type { GroupAiResponder } from './groupAiService'
 import {
   addProjectMembers,
@@ -640,7 +640,7 @@ const stripDiacritics = normalizeText
 
 /* ---------------- Trợ lý AI (mô phỏng) ---------------- */
 
-const AI_MENTION = /@(trợ lý ai|ai)(?![\p{L}\p{N}])/iu
+const AI_MENTION = /@(trợ lý nhóm|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
 
 function isAIChannel(channel: Channel): boolean {
   return /(^|-)ai$/.test(channel.name)
@@ -3183,7 +3183,7 @@ async function createFromForm(input: CreateGroupInput): Promise<ActionResult<Gro
   function splitMentions(groupId: string, text: string): { text: string; mention: boolean; me: boolean }[] {
     const g = findGroup(groupId)
     if (!g) return [{ text, mention: false, me: false }]
-    const names = new Set<string>(['everyone', 'Trợ lý AI', AI_TAG])
+    const names = new Set<string>(['everyone', AI_TAG, AI_AUTHOR, 'Trợ lý AI'])
     for (const m of g.members) {
       names.add(personOf(m.userId).name)
       if (m.nickname) names.add(m.nickname)

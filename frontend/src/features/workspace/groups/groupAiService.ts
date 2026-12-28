@@ -188,7 +188,7 @@ export function describeGroupAiError(e: unknown): string {
       return 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.'
     case 403:
     case 404:
-      return 'Bạn chưa dùng được Trợ lý AI trong kênh này (kênh tắt AI hoặc thiếu quyền).'
+      return 'Bạn chưa dùng được Trợ lý nhóm trong kênh này (kênh tắt AI hoặc thiếu quyền).'
     case 409:
       return 'Mình đang trả lời yêu cầu trước của bạn, chờ chút nhé.'
     case 502:

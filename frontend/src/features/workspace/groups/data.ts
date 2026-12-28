@@ -24,7 +24,7 @@ export const PEOPLE: Person[] = [
   { id: 'thu-ha', name: 'Thu Hà', username: 'thuha', color: '#4a5f9c', status: 'idle' },
   { id: 'minh-khoa', name: 'Minh Khoa', username: 'minhkhoa', color: '#2f7d8a', status: 'offline' },
   { id: 'lan-anh', name: 'Lan Anh', username: 'lananh', color: '#7a4a5e', status: 'offline' },
-  { id: AI_BOT_ID, name: 'Trợ lý AI', username: 'taskflow-ai', color: '#7060fa', status: 'online', bot: true, activity: 'Sẵn sàng hỗ trợ' },
+  { id: AI_BOT_ID, name: 'Trợ lý nhóm', username: 'taskflow-ai', color: '#7060fa', status: 'online', bot: true, activity: 'Sẵn sàng hỗ trợ' },
 ]
 
 /* ================= Quyền ================= */
@@ -48,7 +48,7 @@ export const PERMISSION_META: Record<Permission, PermissionMeta> = {
   ASSIGN_TASKS: { label: 'Giao việc', description: 'Giao công việc cho thành viên khác.', group: 'Công việc' },
   DELETE_TASKS: { label: 'Xoá công việc', description: 'Xoá công việc khỏi nhóm.', group: 'Công việc' },
   JOIN_VOICE: { label: 'Tham gia kênh thoại', description: 'Kết nối, nói và chia sẻ màn hình.', group: 'Thoại & AI' },
-  USE_AI: { label: 'Dùng Trợ lý AI', description: 'Hỏi AI, nhờ tóm tắt và lập kế hoạch.', group: 'Thoại & AI' },
+  USE_AI: { label: 'Dùng Trợ lý nhóm', description: 'Hỏi AI, nhờ tóm tắt và lập kế hoạch.', group: 'Thoại & AI' },
   ADMINISTRATOR: {
     label: 'Quản trị viên',
     description: 'Có mọi quyền và bỏ qua giới hạn kênh. Chỉ cấp cho người tin cậy.',
@@ -285,7 +285,7 @@ export function createSeed(meId: string): GroupsSeed {
     ch('c-general', 'chung', 'text', 'cat-project', 'Trao đổi chung về đợt ra mắt sản phẩm'),
     ch('c-design', 'thiết-kế', 'text', 'cat-project', 'Mockup, phản hồi và tài nguyên thiết kế'),
     ch('c-eng', 'kỹ-thuật', 'text', 'cat-project', 'Triển khai, review code và lỗi'),
-    ch('c-ai', 'kế-hoạch-ai', 'text', 'cat-project', 'Hỏi Trợ lý AI để tóm tắt, lập kế hoạch và tạo công việc'),
+    ch('c-ai', 'kế-hoạch-ai', 'text', 'cat-project', 'Hỏi Trợ lý nhóm để tóm tắt, lập kế hoạch và tạo công việc'),
     ch('c-admin', 'quản-trị', 'text', 'cat-admin', 'Chỉ Quản trị viên và Biên tập', { private: true, allowedRoleIds: ['r-admin', 'r-editor'] }),
     ch('c-voice-meet', 'Phòng họp', 'voice', 'cat-voice', ''),
     ch('c-voice-focus', 'Góc tập trung', 'voice', 'cat-voice', ''),
@@ -350,7 +350,7 @@ export function createSeed(meId: string): GroupsSeed {
     msg('m-g6', general, 'quoc-bao', 25, 'Bản staging chạy mượt trên điện thoại của mình 👏', { reactions: [{ emoji: '❤️', userIds: ['anh-minh'] }] }),
     msg('m-d1', 'c-design', 'lan-anh', 300, 'Mình gom lại các icon mới cho sidebar trong file chung rồi nhé.'),
     msg('m-e1', 'c-eng', 'thu-ha', 240, 'CI đã xanh lại sau khi sửa test đăng nhập ✅'),
-    msg('m-ai1', 'c-ai', AI_BOT_ID, 2 * DAY, 'Xin chào! Gõ “@Trợ lý AI lập kế hoạch …” hoặc hỏi bất kỳ điều gì về dự án, mình sẽ trả lời ngay trong kênh này.'),
+    msg('m-ai1', 'c-ai', AI_BOT_ID, 2 * DAY, 'Xin chào! Gõ “@Trợ lý nhóm lập kế hoạch …” hoặc hỏi bất kỳ điều gì về dự án, mình sẽ trả lời ngay trong kênh này.'),
     msg('m-ad1', 'c-admin', 'anh-minh', 400, 'Nhắc: hạn chót chốt ngân sách quảng cáo là thứ Tư.'),
   ]
 
@@ -415,7 +415,7 @@ export function createSeed(meId: string): GroupsSeed {
     ...emptyGroupBase(P, 'Cá nhân', meId, 40 * DAY),
     color: '#f5b65b',
     icon: 'user',
-    description: 'Ghi chú riêng và trò chuyện với Trợ lý AI.',
+    description: 'Ghi chú riêng và trò chuyện với Trợ lý nhóm.',
     roles: pRoles,
     ...pLayout,
     members: [member(meId, [pRoles[0].id], 40 * DAY, 'owner'), member(AI_BOT_ID, [pRoles[2].id], 40 * DAY, 'added')],

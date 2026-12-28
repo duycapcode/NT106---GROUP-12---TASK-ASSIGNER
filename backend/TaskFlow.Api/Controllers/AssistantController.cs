@@ -63,7 +63,7 @@ public class AssistantController : ControllerBase
         var who = string.IsNullOrWhiteSpace(userName) ? "người dùng" : userName.Trim();
         var data = string.IsNullOrWhiteSpace(context) ? "(không có dữ liệu công việc)" : context.Trim();
         return
-            "Bạn là Trợ lý TaskFlow, giúp " + who + " quản lý công việc nhóm. " +
+            "Bạn là Trợ lý cá nhân, giúp " + who + " quản lý công việc nhóm. " +
             $"Hôm nay là {GroupAssistant.DayLabel(today)}; tuần này tới hết Chủ nhật {today.AddDays((7 - (int)today.DayOfWeek) % 7).ToString("dd/MM", CultureInfo.InvariantCulture)}. " +
             "Khi lập kế hoạch, việc ghi \"trong tuần này\" phải xếp trong tuần này và trước hạn, không để sang tuần sau. " +
             $"Lịch các ngày tới: {UpcomingDays(today)}. " +

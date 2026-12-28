@@ -7,7 +7,7 @@ import { useToast } from '../../composables/useToast'
 import { formatBytes } from '../format'
 import { AI_BOT_ID } from '../data'
 import { useGroups } from '../useGroups'
-import { AI_NOTICE, AI_TAG } from '../groupAiChat'
+import { AI_MENTION, AI_NOTICE, AI_TAG } from '../groupAiChat'
 import type { Attachment, Channel, Message } from '../types'
 import PersonAvatar from './PersonAvatar.vue'
 
@@ -76,7 +76,7 @@ const suggestions = computed<Suggestion[]>(() => {
   }
   if (store.can(g.id, 'MENTION_EVERYONE')) list.push({ key: 'everyone', label: 'everyone', insert: 'everyone', hint: 'Thông báo cho tất cả' })
   // Tag gọi Trợ lý AI (kiểu @Meta AI), đứng đầu danh sách
-  if (store.canUseAI(g.id, props.channel.id)) list.unshift({ key: 'ai-taskflow', label: AI_TAG, insert: AI_TAG, hint: 'Hỏi Trợ lý AI', personId: AI_BOT_ID })
+  if (store.canUseAI(g.id, props.channel.id)) list.unshift({ key: 'ai-taskflow', label: AI_TAG, insert: AI_TAG, hint: 'Hỏi Trợ lý nhóm', personId: AI_BOT_ID })
   return list.filter((s) => s.label.toLocaleLowerCase('vi').includes(q)).slice(0, 8)
 })
 
@@ -220,7 +220,7 @@ function addEmoji(e: string): void {
 
 /* ----- Nhắc trước khi hỏi AI: tin trong kênh sẽ được gửi ra ngoài ----- */
 const asksAi = computed(() => store.canUseAI(props.groupId, props.channel.id)
-  && (text.value.toLocaleLowerCase('vi').includes(`@${AI_TAG.toLocaleLowerCase('vi')}`) || (!!text.value.trim() && props.replyTo?.authorId === AI_BOT_ID)))
+  && (AI_MENTION.test(text.value) || (!!text.value.trim() && props.replyTo?.authorId === AI_BOT_ID)))
 
 /* ----- Đang nhập ----- */
 const typingText = computed(() => {

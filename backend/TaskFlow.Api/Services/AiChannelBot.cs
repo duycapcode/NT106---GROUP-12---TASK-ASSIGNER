@@ -45,9 +45,9 @@ public class AiChannelBot
             .SingleOrDefaultAsync(ct);
         if (ch is null) return (404, "Không tìm thấy kênh.");
         if (!access.CanSeeChannel(ch.IsPrivate, ch.AllowedRoleIds)) return (403, "Bạn không có quyền xem kênh này.");
-        if (ch.Type == "voice" || !ch.AiAccess) return (403, "Kênh này chưa bật Trợ lý AI.");
+        if (ch.Type == "voice" || !ch.AiAccess) return (403, "Kênh này chưa bật Trợ lý nhóm.");
         if (access.IsTimedOut) return (403, "Bạn đang bị tạm khoá chat trong nhóm này.");
-        if (!access.Has("SEND_MESSAGES") || !access.Has("USE_AI")) return (403, "Bạn chưa có quyền dùng Trợ lý AI trong kênh này.");
+        if (!access.Has("SEND_MESSAGES") || !access.Has("USE_AI")) return (403, "Bạn chưa có quyền dùng Trợ lý nhóm trong kênh này.");
         if (ch.Type == "announcement" && !access.Has("MANAGE_CHANNELS")) return (403, "Chỉ người quản lý kênh mới đăng được thông báo.");
 
         var inChannel = _db.ProjectMessages.AsNoTracking().Where(m => m.ProjectId == projectId && m.ChannelId == channelId);
