@@ -12,6 +12,7 @@ import { createMockNotifications } from '../data/mock'
 import { createTask, meId, projects, tasks, toggleDone, useTasks } from '../tasks/taskStore'
 import type { AppNotification, Task, TaskPriority, TaskStatus } from '../types'
 import { todayISO } from '../utils/format'
+import { announce } from './deviceNotify'
 
 const MAX_NOTIFICATIONS = 100
 const REFRESH_THROTTLE_MS = 30_000
@@ -70,6 +71,8 @@ export async function refreshNotifications(force = false): Promise<void> {
     notifications.value = res.items.map(toAppNotification).slice(0, MAX_NOTIFICATIONS)
     notificationsError.value = ''
     lastFetchedAt = Date.now()
+    // Nhắc hạn được máy chủ tạo lúc tải danh sách, không đẩy qua realtime
+    announce(notifications.value)
   } catch (err) {
     if (ctrl.signal.aborted || version !== sessionVersion) return
     notificationsError.value = err instanceof Error ? err.message : 'Không tải được thông báo.'
@@ -124,6 +127,7 @@ function ensureBound(): void {
         next,
         ...notifications.value.filter((n) => n.id !== next.id),
       ].slice(0, MAX_NOTIFICATIONS)
+      announce([next])
     } else if (ev.type === 'NotificationsRead') {
       if (ev.all) {
         notifications.value = notifications.value.map((n) => ({ ...n, read: true }))

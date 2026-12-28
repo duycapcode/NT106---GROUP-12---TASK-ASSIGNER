@@ -10,6 +10,7 @@ import BaseButton from '@/shared/components/BaseButton.vue'
 import PanelCard from '../components/PanelCard.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { ACCENTS } from '../data/constants'
+import { deviceNotifyOn, deviceNotifySupported, setDeviceNotify, testDeviceNotify } from '../composables/deviceNotify'
 import { clonePreferences, usePreferences } from '../composables/usePreferences'
 import { useProfile } from '../composables/useProfile'
 import type { NotificationPrefs, Preferences, ThemeMode } from '../types'
@@ -95,6 +96,20 @@ async function onSave(): Promise<void> {
 function onReset(): void {
   saveError.value = ''
   draft.value = clonePreferences(prefs.value)
+}
+
+/* ----- Thông báo trên máy: lưu riêng ở máy này, áp dụng ngay ----- */
+const deviceMsg = ref('')
+
+async function onDeviceNotify(on: boolean): Promise<void> {
+  const ok = await setDeviceNotify(on)
+  deviceMsg.value = on && !ok ? 'Trình duyệt đang chặn thông báo. Hãy cho phép ở biểu tượng cạnh thanh địa chỉ.' : ''
+}
+
+async function onTestNotify(): Promise<void> {
+  deviceMsg.value = (await testDeviceNotify())
+    ? 'Đã gửi. Nếu không thấy, kiểm tra Cài đặt Windows > Hệ thống > Thông báo và chế độ Không làm phiền.'
+    : 'Máy không nhận thông báo. Kiểm tra Cài đặt Windows > Hệ thống > Thông báo.'
 }
 
 /* ----- Đổi mật khẩu ----- */
@@ -264,6 +279,21 @@ async function onLogout(): Promise<void> {
               <p class="row__hint">{{ opt.hint }}</p>
             </div>
             <ToggleSwitch v-model="draft.notifications[opt.key]" :label="opt.label" />
+          </div>
+          <div v-if="deviceNotifySupported" class="row">
+            <div>
+              <h3 class="row__title">Hiện thông báo công việc trên máy</h3>
+              <p class="row__hint">Báo ở góc màn hình khi được giao việc, đổi trạng thái, có bình luận hoặc sắp đến hạn. Chỉ áp dụng cho máy này.</p>
+              <p v-if="deviceMsg" class="row__hint" role="status">{{ deviceMsg }}</p>
+            </div>
+            <div class="row__side">
+              <button v-if="deviceNotifyOn" type="button" class="row__link" data-test="device-notify-test" @click="onTestNotify">Gửi thử</button>
+              <ToggleSwitch
+                :model-value="deviceNotifyOn"
+                label="Hiện thông báo công việc trên máy"
+                @update:model-value="onDeviceNotify"
+              />
+            </div>
           </div>
         </div>
 
@@ -593,6 +623,28 @@ async function onLogout(): Promise<void> {
   margin: 0;
   font-size: 0.9375rem;
   font-weight: 600;
+}
+
+.row__side {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 1rem;
+}
+
+.row__link {
+  padding: 0.25rem;
+  border: 0;
+  background: none;
+  color: var(--ws-accent-text, var(--ws-accent));
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.row__link:hover {
+  text-decoration: underline;
 }
 
 .row__hint {

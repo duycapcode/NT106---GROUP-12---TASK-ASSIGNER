@@ -8,6 +8,7 @@ import AppIcon, { type IconName } from '@/shared/components/AppIcon.vue'
 import { normalizeText as normalize } from '@/shared/utils/text'
 import { useCalendar } from '../calendar/useCalendar'
 import { useClickOutside } from '../composables/useClickOutside'
+import { onDeviceNotifyClick } from '../composables/deviceNotify'
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
 import type { AppNotification, NotificationKind } from '../types'
@@ -265,6 +266,13 @@ function openNotification(n: AppNotification): void {
     void router.push({ name: 'team-channel', params: { groupId: n.projectId } })
   }
 }
+
+// Bấm vào thông báo của Windows / trình duyệt
+onDeviceNotifyClick((n) => {
+  if (n) openNotification(n)
+  else notifOpen.value = true
+})
+onBeforeUnmount(() => onDeviceNotifyClick(null))
 
 const userOpen = ref(false)
 const userBox = ref<HTMLElement | null>(null)
