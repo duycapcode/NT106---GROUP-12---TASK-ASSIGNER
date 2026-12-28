@@ -15,6 +15,10 @@ public class AiCommandRequest
     [MaxLength(4)]
     public List<string> History { get; set; } = [];
 
+    /// <summary>Vài lượt vừa rồi của cả hai bên, để hiểu "đúng", "chủ nhật" đang trả lời câu gì.</summary>
+    [MaxLength(8)]
+    public List<ChatMessageDto> Dialog { get; set; } = [];
+
     /// <summary>Hôm nay theo giờ máy người dùng; bỏ trống = theo giờ Việt Nam.</summary>
     public DateTime? Today { get; set; }
 }
@@ -39,7 +43,9 @@ public class AiCommandController(AiCommandService commands, ILogger<AiCommandCon
         {
             var today = req.Today is { } d ? DateOnly.FromDateTime(d) : NotificationService.ToVietnamDate(DateTime.UtcNow);
             var history = req.History.Where(h => !string.IsNullOrWhiteSpace(h)).Select(h => h.Length > 300 ? h[..300] : h).ToList();
-            var r = await commands.RunAsync(me, req.Text.Trim(), history, today, ct);
+            var dialog = req.Dialog.Where(m => !string.IsNullOrWhiteSpace(m.Content))
+                .Select(m => (m.Role == "user", m.Content.Length > 400 ? m.Content[..400] : m.Content)).ToList();
+            var r = await commands.RunAsync(me, req.Text.Trim(), history, dialog, today, ct);
             log.LogInformation("AI command: tool={Tool} ok={Ok} more={More} notCommand={None}", r.Tool, r.Command is not null, r.More.Count, r.NotCommand);
             return Ok(new { command = (object?)r.Command, reply = r.Reply, tool = r.Tool, notCommand = r.NotCommand, note = r.Note,
                 more = r.More.Select(m => new { command = (object?)m.Command, reply = m.Reply, note = m.Note }) });
