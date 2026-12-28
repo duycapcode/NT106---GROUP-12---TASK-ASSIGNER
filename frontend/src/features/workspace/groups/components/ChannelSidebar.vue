@@ -534,7 +534,7 @@ const voiceChannel = computed(() => {
   min-width: 1.25rem;
   padding: 0.0625rem 0.375rem;
   border-radius: 999px;
-  background: var(--ws-dnd);
+  background: var(--ws-danger-fill);
   color: #fff;
   font-size: 0.6875rem;
   font-weight: 800;

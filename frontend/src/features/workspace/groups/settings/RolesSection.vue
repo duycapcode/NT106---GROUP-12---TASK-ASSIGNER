@@ -467,6 +467,11 @@ async function toggleMember(userId: string): Promise<void> {
   min-width: 0;
 }
 
+/* Hai khung nằm cạnh nhau: bỏ khoảng cách dành cho thẻ xếp dọc */
+.roles .roles__editor {
+  margin-top: 0;
+}
+
 .editor__head {
   display: flex;
   align-items: center;

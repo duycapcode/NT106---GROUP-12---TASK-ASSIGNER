@@ -223,7 +223,7 @@
 
 .gs-badge--warn {
   background: color-mix(in srgb, var(--ws-idle) 18%, transparent);
-  color: var(--ws-idle);
+  color: var(--ws-warning);
 }
 
 .gs-badge--danger {

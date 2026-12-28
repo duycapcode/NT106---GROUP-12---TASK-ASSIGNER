@@ -175,8 +175,10 @@ const ACTION_TITLE = { nickname: 'Đổi biệt danh', kick: 'Mời ra khỏi nh
             <PersonAvatar :person="store.person(m.userId)" :size="38" status ring="var(--ws-surface)" />
             <span class="cell-user__text">
               <strong>
-                {{ store.displayName(group.id, m.userId) }}
-                <span v-if="group.ownerId === m.userId" title="Chủ nhóm">👑</span>
+                <span>
+                  {{ store.displayName(group.id, m.userId) }}
+                  <span v-if="group.ownerId === m.userId" title="Chủ nhóm">👑</span>
+                </span>
                 <span v-if="store.person(m.userId).bot" class="gs-badge">BOT</span>
                 <span v-if="store.isTimedOutIn(group.id, m.userId)" class="gs-badge gs-badge--danger" data-test="timeout-badge">
                   <AppIcon name="clock" :size="11" /> Tạm khoá
