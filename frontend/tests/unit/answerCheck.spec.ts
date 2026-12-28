@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkAnswer, peopleIn, type CheckTask } from '@/features/workspace/assistant/answerCheck'
+import { checkAnswer, peopleIn, wrongWeekdays, type CheckTask } from '@/features/workspace/assistant/answerCheck'
 import { factAnswer } from '@/features/workspace/assistant/assistantFacts'
 import { BASE_PROJECTS, createTaskSeed } from '@/features/workspace/tasks/seed'
 import { PEOPLE } from '@/features/workspace/groups/data'
@@ -54,6 +54,19 @@ describe('Soát câu trả lời của AI', () => {
     ])
     expect(check('Gợi ý?', 'TF-159 (vẽ sơ đồ), TF-162 của Minh Khoa cần xong trước.')).toEqual([])
     expect(check('Gợi ý?', 'Làm TF-157 và TF-162 rồi giao cho nhóm kiểm tra.')).toEqual([])
+  })
+
+  it('kế hoạch theo ngày: ngày đầu dòng là ngày làm, nhưng không được xếp sau hạn', () => {
+    expect(check('Lên kế hoạch TF-157', '- thứ Sáu 18/12: làm phần kết nối của TF-157\n- Thứ Bảy (19/12): chạy thử TF-157')).toEqual([])
+    expect(check('Lên kế hoạch TF-157', '- thứ Hai 21/12: làm TF-157')).toEqual(['TF-157 hạn 19/12, không xếp sang 21/12'])
+    expect(check('Lên kế hoạch TF-157, nộp ngày 22/12', '- thứ Hai 21/12: làm TF-157')).toEqual([])
+    expect(check('Lên kế hoạch TF-157', '- 18/12: làm TF-157, hạn 20/12')).toEqual(['hạn của TF-157 là 19/12, không phải 20/12'])
+  })
+
+  it('bắt thứ không khớp ngày khi chia lịch (lỗi gặp khi chạy AI thật)', () => {
+    // hôm nay thứ Sáu 25/12/2026, còn 2 ngày tới Chủ nhật
+    expect(wrongWeekdays('- thứ Sáu 25/12: a\n- Chủ nhật 27/12: b\n- thứ Sáu 01/01: c\n- thứ Bảy, 02/01/2027: d', '25/12', 2)).toEqual([])
+    expect(wrongWeekdays('- thứ Sáu 01/02: xem lại câu sai', '25/12', 2)).toEqual(['ngày 01/02 là thứ hai, không phải thứ sáu'])
   })
 
   it('bắt câu sai mốc thời gian (lỗi gặp khi chạy AI thật)', () => {

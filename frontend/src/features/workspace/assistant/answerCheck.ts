@@ -124,13 +124,23 @@ export function timeClaim(clause: string, due: string, today: string, toSunday?:
 const WEEKDAYS = ['chủ nhật', 'thứ hai', 'thứ ba', 'thứ tư', 'thứ năm', 'thứ sáu', 'thứ bảy']
 
 /** "thứ Sáu 01/02" khi 01/02 là thứ Hai: AI chép nhầm ngày lúc chia lịch. */
-export function wrongWeekdays(answer: string, today: string, toSunday: number): string[] {
+export function wrongWeekdays(answer: string, today: string, toSunday: number, year = new Date().getFullYear()): string[] {
+  const weekday = (d: number, m: number, y: number) => {
+    const date = new Date(Date.UTC(2000, m - 1, d))
+    date.setUTCFullYear(y, m - 1, d)
+    return WEEKDAYS[date.getUTCDay()]
+  }
   const out: string[] = []
-  for (const m of answer.normalize('NFC').matchAll(/(chủ nhật|thứ (?:hai|ba|tư|năm|sáu|bảy))[\s,(]+(?:ngày\s+)?(\d{1,2}\/\d{1,2})(?!\d)/giu)) {
+  for (const m of answer.normalize('NFC').matchAll(/(chủ nhật|thứ (?:hai|ba|tư|năm|sáu|bảy))[\s,(]+(?:ngày\s+)?(\d{1,2}\/\d{1,2})(?:\/(\d{4}))?(?!\d)/giu)) {
     const day = datesIn(m[2])[0]
     if (!day) continue
-    const real = WEEKDAYS[(((7 - toSunday + daysLeft(today, day)) % 7) + 7) % 7]
-    if (real !== m[1].toLowerCase()) out.push(`ngày ${day} là ${real}, không phải ${m[1].toLowerCase()}`)
+    const [d, mo] = day.split('/').map(Number)
+    const near = daysLeft(today, day)
+    const said = m[1].toLowerCase()
+    // Ghi rõ năm thì tính theo năm đó; ngày xa không ghi năm ("trung thu là thứ Tư 15/09") có thể là năm trước hoặc năm sau
+    if (!m[3] && Math.abs(near) > 60 && [year - 1, year, year + 1].some((y) => weekday(d, mo, y) === said)) continue
+    const real = m[3] ? weekday(d, mo, Number(m[3])) : WEEKDAYS[(((7 - toSunday + near) % 7) + 7) % 7]
+    if (real !== said) out.push(`ngày ${day} là ${real}, không phải ${m[1].toLowerCase()}`)
   }
   return out
 }

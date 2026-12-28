@@ -5,6 +5,7 @@ import type { Project, Task } from '../types'
 import { normalizeText } from '@/shared/utils/text'
 import { todayISO } from '../utils/format'
 import { peopleIn } from './answerCheck'
+import { findDue, findRange } from './assistantActions'
 import { daysToSunday, quickAnswer, SOON_DAYS, toRef, type QuickAnswer, type QuickKind } from './assistantBrain'
 
 /* =============================================================
@@ -32,9 +33,146 @@ const ADVICE =
 const has = (q: string, re: RegExp) => re.test(q)
 const MAX = 8
 
-/** Hỏi việc của riêng mình. "nhóm mình", "nhóm của tụi mình" là nói về cả nhóm nên không tính. */
+/** Câu có nói tới công việc không: "bao nhiêu", "hôm nay" đứng một mình chưa đủ ("1+1 bằng bao nhiêu", "hôm nay ăn gì"). */
+const ABOUT_WORK =
+  /\b(viec|task|deadline|han|xong|hoan tat|hoan thanh|chua lam|dang lam|dang mo|con lai|qua han|bi tre|da tre|nhom|team|(?<!\b(?:am|duong) )lich(?! (su|am|duong)\b))\b|\b(co|lam|lo) (nhung )?gi\b|\b(can|phai) lam\b/
+/** Đếm thứ khác, không phải đếm việc: "bao nhiêu ngày nữa", "bao nhiêu thành viên". */
+const OTHER_UNIT = /\b(bao nhieu|so luong|dem) (ngay|gio|phut|tuan|thang|nam|tien|tuoi|nguoi|thanh vien|nhom|du an|tin nhan)\b/
+
+const WEEKDAYS = ['Chủ nhật', 'thứ Hai', 'thứ Ba', 'thứ Tư', 'thứ Năm', 'thứ Sáu', 'thứ Bảy']
+/** Chỉ gồm các chữ này thì cả câu là hỏi ngày; có chữ khác ("hạn", "họp") là hỏi chuyện khác. */
+const CALENDAR_ONLY =
+  /^(?:(?:hom|hon|bua|nay|ngay|mai|mot|qua|kia|la|thu|thang|nam|may|bao nhieu|nao|gi|va|the|vay|roi|nhi|nhe|a|oi|cho|hoi|toi|minh|ban|biet|ai|taskflow|tro ly|bay gio|duong lich)(?: |$))+$/
+
+/** "Hôm nay là ngày bao nhiêu?", "mai thứ mấy": tính từ lịch, không để AI đoán. */
+function calendarAnswer(q: string, today: string): QuickAnswer | null {
+  if (!CALENDAR_ONLY.test(q) || !has(q, /\b(ngay|thu) (bao nhieu|may|nao|gi)\b/)) return null
+  const [label, offset] = has(q, /\b(hom|bua) kia\b/) ? ['Hôm kia', -2]
+    : has(q, /\b(hom|bua) qua\b/) ? ['Hôm qua', -1]
+    : has(q, /\bngay (kia|mot)\b/) ? ['Ngày kia', 2]
+    : has(q, /\bmai\b/) ? ['Ngày mai', 1]
+    : (['Hôm nay', 0] as const)
+  const d = new Date(`${today}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + Number(offset))
+  const [y, m, day] = d.toISOString().slice(0, 10).split('-')
+  return { text: `${label} là ${WEEKDAYS[d.getUTCDay()]}, ${day}/${m}/${y}.`, tasks: [] }
+}
+
+const addDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
+/** "thứ Tư, 30/12" */
+const dayLabel = (iso: string) => `${WEEKDAYS[new Date(`${iso}T00:00:00Z`).getUTCDay()]}, ${shortDate(iso)}`
+
+const NUMBERS: Record<string, number> = { mot: 1, hai: 2, ba: 3, bon: 4, nam: 5, sau: 6, bay: 7, tam: 8, chin: 9, muoi: 10 }
+
+interface DateWindow {
+  from: string
+  to: string
+  label: string
+}
+
+/** Khoảng ngày câu hỏi nhắm tới: "mai", "tuần sau", "7 ngày tới", "trước 5/1", "từ 29/12 đến 5/1"; null nếu câu không nói ngày nào. */
+export function dateWindow(question: string, today: string): DateWindow | null {
+  const q = normalizeText(question).replace(/[^\p{L}\p{N}/.-]+|\.(?!\d)/gu, ' ').replace(/\s+/g, ' ').trim()
+  const n = /\b(\d{1,3}|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi) (ngay|tuan) toi\b|\btrong (?:vong )?(\d{1,3}) (ngay|tuan)(?: nua)?\b/.exec(q)
+  if (n) {
+    const count = NUMBERS[n[1]] ?? Number(n[1] ?? n[3])
+    const week = (n[2] ?? n[4]) === 'tuan'
+    return { from: today, to: addDays(today, count * (week ? 7 : 1)), label: `trong ${count} ${week ? 'tuần' : 'ngày'} tới (tính cả hôm nay)` }
+  }
+  const range = findRange(q, today)
+  if (range) return { from: range.start.value, to: range.due.value, label: `từ ${shortDate(range.start.value)} đến ${shortDate(range.due.value)}` }
+
+  const monday = addDays(today, daysToSunday(today) - 6)
+  const span = (from: string, to: string, name: string): DateWindow => ({ from, to, label: `trong ${name} (${shortDate(from)} – ${shortDate(to)})` })
+  const past = /\b(hom|bua) (qua|kia)\b/.exec(q)
+  if (past) {
+    const day = addDays(today, past[2] === 'qua' ? -1 : -2)
+    return { from: day, to: day, label: `hôm ${past[2]} (${dayLabel(day)})` }
+  }
+  const shift = (word?: string) => (/^(sau|toi)$/.test(word ?? '') ? 1 : /^(truoc|qua|roi)$/.test(word ?? '') ? -1 : 0)
+  const named = (unit: string, by: number) => `${unit} ${by > 0 ? 'sau' : by < 0 ? 'trước' : 'này'}`
+
+  const weekend = /\bcuoi tuan(?: (nay|sau|toi|truoc|qua|roi))?\b/.exec(q)
+  if (weekend) {
+    const start = addDays(monday, 7 * shift(weekend[1]) + 5)
+    return span(start, addDays(start, 1), `cuối ${named('tuần', shift(weekend[1]))}`)
+  }
+  const month = /(?<!\b(?:\d+|dau|giua|cuoi|mot|hai|ba) )\bthang (nay|sau|toi|truoc|qua|roi|\d{1,2})\b/.exec(q)
+  if (month) {
+    const [y, m] = today.split('-').map(Number)
+    const fixed = Number(month[1])
+    const at = fixed ? (fixed < m ? 12 : 0) + fixed - 1 : m - 1 + shift(month[1])
+    const first = new Date(Date.UTC(y, at, 1)).toISOString().slice(0, 10)
+    const last = new Date(Date.UTC(y, at + 1, 0)).toISOString().slice(0, 10)
+    if (!fixed) return span(first, last, named('tháng', shift(month[1])))
+    if (fixed <= 12) return { from: first, to: last, label: `trong tháng ${first.slice(5, 7)}/${first.slice(0, 4)}` }
+  }
+
+  const point = pointIn(q, today)
+  if (point) {
+    const { day, before } = point
+    const name = day === addDays(today, 1) && /\bmai\b/.test(q) ? 'ngày mai' : day === addDays(today, 2) && /\bngay (kia|mot)\b/.test(q) ? 'ngày kia' : ''
+    if (before === 'truoc') return { from: '', to: addDays(day, -1), label: `trước ${dayLabel(day)}` }
+    if (before === 'sau') return { from: addDays(day, 1), to: '9999-12-31', label: `sau ${dayLabel(day)}` }
+    if (before) return { from: today, to: day, label: `từ hôm nay đến ${dayLabel(day)}` }
+    return { from: day, to: day, label: name ? `${name} (${dayLabel(day)})` : dayLabel(day) }
+  }
+  const week = /\btuan (nay|sau|toi|truoc|qua|roi)\b/.exec(q)
+  if (!week) return null
+  const by = shift(week[1])
+  if (!by) return { from: today, to: addDays(monday, 6), label: 'trong tuần này (tới hết Chủ nhật)' }
+  return span(addDays(monday, 7 * by), addDays(monday, 7 * by + 6), named('tuần', by))
+}
+
+/** Một ngày trong câu và chữ đứng trước nó ("trước", "sau", "đến"). "tuần sau" không phải một ngày nên bỏ qua. */
+function pointIn(q: string, today: string): { day: string; before: string } | null {
+  const lastWeek = /\b(?:thu ?(?:hai|ba|tu|nam|sau|bay|[2-7])|chu nhat|cn) tuan (?:truoc|qua|roi)\b/.exec(q)
+  if (lastWeek) {
+    const next = findDue(lastWeek[0].replace(/(truoc|qua|roi)$/, 'sau'), today)
+    return next && { day: addDays(next.value, -14), before: '' }
+  }
+  const mai = /(?:\b(truoc|sau|den|toi) )?\b(?:ngay )?mai\b/.exec(q)
+  if (mai) return { day: addDays(today, 1), before: mai[1] ?? '' }
+  // "ngày 20": ngày 20 gần nhất từ hôm nay
+  const only = /(?:\b(truoc|sau|den|toi) )?\bngay (\d{1,2})\b(?! ?[/.-] ?\d| thang)/.exec(q)
+  if (only && Number(only[2]) >= 1 && Number(only[2]) <= 31) {
+    for (let d = today, i = 0; i < 62; i++, d = addDays(d, 1)) if (Number(d.slice(8)) === Number(only[2])) return { day: d, before: only[1] ?? '' }
+  }
+  const text = q.replace(/\bngay (\d{1,2}) thang (\d{1,2})\b/, 'ngay $1/$2').replace(/(?<!\b(?:hai|ba|tu|nam|sau|bay|[2-7]|nhat|cn|dau) )\btuan (?:sau|toi)\b/g, ' ')
+  const hit = findDue(text, today)
+  if (!hit) return null
+  const before = /\b(truoc|sau|den|toi)( het)?( ngay)?\s*$/.exec(text.slice(0, hit.at))?.[1] ?? /^(truoc|den|toi)\b/.exec(text.slice(hit.at))?.[1] ?? ''
+  return { day: hit.value, before }
+}
+
+/** Hỏi việc trễ, việc đã xong, nên làm gì trước, còn bao nhiêu ngày: không phải lọc việc theo ngày hạn. */
+const NOT_BY_DATE =
+  /\b(qua han|tre han|bi tre|da tre|dang tre|nguy co|rui ro|lam gi truoc|viec nao truoc|bat dau (tu|voi)|nen lam|gap nhat|gan nhat|hoan tat|hoan thanh|da lam|tien do)\b|(?<!chua )\bxong\b(?! (truoc|trong|vao))/
+
+/** Việc theo ngày được hỏi: "mai có việc gì", "7 ngày tới", "việc hạn trước 5/1", "tháng sau có bao nhiêu việc". */
+function byDate(q: string, inp: FactInput, today: string): QuickAnswer | null {
+  if (!ABOUT_WORK.test(q) || OTHER_UNIT.test(q) || NOT_BY_DATE.test(q)) return null
+  const win = dateWindow(inp.question, today)
+  if (!win || (win.from === today && win.to === today && has(q, /\bhom nay\b/))) return null
+  const person = findPerson(inp.question, inp.people, inp.me)
+  const project = findProject(q, inp.projects)
+  const mineOnly = !person && isMine(q)
+  const owner = person ? person.id : mineOnly ? inp.me : null
+  const pool = inp.tasks
+    .filter((t) => isOpen(t) && !!t.due && (!owner || t.assigneeId === owner) && (!project || t.projectId === project.id))
+    .filter((t) => (!has(q, /\buu tien cao\b/) || t.priority === 'high') && (!has(q, /\bdang lam\b/) || t.status === 'doing'))
+    .sort(byDue)
+  const whose = (person ? ` của ${person.name}` : mineOnly ? ' của bạn' : '') + (project ? ` trong dự án ${project.name}` : '')
+  const hit = pool.filter((t) => t.due >= win.from && t.due <= win.to)
+  if (hit.length) return list(`Có ${hit.length} việc${whose} đến hạn ${win.label}:`, hit, '')
+  const next = pool.find((t) => t.due >= today)
+  const none = `Không có việc${whose} nào đến hạn ${win.label}.`
+  return next ? { text: `${none} Việc${whose} gần hạn nhất:`, tasks: [toRef(next)] } : { text: none, tasks: [] }
+}
+
+/** Hỏi việc của riêng mình. "3 ngày tới", "tuần tới" bỏ dấu cũng thành "toi" nên bỏ ra trước. "nhóm mình", "nhóm của tụi mình" là nói về cả nhóm nên không tính. */
 const isMine = (q: string) =>
-  /\b(toi|minh|t)\b/.test(q.replace(/\bnhom (cua )?((tui|bon|chung) )?(toi|minh|em|ta)\b/g, 'nhom'))
+  /\b(toi|minh|t)\b/.test(q.replace(/\b(\d+ ngay|tuan|thang|sap) toi\b/g, ' ').replace(/\bnhom (cua )?((tui|bon|chung) )?(toi|minh|em|ta)\b/g, 'nhom'))
 /** Hỏi về cả nhóm ("hôm nay nhóm có gì"): xét việc của mọi người, không chỉ của người hỏi. */
 const wholeTeam = (q: string) => !isMine(q) && /\b(nhom|moi nguoi|team|thanh vien|ca doi)\b/.test(q)
 
@@ -73,6 +211,7 @@ function aboutTask(q: string, code: number, inp: FactInput, today: string): Quic
   const parts: string[] = []
   if (has(q, /\b(han|deadline|khi nao|bao gio|ngay nao|may gio|tre|qua han)\b/))
     parts.push(t.status === 'done' ? `đã hoàn tất (hạn ${shortDate(t.due)})` : dueText(t, today))
+  if (has(q, /\bthu (may|nao)\b/) && t.due) parts.push(`rơi vào ${dayLabel(t.due)}`)
   if (has(q, /\b(ai|nguoi|phu trach|duoc giao|giao cho|cua ai)\b/)) parts.push(`người phụ trách: ${who}`)
   if (has(q, /\b(trang thai|tinh trang|tien do|xong chua|den dau|dang o)\b/)) parts.push(`${STATUS_LABELS[t.status]}${subs}`)
   if (has(q, /\b(uu tien)\b/)) parts.push(PRIORITY_LABELS[t.priority])
@@ -92,6 +231,7 @@ function count(q: string, inp: FactInput): QuickAnswer | null {
   if (!has(q, /\b(bao nhieu|may viec|may cong viec|so viec|so luong|dem)\b/)) return null
   const all = inp.tasks
   const project = findProject(q, inp.projects)
+  if (OTHER_UNIT.test(q) || !(ABOUT_WORK.test(q) || project || has(q, /\bcon bao nhieu( nua)?$/))) return null
   const scope = project ? all.filter((t) => t.projectId === project.id) : all
   const where = project ? ` trong dự án ${project.name}` : ''
   const mineOnly = isMine(q) && !project
@@ -143,9 +283,9 @@ function personTasks(q: string, inp: FactInput, today: string): QuickAnswer | nu
 function quickKindOf(q: string): QuickKind | null {
   if (has(q, /\b(nguy co|rui ro)\b/)) return 'risk'
   if (has(q, /\b(qua han|tre han|bi tre|da tre|dang tre)\b/)) return 'overdue'
-  if (has(q, /\b(lam gi truoc|bat dau tu|bat dau voi|nen lam gi|uu tien lam|lam viec nao truoc|viec nao truoc)\b/)) return 'first'
-  if (has(q, /\b(sap den han|sap het han|sap toi han|\d+ ngay toi)\b/)) return 'soon'
-  if (has(q, /\bhom nay\b/)) return 'today'
+  if (has(q, /\b(lam gi truoc|bat dau (?:tu|voi)(?= (?:dau|viec|cong viec|task|cai|gi|nao)\b|$)|nen lam gi|uu tien lam|lam viec nao truoc|viec nao truoc)\b/)) return 'first'
+  if (has(q, /\b(sap den han|sap het han|sap toi han)\b/)) return 'soon'
+  if (has(q, /^hom nay$/) || (has(q, /\bhom nay\b/) && ABOUT_WORK.test(q))) return 'today'
   if (has(q, /\btien do\b/)) return 'progress'
   return null
 }
@@ -211,6 +351,8 @@ export function factAnswer(inp: FactInput): QuickAnswer | null {
   const today = inp.today ?? todayISO()
   const q = normalizeText(inp.question).replace(/[^\p{L}\p{N}\s-]+/gu, ' ').replace(/\s+/g, ' ').trim()
   if (!q) return null
+  const calendar = calendarAnswer(q, today)
+  if (calendar) return calendar
 
   const code = /\btf-?\s?(\d+)\b/.exec(q)
   if (code) return aboutTask(q, Number(code[1]), inp, today)
@@ -220,6 +362,9 @@ export function factAnswer(inp: FactInput): QuickAnswer | null {
   }
   if (ADVICE.test(q)) return null
   if (has(q, /\bcho duyet\b/) || has(q, /\bai (can |se |dang )?duyet\b/)) return reviewList(inp)
+
+  const dated = byDate(q, inp, today)
+  if (dated) return dated
 
   const counted = count(q, inp)
   if (counted) return counted
@@ -259,7 +404,7 @@ export function factAnswer(inp: FactInput): QuickAnswer | null {
 
   const kind = quickKindOf(q)
   // Tuần này = tới hết Chủ nhật, không phải 3 ngày tới
-  if (!kind && has(q, /\btuan nay\b/)) {
+  if (!kind && has(q, /^tuan nay$/)) {
     const toSunday = daysToSunday(today)
     const week = openPool.filter((t) => daysUntil(t.due, today) >= 0 && daysUntil(t.due, today) <= toSunday)
     return list(`Có ${week.length} việc${whose} đến hạn trong tuần này (tới hết Chủ nhật):`, week,
