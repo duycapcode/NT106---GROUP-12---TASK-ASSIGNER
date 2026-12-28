@@ -26,7 +26,8 @@ public record CreateProjectTaskRequest(
     Guid? ReviewerId = null,
     string[]? Labels = null,
     string? DueTime = null,
-    List<SubtaskSeedInput>? Subtasks = null
+    List<SubtaskSeedInput>? Subtasks = null,
+    DateTimeOffset? StartDate = null
 );
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -53,7 +54,9 @@ public record UpdateProjectTaskRequest(
     Guid? ReviewerId = null,
     int? TargetProjectId = null,
     int? BeforeTaskId = null,
-    bool MoveToEnd = false
+    bool MoveToEnd = false,
+    bool HasStartDate = false,
+    DateTimeOffset? StartDate = null
 );
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -113,6 +116,9 @@ public record ProjectTaskDto(
 [Route("api/projects/{projectId:int}/tasks")]
 public class TasksController(AppDbContext db, IHubContext<ChatHub> hub) : ControllerBase
 {
+    private const string StartAfterDueText = "Ngày bắt đầu phải trước hoặc trùng hạn chót.";
+    public static bool StartsAfterDue(DateTime? start, DateTime? due) => start is { } s && due is { } d && s > d;
+
     private static readonly Regex TimePattern = new(@"^([01]\d|2[0-3]):[0-5]\d$", RegexOptions.Compiled);
 
     [HttpGet]
@@ -159,6 +165,8 @@ public class TasksController(AppDbContext db, IHubContext<ChatHub> hub) : Contro
             return BadRequest("Mức ưu tiên không hợp lệ.");
         if (dueTime is not null && !TimePattern.IsMatch(dueTime))
             return BadRequest("Giờ hạn chót cần có dạng HH:mm.");
+        if (StartsAfterDue(request.StartDate?.UtcDateTime, request.DueDate?.UtcDateTime))
+            return BadRequest(StartAfterDueText);
         if (request.Subtasks is { Count: > 30 })
             return BadRequest("Tối đa 30 việc con.");
 
@@ -199,7 +207,7 @@ public class TasksController(AppDbContext db, IHubContext<ChatHub> hub) : Contro
             CreatedByUserId = actorId,
             AssignedToUserId = request.AssigneeId,
             ReviewerUserId = request.ReviewerId,
-            StartDate = status == "todo" ? null : now,
+            StartDate = request.StartDate?.UtcDateTime ?? (status == "todo" ? null : now),
             DueDate = request.DueDate?.UtcDateTime,
             CreatedAt = now,
             FinishedAt = status == "done" ? now : null,
@@ -336,6 +344,17 @@ public class TasksController(AppDbContext db, IHubContext<ChatHub> hub) : Contro
             {
                 task.DueDate = nextDue;
                 RecordChange(task, actorId, "due", null, task.Status ?? "todo", newDay ?? "", null, now);
+                changed = true;
+            }
+        }
+
+        if (request.HasStartDate)
+        {
+            var nextStart = request.StartDate?.UtcDateTime;
+            if (StartsAfterDue(nextStart, task.DueDate)) return BadRequest(StartAfterDueText);
+            if (task.StartDate != nextStart)
+            {
+                task.StartDate = nextStart;
                 changed = true;
             }
         }

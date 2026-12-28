@@ -61,6 +61,8 @@ export interface Task {
   projectId: string
   status: TaskStatus
   priority: TaskPriority
+  /** Ngày bắt đầu dạng YYYY-MM-DD; bỏ trống nếu chưa đặt */
+  start?: string
   /** Ngày hạn dạng YYYY-MM-DD */
   due: string
   /** Giờ bắt đầu dạng HH:mm (nếu có) */

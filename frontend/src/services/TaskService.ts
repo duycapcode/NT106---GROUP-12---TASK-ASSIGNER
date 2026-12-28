@@ -37,6 +37,7 @@ interface TaskDto {
   assigneeId: string | null
   reviewerId?: string | null
   labels?: string[] | null
+  startDate?: string | null
   dueDate: string | null
   dueTime?: string | null
   createdAt: string | null
@@ -56,6 +57,7 @@ export interface CreateProjectTask {
   assigneeId: string | null
   reviewerId?: string | null
   labels?: string[]
+  startDate?: string | null
   dueDate: string | null
   dueTime?: string | null
   subtasks?: { title: string; done?: boolean; assigneeId?: string | null }[]
@@ -67,6 +69,8 @@ export interface UpdateProjectTask {
   description?: string
   status?: TaskStatus
   priority?: TaskPriority
+  hasStartDate?: boolean
+  startDate?: string | null
   hasDueDate?: boolean
   dueDate?: string | null
   hasDueTime?: boolean
@@ -127,6 +131,7 @@ function fromApi(dto: TaskDto): ServerTask {
     assigneeId: dto.assigneeId,
     reviewerId: dto.reviewerId ?? null,
     labels: [...(dto.labels ?? [])],
+    start: dto.startDate ? todayISO(new Date(dto.startDate)) : undefined,
     due: due ? todayISO(due) : '',
     time: dto.dueTime || undefined,
     createdAt: dto.createdAt ?? '',

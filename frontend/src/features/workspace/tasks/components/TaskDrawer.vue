@@ -198,6 +198,14 @@ async function setDue(iso: string, close: () => void): Promise<void> {
   store.updateTask(t.id, { due: iso })
 }
 
+async function setStart(iso: string, close: () => void): Promise<void> {
+  close()
+  const t = task.value
+  if (!t) return
+  const r = store.remoteTasks.value ? await store.updateTaskRemote(t.id, { start: iso }) : store.updateTask(t.id, { start: iso })
+  if (!r.ok) toast.show(r.error, 'error')
+}
+
 async function setProject(projectId: string, close: () => void): Promise<void> {
   close()
   const t = task.value
@@ -667,6 +675,21 @@ watch(task, (t) => !t && emit('close'))
               test-id="prop-priority"
               @change="setPriority($event)"
             />
+          </dd>
+
+          <dt>Bắt đầu</dt>
+          <dd>
+            <TaskMenu label="Ngày bắt đầu">
+              <template #trigger="{ toggle, open }">
+                <button type="button" class="prop-btn" :aria-expanded="open" data-test="prop-start" @click="toggle">
+                  <AppIcon name="calendar" :size="17" class="prop-btn__icon" />
+                  <span>{{ task.start ? fullDate(task.start) : 'Chưa đặt' }}</span>
+                </button>
+              </template>
+              <template #default="{ close: c }">
+                <DuePicker :value="task.start" label="Ngày bắt đầu" clearable @pick="setStart($event, c)" />
+              </template>
+            </TaskMenu>
           </dd>
 
           <dt>Hạn chót</dt>
