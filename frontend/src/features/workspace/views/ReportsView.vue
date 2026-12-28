@@ -327,7 +327,7 @@ function approve(task: Task): void {
               <div class="att__text">
                 <span class="att__kind">{{ kindLabel(item.kind, item.task) }}</span>
                 <RouterLink :to="taskLink(item.task)" class="att__title">{{ item.task.title }}</RouterLink>
-                <span class="att__meta"><TaskAvatar :id="item.task.assigneeId" :size="16" />{{ nameOf(item.task.assigneeId) }} · {{ projectName(item.task.projectId) }}</span>
+                <span class="att__meta"><TaskAvatar :id="item.task.assigneeId" :size="16" /><span class="att__who" :title="`${nameOf(item.task.assigneeId)} · ${projectName(item.task.projectId)}`">{{ nameOf(item.task.assigneeId) }} · {{ projectName(item.task.projectId) }}</span></span>
               </div>
               <button v-if="awaitsMyReview(item.task, meId)" type="button" class="att__btn att__btn--primary" @click="approve(item.task)">Duyệt</button>
               <RouterLink v-else :to="taskLink(item.task)" class="att__btn" :aria-label="`Mở ${item.task.title}`">Mở</RouterLink>
@@ -805,6 +805,12 @@ function approve(task: Task): void {
   color: var(--ws-text-2);
   font-size: 0.78125rem;
   white-space: nowrap;
+}
+
+.att__who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .att__btn {

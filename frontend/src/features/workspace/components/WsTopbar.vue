@@ -495,6 +495,7 @@ async function onLogout(): Promise<void> {
   color: var(--ws-text);
   font-size: 0.875rem;
   outline: none;
+  text-overflow: ellipsis;
 }
 
 .topbar__search-input::placeholder {
@@ -527,7 +528,7 @@ async function onLogout(): Promise<void> {
   height: 1.0625rem;
   padding: 0 0.25rem;
   border-radius: 999px;
-  background: var(--ws-danger);
+  background: var(--ws-danger-fill);
   color: #fff;
   font-size: 0.65rem;
   font-weight: 700;

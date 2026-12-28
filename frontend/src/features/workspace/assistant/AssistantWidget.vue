@@ -541,6 +541,8 @@ onBeforeUnmount(() => {
   gap: 0.65rem;
   padding: 1rem;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ws-surface-3) transparent;
   overscroll-behavior: contain;
 }
 .asst-msg {

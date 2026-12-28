@@ -63,6 +63,8 @@ watch(() => route.fullPath, () => (menuOpen.value = false))
 .ws {
   --topbar-h: 4.5rem;
   --sidebar-w: 16.5rem;
+  /* relative: giữ các phần tử ẩn (visually-hidden) bên trong, không làm cả trang có thêm thanh cuộn */
+  position: relative;
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   height: 100dvh;
@@ -82,6 +84,7 @@ watch(() => route.fullPath, () => (menuOpen.value = false))
 
 /* Chỉ vùng nội dung cuộn; sidebar và topbar luôn cố định */
 .ws__content {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
