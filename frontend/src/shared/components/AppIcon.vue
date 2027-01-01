@@ -120,6 +120,7 @@ const markup = computed(() => ICONS[props.name])
 <template>
   <!-- eslint-disable-next-line vue/no-v-html -- chuỗi SVG tĩnh định nghĩa ở trên -->
   <svg
+    class="app-icon"
     :width="size"
     :height="size"
     viewBox="0 0 24 24"

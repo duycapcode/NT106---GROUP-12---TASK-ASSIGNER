@@ -31,12 +31,18 @@ export interface CheckInput {
   people: string[]
   /** Hôm nay dạng dd/mm (được phép xuất hiện trong câu) */
   today: string
+  /** Số ngày tới Chủ nhật tuần này, để bắt câu xếp việc hạn tuần này sang tuần sau */
+  toSunday?: number
 }
 
 const norm = (s: string) => normalizeText(s).replace(/\s+/g, ' ').trim()
 const codesIn = (s: string) => [...new Set([...s.matchAll(/\bTF-?\s?(\d+)\b/gi)].map((m) => Number(m[1])))]
 const datesIn = (s: string) =>
   [...s.matchAll(/\b(\d{1,2})\/(\d{1,2})(?:\/\d{2,4})?\b/g)].map((m) => `${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}`)
+
+/** Đầu dòng kế hoạch "- thứ Bảy 26/12: …": là ngày làm, không phải hạn của việc */
+const PLAN_DAY =
+  /^[\s\-•*]*(?:(?:hôm nay|ngày mai|ngày|thứ\s+\p{L}+|chủ nhật|t[2-7]|cn)[\s,(]*)*(\d{1,2}\/\d{1,2})(?:\/\d{2,4})?\)?\**\s*(?:\([^)\d]*\)\s*)?[:–-]/iu
 
 /** Cụm mã việc (có thể kèm tên trong ngoặc) rồi "do/của/giao cho" + tên người */
 const CODE_ITEM = String.raw`TF-?\s?\d+(?:\s*\([^)]*\))?`
@@ -101,7 +107,7 @@ function daysLeft(today: string, due: string): number {
 }
 
 /** Câu nói về thời hạn trái với dữ liệu: "đã hết hạn" khi chưa trễ, "hạn hôm nay/ngày mai" khi không phải. */
-export function timeClaim(clause: string, due: string, today: string): string | null {
+export function timeClaim(clause: string, due: string, today: string, toSunday?: number): string | null {
   const t = ` ${norm(clause).replace(/[^\p{L}\p{N}]+/gu, ' ')} `
   const left = daysLeft(today, due)
   const DUE_WORD = '(han|han chot|het han|den han|chot)( la| vao)?'
@@ -109,7 +115,34 @@ export function timeClaim(clause: string, due: string, today: string): string | 
     return `chưa trễ hạn (hạn ${due})`
   if (new RegExp(` ${DUE_WORD} hom nay `).test(t) && left !== 0) return `hạn là ${due}, không phải hôm nay`
   if (new RegExp(` ${DUE_WORD} ngay mai `).test(t) && left !== 1) return `hạn là ${due}, không phải ngày mai`
+  // "làm TF-30 vào tuần tới" khi hạn ngay tuần này; bỏ qua lời dặn "đừng để sang tuần sau"
+  if (toSunday !== undefined && left >= 0 && left <= toSunday && / tuan (toi|sau) /.test(t) && !/ (dung|khong|tranh|truoc) /.test(t))
+    return `có hạn ${due} ngay trong tuần này, không để sang tuần sau`
   return null
+}
+
+const WEEKDAYS = ['chủ nhật', 'thứ hai', 'thứ ba', 'thứ tư', 'thứ năm', 'thứ sáu', 'thứ bảy']
+
+/** "thứ Sáu 01/02" khi 01/02 là thứ Hai: AI chép nhầm ngày lúc chia lịch. */
+export function wrongWeekdays(answer: string, today: string, toSunday: number, year = new Date().getFullYear()): string[] {
+  const weekday = (d: number, m: number, y: number) => {
+    const date = new Date(Date.UTC(2000, m - 1, d))
+    date.setUTCFullYear(y, m - 1, d)
+    return WEEKDAYS[date.getUTCDay()]
+  }
+  const out: string[] = []
+  for (const m of answer.normalize('NFC').matchAll(/(chủ nhật|thứ (?:hai|ba|tư|năm|sáu|bảy))[\s,(]+(?:ngày\s+)?(\d{1,2}\/\d{1,2})(?:\/(\d{4}))?(?!\d)/giu)) {
+    const day = datesIn(m[2])[0]
+    if (!day) continue
+    const [d, mo] = day.split('/').map(Number)
+    const near = daysLeft(today, day)
+    const said = m[1].toLowerCase()
+    // Ghi rõ năm thì tính theo năm đó; ngày xa không ghi năm ("trung thu là thứ Tư 15/09") có thể là năm trước hoặc năm sau
+    if (!m[3] && Math.abs(near) > 60 && [year - 1, year, year + 1].some((y) => weekday(d, mo, y) === said)) continue
+    const real = m[3] ? weekday(d, mo, Number(m[3])) : WEEKDAYS[(((7 - toSunday + near) % 7) + 7) % 7]
+    if (real !== said) out.push(`ngày ${day} là ${real}, không phải ${m[1].toLowerCase()}`)
+  }
+  return out
 }
 
 /** Danh sách lỗi đối chiếu được; rỗng = không thấy gì sai. */
@@ -163,6 +196,8 @@ export function checkAnswer(inp: CheckInput): string[] {
     return [...new Set([...codesIn(text), ...byTitle])]
   }
 
+  if (inp.toSunday !== undefined) issues.push(...wrongWeekdays(inp.answer, inp.today, inp.toSunday))
+
   // 1. Mã việc không có trong dữ liệu
   for (const c of codesIn(inp.answer)) {
     if (!byCode.has(c) && !codesIn(inp.question).includes(c)) issues.push(`TF-${c} không có trong dữ liệu công việc`)
@@ -189,12 +224,19 @@ export function checkAnswer(inp: CheckInput): string[] {
     if (codes.length !== 1) continue
     const t = byCode.get(codes[0])
     if (!t) continue
-    for (const d of datesIn(clause)) {
+    const plan = PLAN_DAY.exec(clause)
+    if (plan) {
+      const day = datesIn(plan[1])[0]
+      // Người dùng tự nêu ngày xa hơn ("thi ngày 02/01") thì được xếp tới ngày đó
+      const askedLater = datesIn(inp.question).some((d) => daysLeft(day, d) >= 0)
+      if (!askedLater && daysLeft(inp.today, t.due) >= 0 && daysLeft(t.due, day) > 0) issues.push(`TF-${t.code} hạn ${t.due}, không xếp sang ${day}`)
+    }
+    for (const d of datesIn(plan ? clause.slice(plan[0].length) : clause)) {
       if (d !== t.due && d !== inp.today) issues.push(`hạn của TF-${t.code} là ${t.due}, không phải ${d}`)
     }
     const claim = t.status ? statusClaim(clause, t.status) : null
     if (claim) issues.push(`TF-${t.code} đang ở trạng thái ${t.status}, không phải ${claim}`)
-    const time = timeClaim(clause, t.due, inp.today)
+    const time = timeClaim(clause, t.due, inp.today, inp.toSunday)
     if (time) issues.push(`TF-${t.code} ${time}`)
     if (asked.length !== 1) {
       for (const p of peopleIn(clause, inp.people)) {
@@ -227,6 +269,6 @@ export const retryNote = (issues: string[]) =>
   'Hãy trả lời lại câu hỏi trước, chỉ dùng đúng mã việc, tên người và ngày có trong dữ liệu công việc.'
 
 /** Câu báo khi AI vẫn sai sau khi hỏi lại: không hiện câu bịa. */
-export const unsureText = (issues: string[]) =>
-  `Mình chưa trả lời chắc chắn được câu này (AI nhắc tới thông tin không khớp dữ liệu: ${issues.slice(0, 2).join('; ')}). ` +
-  'Bạn thử hỏi cụ thể hơn, ví dụ "Hạn của TF-… là ngày nào?" hoặc "Huy đang làm những việc gì?", mình sẽ trả lời từ dữ liệu thật.'
+export const unsureText = () =>
+  'Mình chưa trả lời chắc chắn được câu này vì có chỗ không khớp dữ liệu công việc. ' +
+  'Bạn thử hỏi cụ thể hơn, ví dụ "Việc nào sắp đến hạn?" hoặc "Huy đang làm những việc gì?", mình sẽ trả lời từ dữ liệu thật.'

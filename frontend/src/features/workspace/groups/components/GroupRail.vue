@@ -131,19 +131,18 @@ const { groups, groupUnread } = useGroups()
 .rail__badge {
   position: absolute;
   right: -6px;
-  bottom: -4px;
-  min-width: 1.25rem;
-  height: 1.25rem;
-  padding: 0 0.3rem;
-  border: 3px solid var(--ws-sidebar);
+  bottom: -6px;
+  min-width: 1.375rem;
+  height: 1.375rem;
+  padding: 0 0.25rem;
+  border: 2px solid var(--ws-sidebar);
   border-radius: 999px;
-  background: var(--ws-dnd);
+  background: var(--ws-danger-fill);
   color: #fff;
   font-size: 0.6875rem;
   font-weight: 800;
-  line-height: 0.875rem;
+  line-height: calc(1.375rem - 4px);
   text-align: center;
-  box-sizing: content-box;
 }
 
 .rail__badge--soft {

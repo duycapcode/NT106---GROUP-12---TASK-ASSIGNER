@@ -1,13 +1,21 @@
 <script setup lang="ts">
-withDefaults(defineProps<{ initials: string; src?: string | null; size?: string }>(), {
+import { ref, watch } from 'vue'
+
+const props = withDefaults(defineProps<{ initials: string; src?: string | null; size?: string }>(), {
   src: null,
   size: '2.5rem',
 })
+
+const imgError = ref(false)
+watch(
+  () => props.src,
+  () => (imgError.value = false),
+)
 </script>
 
 <template>
   <span class="avatar" :style="{ '--size': size }">
-    <img v-if="src" :src="src" alt="" class="avatar__img" />
+    <img v-if="src && !imgError" :src="src" alt="" class="avatar__img" @error="imgError = true" />
     <span v-else class="avatar__text">{{ initials }}</span>
   </span>
 </template>

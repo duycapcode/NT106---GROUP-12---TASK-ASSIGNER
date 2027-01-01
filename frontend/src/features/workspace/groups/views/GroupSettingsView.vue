@@ -56,7 +56,7 @@ watch([group, store.groupNotice], ([g, notice]) => {
       </RouterLink>
       <div class="gset__group">
         <GroupIcon :group="group" :size="40" />
-        <span>
+        <span class="gset__group-text">
           <strong>{{ group.name }}</strong>
           <small>{{ group.members.length }} thành viên</small>
         </span>
@@ -142,7 +142,7 @@ watch([group, store.groupNotice], ([g, notice]) => {
   background: var(--ws-surface-2);
 }
 
-.gset__group span {
+.gset__group-text {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -223,7 +223,7 @@ watch([group, store.groupNotice], ([g, notice]) => {
   min-width: 1.25rem;
   padding: 0 0.375rem;
   border-radius: 999px;
-  background: var(--ws-dnd);
+  background: var(--ws-danger-fill);
   color: #fff;
   font-size: 0.6875rem;
   font-weight: 800;
@@ -233,7 +233,10 @@ watch([group, store.groupNotice], ([g, notice]) => {
 .gset__content {
   min-height: 0;
   overflow-y: auto;
+  position: relative;
   padding: clamp(1rem, 2.5vw, 2rem);
+  /* Chừa chỗ cho robot trợ lý, để nút ở dòng cuối không bị che */
+  padding-bottom: 5.5rem;
 }
 
 .gset__inner {

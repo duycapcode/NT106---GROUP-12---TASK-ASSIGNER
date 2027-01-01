@@ -127,7 +127,7 @@ withDefaults(
 
 .stat__hint {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.375rem;
   min-width: 0;
   margin: 0;
@@ -138,11 +138,11 @@ withDefaults(
 
 .stat__hint svg {
   flex: none;
+  margin-top: 0.1875rem;
 }
 
 .stat__hint span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  line-height: 1.4;
 }
 </style>

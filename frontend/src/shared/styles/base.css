@@ -65,6 +65,11 @@ a {
   color: inherit;
 }
 
+/* Biểu tượng không bị bóp nhỏ khi chữ bên cạnh quá dài */
+.app-icon {
+  flex-shrink: 0;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

@@ -22,18 +22,17 @@ public class AdminController : ControllerBase
     /// <summary>
     /// Chạy quét buổi sáng ngay, không chờ đến giờ. Mỗi người chỉ có một thông báo mỗi ngày:
     /// người đã có thì bỏ qua, trừ khi force=true (viết lại nội dung). dryRun=true chỉ tính và trả về, không ghi DB.
-    /// useAi=false để bỏ AI cho nhanh. Với AI chạy CPU, mỗi người mất khoảng 10–20 giây.
     /// </summary>
     [HttpPost("scan-now")]
     public async Task<IActionResult> ScanNow(
-        [FromQuery] bool force = false, [FromQuery] bool? useAi = null, [FromQuery] bool dryRun = false,
+        [FromQuery] bool force = false, [FromQuery] bool dryRun = false,
         CancellationToken ct = default)
     {
         if (!_env.IsDevelopment()) return NotFound();
 
         try
         {
-            return Ok(await _scanner.RunAsync(new ScanRun(force, useAi, dryRun), ct));
+            return Ok(await _scanner.RunAsync(new ScanRun(force, dryRun), ct));
         }
         catch (ScanBusyException)
         {

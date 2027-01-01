@@ -17,6 +17,7 @@ import {
   detectMode,
   getAiBot,
   tasksContext,
+  type GroupAiProgress,
   type GroupAiReply,
   type GroupAiRequest,
   type GroupAiResponder,
@@ -25,11 +26,17 @@ import type { Channel, Group, GroupMember, Message, MessageEmbed, Permission, Pe
 import { normalizeText } from '@/shared/utils/text'
 import { factAnswer } from '../assistant/assistantFacts'
 import { shortDate } from '../tasks/taskFormat'
+import { draftText } from '../assistant/aiProgress'
 
-/** Gọi bot: @AI TaskFlow, @Trợ lý AI hoặc @AI (tên dài đứng trước để bỏ trọn cả tag). */
-export const AI_MENTION = /@(ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
+/** Gọi bot: @Trợ lý nhóm; các tên cũ @AI TaskFlow, @Trợ lý AI, @AI vẫn dùng được (tên dài đứng trước để bỏ trọn cả tag). */
+export const AI_MENTION = /@(trợ lý nhóm|ai taskflow|trợ lý ai|ai)(?![\p{L}\p{N}])/iu
 /** Tag gợi ý trong khung soạn tin để gọi Trợ lý AI */
-export const AI_TAG = 'AI TaskFlow'
+export const AI_TAG = 'Trợ lý nhóm'
+/** Tên bot trong đoạn hội thoại gửi cho máy chủ: phải trùng GroupAssistant.BotName ở backend */
+export const AI_AUTHOR = 'AI TaskFlow'
+
+/** Hiện dưới ô nhập khi sắp hỏi AI: AI chạy qua API của Google, không nằm trên máy chủ của nhóm */
+export const AI_NOTICE = 'Câu hỏi, tin gần đây và công việc của nhóm sẽ được gửi cho AI của Google. Đừng hỏi AI khi kênh có thông tin riêng tư.'
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string }
 
@@ -73,6 +80,30 @@ export function createGroupAi(host: GroupAiHost) {
   function setTyping(channelId: string, on: boolean): void {
     const others = (host.typing.value[channelId] ?? []).filter((id) => id !== AI_BOT_ID)
     host.typing.value = { ...host.typing.value, [channelId]: on ? [...others, AI_BOT_ID] : others }
+  }
+
+  /**
+   * Tin nháp "Trợ lý AI đang viết…" ngay trong kênh, chỉ người hỏi thấy (không lưu): hiện bước AI đang làm,
+   * số giây và chữ AI đang viết dần. Xong thì gỡ, câu trả lời thật (đã soát) thay vào.
+   */
+  function startDraft(channelId: string, extra: Partial<Message>): { progress?: (p: GroupAiProgress) => void; stop: () => void } {
+    if (host.isLocal()) return { stop: () => {} }
+    const draft = host.newMessage(channelId, AI_BOT_ID, '', { ...extra, onlyMe: true, aiDraft: { stage: 'reading', since: Date.now() } })
+    messages().push(draft)
+    const live = () => messages().find((m) => m.id === draft.id)
+    return {
+      progress: (p) => {
+        const m = live()
+        if (!m?.aiDraft) return
+        m.aiDraft = { ...m.aiDraft, stage: p.stage }
+        if (p.stage === 'retrying') m.text = ''
+        else if (p.text != null) m.text = draftText(p.text)
+      },
+      stop: () => {
+        const i = messages().findIndex((m) => m.id === draft.id)
+        if (i >= 0) messages().splice(i, 1)
+      },
+    }
   }
 
   /** Nhóm/kênh trên máy chủ có id dạng số; gửi kèm để backend lưu câu trả lời dưới tên bot. */
@@ -119,7 +150,7 @@ export function createGroupAi(host: GroupAiHost) {
       .filter((m) => m.channelId === channel.id && !m.system && m.authorId !== AI_BOT_ID && m.id !== sent?.id && m.text.trim() && !AI_MENTION.test(m.text))
       .slice(-CONTEXT_MESSAGES)
       .map((m) => ({ author: host.personOf(m.authorId).name, text: m.text, at: m.at }))
-    if (previous) lines.push({ author: AI_TAG, text: previous.text, at: previous.at })
+    if (previous) lines.push({ author: AI_AUTHOR, text: previous.text, at: previous.at })
 
     const ids = serverIds(group, channel)
     let tasks: string | undefined
@@ -200,7 +231,8 @@ export function createGroupAi(host: GroupAiHost) {
     const ownerKey = host.owner()
     const req = buildRequest(group, channel, text, threadParentId, sent)
     setTyping(channelId, true)
-    responder(req)
+    const draft = startDraft(channelId, { threadParentId, replyToId: replyToId ?? (req.askedId ? sent?.id ?? null : null) })
+    responder(req, draft.progress)
       .then((r) => ({
         text: r.text,
         saved: r.saved,
@@ -214,6 +246,7 @@ export function createGroupAi(host: GroupAiHost) {
         return { text: `${why} Tạm trả lời bằng mẫu có sẵn:\n${local.text}`, embed: local.embed, saved: null }
       })
       .then((r) => {
+        draft.stop()
         setTyping(channelId, false)
         // Người dùng đã đăng xuất/đổi tài khoản hoặc nhóm đã bị xoá thì bỏ câu trả lời
         if (ownerKey !== host.owner() || !host.findGroup(group.id)) return
@@ -245,8 +278,8 @@ export function createGroupAi(host: GroupAiHost) {
     const group = host.state.value.groups.find((g) => g.channels.some((c) => c.id === target.channelId))
     const channel = group?.channels.find((c) => c.id === target.channelId)
     if (!group || !channel) return fail('Không tìm thấy kênh của tin nhắn.')
-    if (!allowed(group, channel)) return fail('Kênh này chưa bật Trợ lý AI hoặc bạn chưa có quyền dùng AI.')
-    if ((host.typing.value[channel.id] ?? []).includes(AI_BOT_ID)) return fail('Trợ lý AI đang trả lời, chờ chút nhé.')
+    if (!allowed(group, channel)) return fail('Kênh này chưa bật Trợ lý nhóm hoặc bạn chưa có quyền dùng AI.')
+    if ((host.typing.value[channel.id] ?? []).includes(AI_BOT_ID)) return fail('Trợ lý nhóm đang trả lời, chờ chút nhé.')
 
     const channelId = channel.id
     const ownerKey = host.owner()
@@ -266,10 +299,12 @@ export function createGroupAi(host: GroupAiHost) {
     }
 
     setTyping(channelId, true)
-    const answer: Promise<GroupAiReply> = responder ? responder(req) : Promise.reject(new Error('User chưa đăng nhập'))
+    const draft = startDraft(channelId, { replyToId: messageId, threadParentId: target.threadParentId ?? null })
+    const answer: Promise<GroupAiReply> = responder ? responder(req, draft.progress) : Promise.reject(new Error('User chưa đăng nhập'))
     answer
       .catch((e: unknown): GroupAiReply => ({ text: describeGroupAiError(e), plan: null, saved: null }))
       .then((r) => {
+        draft.stop()
         setTyping(channelId, false)
         if (ownerKey !== host.owner() || !messages().some((m) => m.id === messageId)) return
         postReply(channelId, r, r.text, { replyToId: messageId, threadParentId: target.threadParentId ?? null })

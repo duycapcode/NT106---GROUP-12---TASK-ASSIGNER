@@ -60,7 +60,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
           ref="search"
           v-model="view.filters.query"
           type="search"
-          placeholder="Tìm công việc hoặc mã TF-…"
+          placeholder="Tìm công việc"
           aria-label="Tìm công việc"
           data-test="task-search"
           @keydown.esc="view.filters.query = ''"

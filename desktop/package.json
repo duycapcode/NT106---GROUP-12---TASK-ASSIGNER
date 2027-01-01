@@ -1,0 +1,40 @@
+{
+  "name": "taskflow-desktop",
+  "productName": "TaskFlow",
+  "version": "1.0.0",
+  "description": "App desktop TaskFlow: kết nối tới máy chủ TaskFlow chung (backend + AI)",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "vn.nt106.group12.taskflow",
+    "productName": "TaskFlow",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "setup.html"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "TaskFlow"
+    }
+  },
+  "allowScripts": {
+    "electron@39.8.10": true,
+    "electron-winstaller@5.4.0": true
+  }
+}

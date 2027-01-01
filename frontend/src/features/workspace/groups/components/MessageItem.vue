@@ -5,10 +5,14 @@ import { useToast } from '../../composables/useToast'
 import { useProfile } from '../../composables/useProfile'
 import { eventDisplayInTimezone, safeTimezone } from '../../calendar/timezone'
 import { PRIORITY_LABELS } from '../../data/constants'
+import { withoutCodes } from '../../tasks/taskNames'
+import { useTasks } from '../../tasks/taskStore'
+import { AI_BOT_ID } from '../data'
 import { formatBytes, formatClock, formatMessageTime, shortDay } from '../format'
 import { useGroups } from '../useGroups'
 import type { Attachment, Message } from '../types'
 import ImageLightbox from './ImageLightbox.vue'
+import AiProgressLine from '../../assistant/AiProgressLine.vue'
 import PersonAvatar from './PersonAvatar.vue'
 
 const props = withDefaults(defineProps<{ message: Message; groupId: string; compact?: boolean; inThread?: boolean }>(), {
@@ -44,7 +48,11 @@ let previewAbort: AbortController | null = null
 const author = computed(() => store.person(props.message.authorId))
 const name = computed(() => store.displayName(props.groupId, props.message.authorId))
 const color = computed(() => store.nameColor(props.groupId, props.message.authorId))
-const parts = computed(() => store.splitMentions(props.groupId, props.message.text))
+/** Bot trả lời (và tin cũ) còn ghi mã TF-…: hiện tên việc thay cho mã. Tin của người thì giữ nguyên chữ họ gõ. */
+const { tasks: allTasks } = useTasks()
+const titleOf = (key: number) => allTasks.value.find((t) => t.key === key)?.title
+const plainText = (m: { authorId: string; text: string }) => (m.authorId === AI_BOT_ID ? withoutCodes(m.text, titleOf) : m.text)
+const parts = computed(() => store.splitMentions(props.groupId, plainText(props.message)))
 const replyTo = computed(() => (props.message.replyToId ? store.findMessage(props.message.replyToId) : null))
 const replies = computed(() => (props.inThread ? [] : store.threadReplies(props.message.id)))
 const mentioned = computed(() => store.mentionsMe(props.groupId, props.message))
@@ -157,8 +165,11 @@ async function download(file: Attachment): Promise<void> {
   if (!r.ok) toast.show(r.error, 'error')
 }
 
-function createTasks(): void {
-  const r = store.createPlanTasks(props.message.id)
+/** Số bước chưa có trong mục Công việc */
+const newPlanSteps = computed(() => (props.message.embed?.type === 'plan' ? props.message.embed.items.filter((i) => !i.existing).length : 0))
+
+async function createTasks(): Promise<void> {
+  const r = await store.createPlanTasksRemote(props.message.id)
   if (r.ok) toast.show(`Đã tạo ${r.value} công việc trong mục Công việc.`)
   else toast.show(r.error, 'error')
 }
@@ -179,7 +190,7 @@ function profile(event: MouseEvent): void {
   <article
     v-else
     class="msg"
-    :class="{ 'msg--compact': compact && !replyTo, 'msg--mention': mentioned, 'msg--pinned': message.pinned }"
+    :class="{ 'msg--compact': compact && !replyTo, 'msg--mention': mentioned, 'msg--pinned': message.pinned, 'msg--ai-draft': !!message.aiDraft }"
     :data-test="`msg-${message.id}`"
     @mouseleave="pickerOpen = false"
   >
@@ -187,7 +198,7 @@ function profile(event: MouseEvent): void {
       <span class="msg__reply-line" aria-hidden="true" />
       <PersonAvatar :person="store.person(replyTo.authorId)" :size="16" />
       <strong>{{ store.displayName(groupId, replyTo.authorId) }}</strong>
-      <span class="msg__reply-text">{{ replyTo.text || 'Tệp đính kèm' }}</span>
+      <span class="msg__reply-text">{{ plainText(replyTo) || 'Tệp đính kèm' }}</span>
     </div>
 
     <div class="msg__row">
@@ -232,6 +243,7 @@ function profile(event: MouseEvent): void {
           </template>
           <span v-if="message.edited" class="msg__edited">(đã sửa)</span>
         </p>
+        <AiProgressLine v-if="message.aiDraft" :stage="message.aiDraft.stage" :since="message.aiDraft.since" reading="Đang đọc tin nhắn và công việc của nhóm…" />
 
         <ul v-if="message.attachments.length" class="msg__files">
           <li v-for="file in message.attachments" :key="file.id ?? file.name" class="msg__file-item">
@@ -283,7 +295,7 @@ function profile(event: MouseEvent): void {
         <div v-if="message.embed?.type === 'task'" class="embed embed--task">
           <AppIcon name="check-square" :size="18" />
           <div>
-            <strong>{{ message.embed.title }}</strong>
+            <strong>{{ withoutCodes(message.embed.title, titleOf) }}</strong>
             <span>{{ message.embed.status }} · Hạn: {{ message.embed.due }}</span>
           </div>
         </div>
@@ -295,7 +307,8 @@ function profile(event: MouseEvent): void {
               <span class="embed__step-title">{{ item.title }}</span>
               <span class="embed__meta">
                 <span class="embed__prio" :class="`is-${item.priority}`">{{ PRIORITY_LABELS[item.priority] }}</span>
-                {{ shortDay(item.due) }}
+                <template v-if="item.existing">Nhóm đã có việc này, không tạo lại</template>
+                <template v-else>{{ shortDay(item.due) }}</template>
               </span>
             </li>
           </ol>
@@ -303,13 +316,13 @@ function profile(event: MouseEvent): void {
             <AppIcon name="check" :size="15" /> Đã tạo {{ message.embed.createdTaskCount }} công việc
           </p>
           <button
-            v-else-if="store.can(groupId, 'EDIT_TASKS')"
+            v-else-if="newPlanSteps && store.can(groupId, 'EDIT_TASKS')"
             type="button"
             class="embed__btn"
             data-test="plan-create"
             @click="createTasks"
           >
-            <AppIcon name="plus" :size="16" /> Tạo {{ message.embed.items.length }} công việc
+            <AppIcon name="plus" :size="16" /> Tạo {{ newPlanSteps }} công việc
           </button>
         </div>
 
@@ -361,7 +374,7 @@ function profile(event: MouseEvent): void {
     </div>
 
     <!-- Thanh thao tác khi rê chuột -->
-    <div class="msg__tools" role="toolbar" :aria-label="`Thao tác với tin nhắn của ${name}`">
+    <div v-if="!message.aiDraft" class="msg__tools" role="toolbar" :aria-label="`Thao tác với tin nhắn của ${name}`">
       <button v-for="e in QUICK_EMOJI.slice(0, 3)" :key="e" type="button" class="msg__tool msg__tool--emoji" :title="`Thả ${e}`" @click="react(e)">
         {{ e }}
       </button>
@@ -403,6 +416,10 @@ function profile(event: MouseEvent): void {
 </template>
 
 <style scoped>
+/* Tin nháp lúc Trợ lý AI đang trả lời: chữ mờ, chưa phải câu trả lời cuối */
+.msg--ai-draft .msg__text {
+  opacity: 0.75;
+}
 .msg {
   position: relative;
   padding: 0.375rem 1.25rem 0.375rem 1rem;
@@ -643,13 +660,15 @@ function profile(event: MouseEvent): void {
 
 .msg__file-item {
   display: flex;
+  max-width: 100%;
 }
 
 .msg__file {
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  min-width: 14rem;
+  min-width: min(14rem, 100%);
+  max-width: 100%;
   padding: 0.625rem 0.875rem;
   border: 1px solid var(--ws-border);
   border-radius: 0.75rem;
@@ -740,6 +759,7 @@ function profile(event: MouseEvent): void {
 
 .msg__file-icon {
   display: grid;
+  flex: none;
   place-items: center;
   width: 2.25rem;
   height: 2.25rem;
@@ -751,9 +771,13 @@ function profile(event: MouseEvent): void {
 .msg__file-text {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .msg__file-text strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ws-info);
   font-size: 0.875rem;
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { taskLabel } from '../tasks/taskNames'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
 import { useCalendar } from '../calendar/useCalendar'
@@ -130,13 +131,13 @@ const priorities = computed(() => allPriorities.value.slice(0, MAX_PRIORITIES))
 function approve(task: Task): void {
   if (remoteTasks.value) {
     void actions.undoableAsync(
-      `Đã duyệt ${taskCode(task)} và chuyển sang ${STATUS_LABELS.done}.`,
+      `Đã duyệt ${taskLabel(task)} và chuyển sang ${STATUS_LABELS.done}.`,
       [task.id],
       () => approveTaskRemote(task.id),
     )
     return
   }
-  actions.undoable(`Đã duyệt ${taskCode(task)} và chuyển sang ${STATUS_LABELS.done}.`, () => approveTask(task.id).ok)
+  actions.undoable(`Đã duyệt ${taskLabel(task)} và chuyển sang ${STATUS_LABELS.done}.`, () => approveTask(task.id).ok)
 }
 
 /* ---------------- Tiến độ theo nhóm ---------------- */
@@ -230,7 +231,7 @@ const groupLink = (projectId: string) => ({ name: 'tasks', query: { scope: proje
               :to="taskLink(t)"
               class="entry"
               :style="{ '--c': projectOf(t.projectId)?.color }"
-              :title="`${taskCode(t)} · ${t.title} · ${projectOf(t.projectId)?.name ?? ''}`"
+              :title="`${t.title} · ${projectOf(t.projectId)?.name ?? ''}`"
             >
               <span class="entry__title">{{ splitTitle(t) }}</span>
               <span v-if="isOverdue(t)" class="entry__meta entry__meta--late"><AppIcon name="alert" :size="12" :stroke-width="2.4" />Quá hạn</span>
@@ -292,7 +293,6 @@ const groupLink = (projectId: string) => ({ name: 'tasks', query: { scope: proje
               <span class="todo__meta">
                 <i class="ws-dot" :style="{ color: projectOf(task.projectId)?.color }" />
                 {{ projectOf(task.projectId)?.name }}
-                <b>{{ taskCode(task) }}</b>
               </span>
             </div>
 
@@ -662,6 +662,26 @@ button.todo__mark:hover {
 
 .todo__approve:hover {
   filter: brightness(1.08);
+}
+
+/* Cột hẹp (laptop): hôm nay đã có viền và nền riêng nên bỏ chữ, nhường chỗ cho trạng thái việc */
+.week > .day {
+  container-type: inline-size;
+}
+
+@container (max-width: 6rem) {
+  .day__tag {
+    display: none;
+  }
+
+  .entry {
+    padding-right: 0.25rem;
+    padding-left: 0.5rem;
+  }
+
+  .entry__meta {
+    white-space: normal;
+  }
 }
 
 @media (max-width: 90rem) {

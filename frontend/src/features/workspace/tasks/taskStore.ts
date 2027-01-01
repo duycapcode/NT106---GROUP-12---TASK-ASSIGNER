@@ -24,7 +24,7 @@ import {
 } from '@/services/TaskService'
 import { loadJSON, saveJSON } from '../composables/storage'
 import type { ActionResult } from '../groups/useGroups'
-import type { Project, Subtask, Task, TaskActivityKind, TaskAi, TaskComment, TaskPriority, TaskStatus } from '../types'
+import type { Project, Subtask, Task, TaskActivityKind, TaskComment, TaskPriority, TaskStatus } from '../types'
 import { todayISO } from '../utils/format'
 import { BASE_PROJECTS, createTaskSeed, SEED_NEXT_KEY } from './seed'
 
@@ -209,6 +209,7 @@ export interface CreateTaskInput {
   projectId: string
   status?: TaskStatus
   priority?: TaskPriority
+  start?: string
   due?: string
   time?: string
   description?: string
@@ -227,6 +228,10 @@ function taskError(error: unknown): string {
   }
   return 'Chưa xác nhận được kết quả. Nhấn F5 để kiểm tra trước khi gửi lại.'
 }
+
+const START_AFTER_DUE = 'Ngày bắt đầu phải trước hoặc trùng hạn chót.'
+/** Ngày bắt đầu tính từ 0 giờ của ngày đó theo giờ máy */
+const buildStartDate = (start?: string) => buildDueDate(start, '00:00')
 
 function buildDueDate(due?: string, time?: string): string | null {
   if (!due) return null
@@ -252,6 +257,7 @@ export async function submitTask(input: CreateTaskInput): Promise<ActionResult<T
   if (input.time && !input.due) return fail('Chọn ngày hạn trước khi đặt giờ.')
   const due = input.due ? new Date(`${input.due}T${input.time || '23:59'}`) : null
   if (due && Number.isNaN(due.getTime())) return fail('Hạn chót không hợp lệ.')
+  if (input.start && input.due && input.start > input.due) return fail(START_AFTER_DUE)
 
   const { signal } = session
   creatingTask.value = true
@@ -264,6 +270,7 @@ export async function submitTask(input: CreateTaskInput): Promise<ActionResult<T
       assigneeId: input.assigneeId ?? null,
       reviewerId: input.reviewerId ?? null,
       labels: cleanLabels(input.labels ?? []),
+      ...(input.start && { startDate: buildStartDate(input.start) }),
       dueDate: due?.toISOString() ?? null,
       dueTime: input.time || null,
     }, signal)
@@ -357,6 +364,12 @@ export async function updateTaskRemote(
     if (patch.due && !/^\d{4}-\d{2}-\d{2}$/.test(patch.due)) return fail('Ngày không hợp lệ.')
     body.hasDueDate = true
     body.dueDate = buildDueDate(patch.due, patch.time ?? t.time)
+  }
+  if (patch.start !== undefined) {
+    const due = patch.due ?? t.due
+    if (patch.start && due && patch.start > due) return fail(START_AFTER_DUE)
+    body.hasStartDate = true
+    body.startDate = buildStartDate(patch.start)
   }
   if (patch.time !== undefined) {
     body.hasDueTime = true
@@ -586,6 +599,7 @@ export async function restoreRemote(saved: Task[]): Promise<ActionResult<null>> 
           description: copy.description,
           status: copy.status,
           priority: copy.priority,
+          ...(copy.start !== current.start && { hasStartDate: true, startDate: buildStartDate(copy.start) }),
           hasDueDate: true,
           dueDate: buildDueDate(copy.due, copy.time),
           hasDueTime: true,
@@ -611,6 +625,7 @@ export async function restoreRemote(saved: Task[]): Promise<ActionResult<null>> 
           assigneeId: copy.assigneeId,
           reviewerId: copy.reviewerId,
           labels: copy.labels,
+          ...(copy.start && (!copy.due || copy.start <= copy.due) && { startDate: buildStartDate(copy.start) }),
           dueDate: buildDueDate(copy.due, copy.time),
           dueTime: copy.time || null,
           subtasks: copy.subtasks.map(s => ({ title: s.title, done: s.done, assigneeId: s.assigneeId ?? null })),
@@ -730,6 +745,7 @@ export function createTask(input: CreateTaskInput): ActionResult<Task> {
   if (!title) return fail('Nhập tên công việc.')
   if (title.length > 200) return fail('Tên công việc tối đa 200 ký tự.')
   if (!projects.some((p) => p.id === input.projectId)) return fail('Không tìm thấy nhóm/dự án.')
+  if (input.start && input.due && input.start > input.due) return fail(START_AFTER_DUE)
   const status = input.status ?? 'todo'
   const task: Task = {
     id: uid('t'),
@@ -739,6 +755,7 @@ export function createTask(input: CreateTaskInput): ActionResult<Task> {
     projectId: input.projectId,
     status,
     priority: input.priority ?? 'medium',
+    start: input.start || undefined,
     due: input.due || todayISO(),
     time: input.time || undefined,
     labels: cleanLabels(input.labels ?? []),
@@ -758,7 +775,7 @@ export function createTask(input: CreateTaskInput): ActionResult<Task> {
 }
 
 export type TaskPatch = Partial<
-  Pick<Task, 'title' | 'description' | 'priority' | 'due' | 'time' | 'labels' | 'assigneeId' | 'reviewerId' | 'projectId'>
+  Pick<Task, 'title' | 'description' | 'priority' | 'start' | 'due' | 'time' | 'labels' | 'assigneeId' | 'reviewerId' | 'projectId'>
 >
 
 export function updateTask(id: string, patch: TaskPatch): ActionResult<Task> {
@@ -783,6 +800,10 @@ export function updateTask(id: string, patch: TaskPatch): ActionResult<Task> {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(patch.due)) return fail('Ngày không hợp lệ.')
     t.due = patch.due
     log(t, 'due', patch.due)
+  }
+  if (patch.start !== undefined) {
+    if (patch.start && t.due && patch.start > t.due) return fail(START_AFTER_DUE)
+    t.start = patch.start || undefined
   }
   if (patch.time !== undefined) t.time = patch.time || undefined
   if (patch.labels !== undefined) t.labels = cleanLabels(patch.labels)
@@ -904,6 +925,7 @@ export function duplicateTask(id: string): ActionResult<Task> {
     title: `${t.title} (bản sao)`.slice(0, 200),
     projectId: t.projectId,
     priority: t.priority,
+    start: t.start,
     due: t.due,
     time: t.time,
     description: t.description,
@@ -978,17 +1000,6 @@ export function removeSubtask(id: string, subId: string): void {
   if (!t) return
   t.subtasks = t.subtasks.filter((x) => x.id !== subId)
   commit()
-}
-
-/* ---------------- AI phân tích ---------------- */
-
-/** Lưu (hoặc xoá, nếu truyền null) kết quả AI phân tích của một việc. */
-export function setAiAnalysis(id: string, ai: TaskAi | null): ActionResult<Task> {
-  const t = find(id)
-  if (!t) return fail('Không tìm thấy công việc.')
-  t.ai = ai
-  commit()
-  return ok(t)
 }
 
 /* ---------------- Bình luận ---------------- */
@@ -1119,7 +1130,6 @@ export function useTasks() {
     addComment,
     addCommentRemote,
     shareTaskRemote,
-    setAiAnalysis,
     ensureProject,
   }
 }

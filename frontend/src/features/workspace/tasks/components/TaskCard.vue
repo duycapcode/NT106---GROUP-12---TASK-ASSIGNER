@@ -32,7 +32,7 @@ function onKeydown(event: KeyboardEvent): void {
     :class="{ 'is-done': done, 'is-active': active, 'is-ghost': ghost }"
     :tabindex="ghost ? -1 : 0"
     role="button"
-    :aria-label="`${taskCode(task)}: ${task.title}. ${STATUS_LABELS[task.status]}. Enter để mở, Alt + mũi tên để đổi cột`"
+    :aria-label="`${task.title}. ${STATUS_LABELS[task.status]}. Enter để mở, Alt + mũi tên để đổi cột`"
     :data-card-id="ghost ? undefined : task.id"
     :data-test="ghost ? 'drag-ghost' : `card-${taskCode(task)}`"
     @keydown="onKeydown"
@@ -41,10 +41,9 @@ function onKeydown(event: KeyboardEvent): void {
       <PriorityBadge :priority="task.priority" />
       <span v-if="task.labels[0]" class="tk-label card__label">{{ task.labels[0] }}</span>
       <span v-if="task.labels.length > 1" class="card__more">+{{ task.labels.length - 1 }}</span>
-      <span class="tk-key card__key">{{ taskCode(task) }}</span>
     </div>
 
-    <p class="card__title">{{ task.title }}</p>
+    <p class="card__title" :title="task.title">{{ task.title }}</p>
 
     <div class="card__bottom">
       <TaskAvatar :id="task.assigneeId" :size="24" ring="var(--ws-surface-2)" />
@@ -118,11 +117,6 @@ function onKeydown(event: KeyboardEvent): void {
   font-size: 0.75rem;
 }
 
-.card__key {
-  flex: none;
-  margin-left: auto;
-}
-
 .card__title {
   display: -webkit-box;
   margin: 0;
@@ -130,6 +124,7 @@ function onKeydown(event: KeyboardEvent): void {
   font-size: 0.9375rem;
   font-weight: 600;
   line-height: 1.35;
+  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
@@ -140,10 +135,12 @@ function onKeydown(event: KeyboardEvent): void {
   text-decoration: line-through;
 }
 
+/* Thẻ hẹp: hạn chót xuống dòng thay vì tràn ra ngoài thẻ */
 .card__bottom {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.625rem;
+  gap: 0.375rem 0.625rem;
   min-height: 1.625rem;
 }
 
@@ -154,6 +151,7 @@ function onKeydown(event: KeyboardEvent): void {
   color: var(--ws-text-2);
   font-size: 0.8125rem;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .card__meta :deep(svg) {

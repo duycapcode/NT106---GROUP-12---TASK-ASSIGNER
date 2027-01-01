@@ -24,6 +24,7 @@ const blank = () => ({
   status: (props.defaults?.status ?? 'todo') as TaskStatus,
   assigneeId: (props.defaults?.assigneeId === undefined ? meId.value : props.defaults.assigneeId) as string | null,
   priority: (props.defaults?.priority ?? 'medium') as TaskPriority,
+  start: '',
   due: dayFromToday(3),
   time: '',
   labels: '',
@@ -67,6 +68,7 @@ async function submit(): Promise<void> {
     status: form.status,
     assigneeId: form.assigneeId,
     priority: form.priority,
+    start: form.start || undefined,
     due: form.due,
     time: form.time || undefined,
     labels: form.labels.split(','),
@@ -135,6 +137,10 @@ async function submit(): Promise<void> {
       </fieldset>
 
       <div>
+        <label class="ws-label" for="task-start">Ngày bắt đầu (không bắt buộc)</label>
+        <input id="task-start" v-model="form.start" type="date" class="ws-input" :max="form.due || undefined" data-test="create-start" />
+      </div>
+      <div>
         <label class="ws-label" for="task-due">Hạn chót</label>
         <input id="task-due" v-model="form.due" type="date" class="ws-input" data-test="create-due" />
       </div>
@@ -143,7 +149,7 @@ async function submit(): Promise<void> {
         <input id="task-time" v-model="form.time" type="time" class="ws-input" />
       </div>
 
-      <div class="form__full">
+      <div>
         <label class="ws-label" for="task-labels">Nhãn (phân cách bằng dấu phẩy)</label>
         <input id="task-labels" v-model="form.labels" class="ws-input" list="task-label-list" placeholder="VD: Backend, Báo cáo" data-test="create-labels" />
         <datalist id="task-label-list">

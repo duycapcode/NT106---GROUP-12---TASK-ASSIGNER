@@ -3,10 +3,12 @@ import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { useAuth } from '@/features/auth/composables/useAuth'
 import { searchWorkspace, type WorkspaceSearchResult } from '@/services/SearchService'
+import { withoutCodes } from '../tasks/taskNames'
 import AppIcon, { type IconName } from '@/shared/components/AppIcon.vue'
 import { normalizeText as normalize } from '@/shared/utils/text'
 import { useCalendar } from '../calendar/useCalendar'
 import { useClickOutside } from '../composables/useClickOutside'
+import { onDeviceNotifyClick } from '../composables/deviceNotify'
 import { useProfile } from '../composables/useProfile'
 import { useWorkspace } from '../composables/useWorkspace'
 import type { AppNotification, NotificationKind } from '../types'
@@ -128,7 +130,7 @@ const searchGroups = computed<SearchGroup[]>(() => {
       .map((t) => ({
         id: `t-${t.id}`,
         title: t.title,
-        meta: `TF-${t.key} · ${projectName(t.projectId)}`,
+        meta: projectName(t.projectId),
         to: { name: 'tasks', query: { task: `TF-${t.key}` } },
       }))
     if (taskHits.length) groups.push({ key: 'tasks', label: 'Công việc', items: taskHits })
@@ -170,7 +172,7 @@ const searchGroups = computed<SearchGroup[]>(() => {
       items: r.tasks.map((t) => ({
         id: `t-${t.taskId}`,
         title: t.title,
-        meta: `TF-${t.taskId} · ${t.projectName}`,
+        meta: t.projectName,
         to: { name: 'tasks', query: { task: `TF-${t.taskId}` } },
       })),
     })
@@ -241,6 +243,10 @@ const NOTIF_ICONS: Record<NotificationKind, IconName> = {
   task: 'check-square',
 }
 
+const titleOf = (key: number) => tasks.value.find((t) => t.key === key)?.title
+/** Thông báo cũ trong DB còn ghi mã TF-… */
+const plainTitle = (text: string) => withoutCodes(text, titleOf)
+
 function notifIcon(kind?: NotificationKind): IconName {
   return kind ? NOTIF_ICONS[kind] : 'check-square'
 }
@@ -260,6 +266,13 @@ function openNotification(n: AppNotification): void {
     void router.push({ name: 'team-channel', params: { groupId: n.projectId } })
   }
 }
+
+// Bấm vào thông báo của Windows / trình duyệt
+onDeviceNotifyClick((n) => {
+  if (n) openNotification(n)
+  else notifOpen.value = true
+})
+onBeforeUnmount(() => onDeviceNotifyClick(null))
 
 const userOpen = ref(false)
 const userBox = ref<HTMLElement | null>(null)
@@ -363,7 +376,7 @@ async function onLogout(): Promise<void> {
                 <AppIcon :name="notifIcon(n.kind)" :size="16" />
               </span>
               <div class="notif-item__body">
-                <strong>{{ n.title }}</strong>
+                <strong>{{ plainTitle(n.title) }}</strong>
                 <span v-if="n.body">{{ n.body }}</span>
                 <small>{{ timeAgo(n.at) }}</small>
               </div>
@@ -490,6 +503,7 @@ async function onLogout(): Promise<void> {
   color: var(--ws-text);
   font-size: 0.875rem;
   outline: none;
+  text-overflow: ellipsis;
 }
 
 .topbar__search-input::placeholder {
@@ -522,7 +536,7 @@ async function onLogout(): Promise<void> {
   height: 1.0625rem;
   padding: 0 0.25rem;
   border-radius: 999px;
-  background: var(--ws-danger);
+  background: var(--ws-danger-fill);
   color: #fff;
   font-size: 0.65rem;
   font-weight: 700;
@@ -620,11 +634,12 @@ async function onLogout(): Promise<void> {
   overflow-y: auto;
 }
 
-.notif-item {
+.dropdown__item.notif-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   gap: 0.625rem;
+  flex: none;
   cursor: pointer;
 }
 
@@ -793,6 +808,25 @@ async function onLogout(): Promise<void> {
   }
 }
 
+/* Neo bảng thả xuống vào cả thanh trên cùng: neo vào chuông thì mép trái tràn khỏi màn hình */
+@media (max-width: 40rem) {
+  .topbar {
+    position: relative;
+  }
+
+  .topbar__anchor {
+    position: static;
+  }
+
+  .topbar__panel {
+    right: 1rem;
+  }
+
+  .topbar__panel:not(.topbar__panel--menu) {
+    width: min(22.5rem, calc(100vw - 2rem));
+  }
+}
+
 @media (max-width: 30rem) {
   .topbar {
     gap: 0.5rem;
@@ -800,10 +834,6 @@ async function onLogout(): Promise<void> {
 
   .topbar__actions > .ws-icon-btn {
     display: none;
-  }
-
-  .topbar__panel {
-    width: min(21rem, calc(100vw - 2rem));
   }
 }
 </style>

@@ -9,10 +9,13 @@ public class ClarifyTests
     [InlineData("hỏi lại: bạn cần giúp phần nào", "bạn cần giúp phần nào?")]
     [InlineData("- HỎI LẠI: \"Bạn ấy là ai?\"", "Bạn ấy là ai?")]
     [InlineData("HỎI LẠI: Bạn muốn sửa việc nào? (TF-159, TF-162 hay việc khác?)", "Bạn muốn sửa việc nào? (TF-159, TF-162 hay việc khác?)")]
+    // Thử thật: model lập luận trước rồi mới hỏi lại ở cuối đoạn; chỉ đăng câu hỏi, bỏ phần lập luận
+    [InlineData("Theo danh sách công việc, TF-9 và TF-11 đều còn 2 ngày đến hạn nên cần ưu tiên. Tuy nhiên, tin nhắn không xác định rõ việc nào, nên cần hỏi lại để tránh đoán sai. HỎI LẠI: Bạn muốn ưu tiên việc nào trong số TF-9 hay TF-11?", "Bạn muốn ưu tiên việc nào trong số TF-9 hay TF-11?")]
     public void Doc_cau_hoi_lai(string answer, string question) => Assert.Equal(question, GroupAssistant.ClarifyQuestion(answer));
 
     [Theory]
     [InlineData("Ưu tiên TF-159 vì hạn 18/12.")]
+    [InlineData("TF-9 xong rồi. Nếu cần bạn có thể hỏi lại sau.")]
     [InlineData("Bạn có thể hỏi lại Huy về việc này.")]
     [InlineData("HỎI LẠI:")]
     public void Cau_tra_loi_thuong_khong_phai_hoi_lai(string answer) => Assert.Null(GroupAssistant.ClarifyQuestion(answer));

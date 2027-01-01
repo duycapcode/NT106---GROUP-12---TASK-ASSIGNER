@@ -20,7 +20,7 @@ public class GroupTaskDataTests
     {
         var data = new GroupTaskData(Sample.Tasks, Sample.People, Sample.Today);
         var context = data.Context();
-        Assert.StartsWith("- TF-159 | Vẽ sơ đồ kiến trúc hệ thống | Chờ duyệt | còn 1 ngày (hạn 18/12) | Minh Khoa", context);
+        Assert.StartsWith("- TF-159 | Vẽ sơ đồ kiến trúc hệ thống | Chờ duyệt | còn 1 ngày, trong tuần này (hạn 18/12) | Minh Khoa", context);
         Assert.DoesNotContain("TF-150", context);
         var parsed = AnswerCheck.ParseTasks(context);
         Assert.Equal(data.CheckFacts().Select(f => (f.Code, f.Due, f.Assignee, f.Status)),

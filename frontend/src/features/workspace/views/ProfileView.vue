@@ -236,6 +236,11 @@ const info = computed(() => [
   font-size: 0.9375rem;
 }
 
+.hero__meta span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .hero__meta span + span::before {
   content: '·';
   margin: 0 0.5rem;

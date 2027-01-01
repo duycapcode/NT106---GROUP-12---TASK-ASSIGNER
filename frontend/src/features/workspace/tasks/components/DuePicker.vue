@@ -4,10 +4,10 @@ import AppIcon from '@/shared/components/AppIcon.vue'
 import { dayFromToday, fullDate, nextMonday } from '../taskFormat'
 
 /** Nội dung menu chọn hạn chót: lựa chọn nhanh + chọn ngày cụ thể. */
-const props = defineProps<{ value?: string }>()
+const props = defineProps<{ value?: string; label?: string; clearable?: boolean }>()
 const emit = defineEmits<{ pick: [iso: string] }>()
 
-const custom = ref(props.value ?? dayFromToday(0))
+const custom = ref(props.value || dayFromToday(0))
 const QUICK = [
   { label: 'Hôm nay', value: () => dayFromToday(0) },
   { label: 'Ngày mai', value: () => dayFromToday(1) },
@@ -17,7 +17,7 @@ const QUICK = [
 </script>
 
 <template>
-  <div class="tk-menu__label">Hạn chót</div>
+  <div class="tk-menu__label">{{ label ?? 'Hạn chót' }}</div>
   <button
     v-for="q in QUICK"
     :key="q.label"
@@ -30,6 +30,10 @@ const QUICK = [
     <AppIcon name="calendar" :size="16" />
     {{ q.label }}
     <span class="dp-date">{{ fullDate(q.value()) }}</span>
+  </button>
+  <button v-if="clearable && value" type="button" class="tk-menu__item" data-test="due-clear" @click="emit('pick', '')">
+    <AppIcon name="x" :size="16" />
+    Bỏ ngày này
   </button>
   <div class="tk-menu__sep" />
   <form class="dp-custom" @submit.prevent="custom && emit('pick', custom)">

@@ -7,10 +7,13 @@ import { useTasks } from '../tasks/taskStore'
 import { QUICK_LABELS, segment, type QuickKind } from './assistantBrain'
 import { useAssistant } from './useAssistant'
 import robotUrl from './robot.webp'
+import AiProgressLine from './AiProgressLine.vue'
+import AssistantActionCard from './AssistantActionCard.vue'
+import { progressLabel } from './aiProgress'
 
 /* =============================================================
  * Robot trợ lý nổi trên khu làm việc: kéo đi đâu cũng được (thả ra tự dạt vào mép
- * gần nhất, nhớ vị trí), bấm để mở ô chat. Chỉ trả lời, không sửa công việc.
+ * gần nhất, nhớ vị trí), bấm để mở ô chat. Trả lời câu hỏi; làm việc, nhóm, kênh, lịch khi được nhờ, sau khi người dùng xác nhận.
  * ============================================================= */
 
 /** Cỡ robot (px). CSS dùng chung số này qua v-bind, chỉ cần sửa ở đây. */
@@ -167,7 +170,6 @@ function toggle() {
 }
 
 function show() {
-  assistant.warmUp()
   assistant.ensureGreeting()
   open.value = true
   nextTick(() => {
@@ -209,6 +211,13 @@ function onKeydown(e: KeyboardEvent) {
 // Hai câu hay hỏi nhất do code trả lời ngay (dữ liệu đã xếp sẵn); AI để cho câu hỏi tự do
 const QUICK: QuickKind[] = ['first', 'today', 'risk', 'overdue', 'soon', 'progress']
 const AI_SUGGESTIONS = ['Lên kế hoạch tuần này giúp tôi']
+/** Gợi ý câu lệnh: điền vào ô gõ (chưa gửi) để người dùng sửa tên việc cho đúng */
+const COMMAND_HINT = 'tạo việc '
+
+function hintCommand() {
+  input.value = COMMAND_HINT
+  nextTick(() => inputEl.value?.focus())
+}
 
 function quick(kind: QuickKind) {
   assistant.askQuick(kind)
@@ -219,14 +228,23 @@ function suggest(q: string) {
   void assistant.askAi(q)
 }
 
-const exists = (code: string) => !!store.taskByCode(code)
+const exists = (code: string) => store.taskByCode(code)?.title ?? false
 function openTask(code: string) {
   void router.push({ name: 'tasks', query: { task: code } })
   if (mobile.value) close()
 }
 
+function openGroup(to: { groupId: string; channelId?: string }) {
+  void router.push({ name: 'team-channel', params: { groupId: to.groupId, channelId: to.channelId } })
+  if (mobile.value) close()
+}
+
 const myOverdue = computed(() => assistant.greeting().myOverdue)
-const statusText = computed(() => (busy.value ? 'Đang trả lời…' : 'AI chạy trên máy · chỉ gợi ý'))
+const statusText = computed(() => {
+  if (!busy.value) return 'AI Gemini · đừng gửi thông tin riêng tư'
+  const stage = messages.value[messages.value.length - 1]?.stage
+  return stage ? progressLabel(stage) : 'Đang trả lời…'
+})
 
 function onGlobalKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && open.value) close()
@@ -254,11 +272,9 @@ onBeforeUnmount(() => {
     :aria-label="open ? 'Đóng trợ lý TaskFlow' : 'Mở trợ lý TaskFlow'"
     :aria-expanded="open"
     aria-controls="asst-panel"
-    title="Trợ lý TaskFlow · kéo để di chuyển, nhấn đúp để về góc"
+    title="Trợ lý cá nhân · kéo để di chuyển, nhấn đúp để về góc"
     data-test="assistant-bot"
     @pointerdown="onPointerDown"
-    @pointerenter="assistant.warmUp()"
-    @focus="assistant.warmUp()"
     @dragstart.prevent
     @click="onClick"
     @dblclick="resetPosition"
@@ -278,13 +294,13 @@ onBeforeUnmount(() => {
       :class="{ 'is-mobile': mobile }"
       :style="panelStyle"
       role="dialog"
-      aria-label="Trợ lý TaskFlow"
+      aria-label="Trợ lý cá nhân"
       data-test="assistant-panel"
     >
       <header class="asst-panel__head">
         <img :src="robotUrl" alt="" class="asst-panel__avatar" />
         <div class="asst-panel__title">
-          <strong>Trợ lý TaskFlow</strong>
+          <strong>Trợ lý cá nhân</strong>
           <span :class="{ 'is-busy': busy }">{{ statusText }}</span>
         </div>
         <button type="button" class="asst-icon" title="Xoá cuộc trò chuyện" aria-label="Xoá cuộc trò chuyện" data-test="assistant-clear" @click="assistant.clear()">
@@ -308,24 +324,33 @@ onBeforeUnmount(() => {
         >
           <div class="asst-msg__bubble">
             <template v-if="m.streaming && !m.text">
-              <span class="asst-typing" aria-label="Đang suy nghĩ"><i /><i /><i /></span>
-              <small class="asst-msg__hint">AI chạy trên máy nên có thể mất 10–30 giây.</small>
+              <AiProgressLine :stage="m.stage ?? 'reading'" :since="m.since ?? Date.now()" :reading="m.reading" />
             </template>
             <template v-else-if="m.role === 'bot'">
               <template v-for="(s, i) in segment(m.text, exists)" :key="i">
-                <button v-if="s.kind === 'task'" type="button" class="asst-code" @click="openTask(s.code)">{{ s.code }}</button>
+                <button v-if="s.kind === 'task'" type="button" class="asst-code" @click="openTask(s.code)">{{ s.title ?? s.code }}</button>
                 <strong v-else-if="s.kind === 'bold'">{{ s.text }}</strong>
                 <template v-else>{{ s.text }}</template>
               </template>
               <span v-if="m.streaming" class="asst-caret" aria-hidden="true" />
-              <small v-if="m.checking && m.text" class="asst-msg__hint" data-test="assistant-checking">Đang soát với dữ liệu…</small>
+              <AiProgressLine v-if="m.streaming && m.stage" :stage="m.stage" :since="m.since ?? Date.now()" :reading="m.reading" />
+              <small v-else-if="m.checking && m.text" class="asst-msg__hint" data-test="assistant-checking">Đang soát với dữ liệu…</small>
             </template>
             <template v-else>{{ m.text }}</template>
+
+            <AssistantActionCard
+              v-if="m.action"
+              :action="m.action"
+              :people="assistant.assignable()"
+              @confirm="(c) => assistant.confirmAction(m.id, c)"
+              @cancel="assistant.cancelAction(m.id)"
+              @edit="(c) => assistant.editAction(m.id, c)"
+              @open="openGroup"
+            />
 
             <ul v-if="m.tasks?.length" class="asst-tasks">
               <li v-for="t in m.tasks" :key="t.id">
                 <button type="button" class="asst-task" data-test="assistant-task" @click="openTask(t.code)">
-                  <span class="asst-task__code">{{ t.code }}</span>
                   <span class="asst-task__title">
                     {{ t.title }}
                     <small v-if="t.note" class="asst-task__note">{{ t.note }}</small>
@@ -353,6 +378,9 @@ onBeforeUnmount(() => {
         >
           ✦ {{ q }}
         </button>
+        <button type="button" class="asst-chip" title="Ví dụ: tạo việc Viết báo cáo hạn thứ 6 giao cho Huy · chia nhỏ việc Viết báo cáo · tạo nhóm chat Ôn thi với Huy · tạo kênh tài liệu · đặt lịch họp 9h thứ 6" data-test="assistant-hint-command" @click="hintCommand">
+          + Nhờ làm giúp
+        </button>
       </div>
 
       <form class="asst-panel__form" @submit.prevent="send">
@@ -361,7 +389,7 @@ onBeforeUnmount(() => {
           v-model="input"
           rows="1"
           maxlength="1500"
-          placeholder="Hỏi về công việc của bạn…"
+          placeholder="Hỏi, hoặc nhờ tạo việc, chia việc, tạo nhóm…"
           aria-label="Câu hỏi cho trợ lý"
           data-test="assistant-input"
           @keydown="onKeydown"
@@ -382,7 +410,7 @@ onBeforeUnmount(() => {
   position: fixed;
   top: 0;
   left: 0;
-  z-index: 60;
+  z-index: 48; /* trên ngăn chi tiết công việc (46), dưới hộp thoại (50) */
   width: v-bind(sizePx);
   height: v-bind(sizePx);
   padding: 0;
@@ -442,7 +470,7 @@ onBeforeUnmount(() => {
 
 .asst-panel {
   position: fixed;
-  z-index: 61;
+  z-index: 49;
   display: flex;
   flex-direction: column;
   width: 380px;
@@ -513,6 +541,8 @@ onBeforeUnmount(() => {
   gap: 0.65rem;
   padding: 1rem;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ws-surface-3) transparent;
   overscroll-behavior: contain;
 }
 .asst-msg {
@@ -590,11 +620,6 @@ onBeforeUnmount(() => {
 }
 .asst-task:hover {
   border-color: var(--ws-accent);
-}
-.asst-task__code {
-  color: var(--ws-text-3);
-  font-size: 0.75rem;
-  font-weight: 600;
 }
 .asst-task__title {
   flex: 1;

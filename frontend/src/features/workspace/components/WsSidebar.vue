@@ -263,7 +263,7 @@ const { totalUnread } = useGroups()
   font-size: 0.8125rem;
 }
 .sidebar__badge--alert {
-  background: var(--ws-dnd);
+  background: var(--ws-danger-fill);
   color: #fff;
 }
 </style>

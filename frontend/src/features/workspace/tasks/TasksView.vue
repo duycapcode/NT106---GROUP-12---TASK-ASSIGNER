@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { taskLabel } from './taskNames'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import BaseButton from '@/shared/components/BaseButton.vue'
@@ -140,7 +141,7 @@ function openCreate(defaults?: CreateDefaults): void {
 }
 
 function onCreated(task: Task): void {
-  toast.show(`Đã tạo ${taskCode(task)}: ${task.title}.`, 'success', { label: 'Mở', run: () => openTask(task) })
+  toast.show(`Đã tạo ${taskLabel(task)}.`, 'success', { label: 'Mở', run: () => openTask(task) })
 }
 
 /* ---------------- Chọn nhiều & xoá ---------------- */
@@ -163,7 +164,7 @@ const removeOpen = computed({
 const removeTitle = computed(() => {
   if (removing.value.length !== 1) return `Xoá ${removing.value.length} công việc?`
   const t = store.taskById(removing.value[0])
-  return t ? `Xoá ${taskCode(t)}?` : 'Xoá công việc?'
+  return t ? `Xoá ${taskLabel(t)}?` : 'Xoá công việc?'
 })
 
 async function confirmRemove(): Promise<void> {

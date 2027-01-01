@@ -128,6 +128,19 @@ watch(
   },
 )
 
+// Tin cuối dài thêm (AI đang viết) hoặc bản nháp được thay bằng câu trả lời thật: số tin không đổi nên watch ở trên
+// không chạy. Đang ở gần cuối thì cuộn theo; đang đọc tin cũ thì để yên.
+watch(
+  () => {
+    const last = all.value[all.value.length - 1]
+    return last ? `${last.id}|${last.text.length}|${last.aiDraft?.stage ?? ''}|${last.embed ? 1 : 0}` : ''
+  },
+  () => {
+    const el = scroller.value // watch chạy trước khi vẽ lại, nên đây là vị trí trước khi tin dài ra
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 240) scrollToBottom()
+  },
+)
+
 function jumpTo(message: Message): void {
   pinsOpen.value = false
   query.value = ''
@@ -156,7 +169,7 @@ const isAnnouncement = computed(() => props.channel.type === 'announcement')
       <p v-if="channel.topic" class="chat__topic" :title="channel.topic">{{ channel.topic }}</p>
 
       <div class="chat__actions">
-        <span v-if="channel.aiAccess" class="chat__ai" title="Trợ lý AI có thể đọc và trả lời trong kênh này">
+        <span v-if="channel.aiAccess" class="chat__ai" title="Trợ lý nhóm có thể đọc và trả lời trong kênh này. Khi có người hỏi AI, tin gần đây được gửi cho AI của Google.">
           <AppIcon name="sparkles" :size="14" /> AI
         </span>
         <div ref="pinsRoot" class="chat__pins-wrap">

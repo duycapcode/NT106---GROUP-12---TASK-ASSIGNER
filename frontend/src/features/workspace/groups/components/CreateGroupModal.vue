@@ -448,6 +448,7 @@ async function joinPublic(projectId: number): Promise<void> {
 
 .templates legend {
   float: left;
+  grid-column: 1 / -1;
   width: 100%;
   padding: 0;
 }

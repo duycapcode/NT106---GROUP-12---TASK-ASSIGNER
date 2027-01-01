@@ -8,6 +8,7 @@ import { useToast } from '../../composables/useToast'
 import { toAvatarBlob, validateAvatar } from '../../utils/image'
 import { GROUP_COLORS } from '../data'
 import { formatDate } from '../format'
+import { isHiddenChannel } from '../features'
 import { useGroups } from '../useGroups'
 import type { Group } from '../types'
 import GroupIcon from '../components/GroupIcon.vue'
@@ -151,7 +152,7 @@ async function leave(): Promise<void> {
     <header class="gs-head">
       <div>
         <h1 class="gs-title">Tổng quan nhóm</h1>
-        <p class="gs-desc">Tạo ngày {{ formatDate(group.createdAt) }} · {{ group.members.length }} thành viên · {{ group.channels.length }} kênh</p>
+        <p class="gs-desc">Tạo ngày {{ formatDate(group.createdAt) }} · {{ group.members.length }} thành viên · {{ group.channels.filter((c) => !isHiddenChannel(c)).length }} kênh</p>
       </div>
     </header>
 

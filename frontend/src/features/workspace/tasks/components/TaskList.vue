@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { taskLabel } from '../taskNames'
 import AppIcon from '@/shared/components/AppIcon.vue'
 import { useToast } from '../../composables/useToast'
 import { PRIORITY_SHORT } from '../../data/constants'
@@ -60,13 +61,13 @@ function onRowClick(event: MouseEvent, task: Task): void {
 async function setPriority(task: Task, priority: Task['priority']): Promise<void> {
   if (store.remoteTasks.value) {
     await actions.undoableAsync(
-      `Đã đổi ưu tiên ${taskCode(task)} thành ${PRIORITY_SHORT[priority]}.`,
+      `Đã đổi ưu tiên ${taskLabel(task)} thành ${PRIORITY_SHORT[priority]}.`,
       [task.id],
       () => store.updateTaskRemote(task.id, { priority }),
     )
     return
   }
-  actions.undoable(`Đã đổi ưu tiên ${taskCode(task)} thành ${PRIORITY_SHORT[priority]}.`, () => store.updateTask(task.id, { priority }).ok)
+  actions.undoable(`Đã đổi ưu tiên ${taskLabel(task)} thành ${PRIORITY_SHORT[priority]}.`, () => store.updateTask(task.id, { priority }).ok)
 }
 
 async function setDue(task: Task, due: string, close: () => void): Promise<void> {
@@ -74,19 +75,19 @@ async function setDue(task: Task, due: string, close: () => void): Promise<void>
   if (due === task.due) return
   if (store.remoteTasks.value) {
     await actions.undoableAsync(
-      `Đã đặt hạn ${taskCode(task)}: ${fullDate(due)}.`,
+      `Đã đặt hạn ${taskLabel(task)}: ${fullDate(due)}.`,
       [task.id],
       () => store.updateTaskRemote(task.id, { due }),
     )
     return
   }
-  actions.undoable(`Đã đặt hạn ${taskCode(task)}: ${fullDate(due)}.`, () => store.updateTask(task.id, { due }).ok)
+  actions.undoable(`Đã đặt hạn ${taskLabel(task)}: ${fullDate(due)}.`, () => store.updateTask(task.id, { due }).ok)
 }
 
 async function setAssignee(task: Task, id: string | null, close: () => void): Promise<void> {
   close()
   if (id === task.assigneeId) return
-  const msg = id ? `Đã giao ${taskCode(task)} cho ${view.nameOf(id)}.` : `Đã bỏ người phụ trách ${taskCode(task)}.`
+  const msg = id ? `Đã giao ${taskLabel(task)} cho ${view.nameOf(id)}.` : `Đã bỏ người phụ trách ${taskLabel(task)}.`
   if (store.remoteTasks.value) {
     await actions.undoableAsync(msg, [task.id], () => store.updateTaskRemote(task.id, { assigneeId: id }))
     return
@@ -106,7 +107,7 @@ async function copyLink(task: Task): Promise<void> {
 
 async function duplicate(task: Task): Promise<void> {
   const r = store.remoteTasks.value ? await store.duplicateTaskRemote(task.id) : store.duplicateTask(task.id)
-  if (r.ok) toast.show(`Đã nhân bản thành ${taskCode(r.value)}.`, 'success', { label: 'Mở', run: () => emit('open', r.value) })
+  if (r.ok) toast.show(`Đã nhân bản thành ${taskLabel(r.value)}.`, 'success', { label: 'Mở', run: () => emit('open', r.value) })
   else toast.show(r.error, 'error')
 }
 
@@ -194,7 +195,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
                 <input
                   type="checkbox"
                   :checked="selected.includes(task.id)"
-                  :aria-label="`Chọn ${taskCode(task)}`"
+                  :aria-label="`Chọn ${task.title}`"
                   :data-test="`select-${taskCode(task)}`"
                   @change="toggleOne(task.id)"
                 />
@@ -202,9 +203,8 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
               </label>
             </td>
             <td class="col-title">
-              <button type="button" class="row__title" :data-test="`open-${taskCode(task)}`" @click="emit('open', task)">{{ task.title }}</button>
+              <button type="button" class="row__title" :title="task.title" :data-test="`open-${taskCode(task)}`" @click="emit('open', task)">{{ task.title }}</button>
               <span class="row__meta">
-                <span class="tk-key">{{ taskCode(task) }}</span>
                 <span v-if="task.subtasks.length" title="Việc con">
                   <AppIcon name="list-checks" :size="14" /> {{ task.subtasks.filter((s) => s.done).length }}/{{ task.subtasks.length }}
                 </span>
@@ -224,7 +224,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
             <td class="col-person">
               <TaskMenu label="Giao cho">
                 <template #trigger="{ toggle, open }">
-                  <button type="button" class="cellbtn" :aria-expanded="open" :aria-label="`Người phụ trách: ${view.nameOf(task.assigneeId)}`" @click="toggle">
+                  <button type="button" class="cellbtn" :aria-expanded="open" :aria-label="`Người phụ trách: ${view.nameOf(task.assigneeId)}`" :title="view.nameOf(task.assigneeId)" @click="toggle">
                     <TaskAvatar :id="task.assigneeId" :size="26" />
                     <span class="cellbtn__text" :class="{ 'is-muted': !task.assigneeId }">{{ view.nameOf(task.assigneeId) }}</span>
                   </button>
@@ -259,7 +259,7 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
             <td class="col-more">
               <TaskMenu align="end" label="Thao tác">
                 <template #trigger="{ toggle, open }">
-                  <button type="button" class="tk-icon-btn row__more-btn" :aria-expanded="open" :aria-label="`Thao tác với ${taskCode(task)}`" @click="toggle">
+                  <button type="button" class="tk-icon-btn row__more-btn" :aria-expanded="open" :aria-label="`Thao tác với ${task.title}`" @click="toggle">
                     <AppIcon name="more" :size="18" />
                   </button>
                 </template>
@@ -324,9 +324,11 @@ const laneCollapsed = (lane: Lane) => view.prefs.collapsed.includes(lane.key)
   background: var(--ws-surface);
 }
 
+/* fixed: tên việc dài thì rút gọn bằng …, không đẩy các cột khác ra ngoài */
 .tbl {
   width: 100%;
   min-width: 62rem;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 0.9375rem;
@@ -389,15 +391,15 @@ td {
 }
 
 .col-prio {
-  width: 9.5rem;
+  width: 8.5rem;
 }
 
 .col-due {
-  width: 10.5rem;
+  width: 10rem;
 }
 
 .col-status {
-  width: 10.5rem;
+  width: 9.75rem;
 }
 
 .col-more {
@@ -565,6 +567,13 @@ tbody:first-of-type .grp td {
   height: 0.5rem;
 }
 
+.row__labels .tk-label {
+  display: block;
+  max-width: 100%;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+}
+
 .row__labels {
   display: flex;
   flex-wrap: wrap;
@@ -597,6 +606,7 @@ tbody:first-of-type .grp td {
 }
 
 .cellbtn__text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -701,6 +711,37 @@ tbody:first-of-type .grp td {
   font-size: 1.0625rem;
 }
 
+/* ---- Cửa sổ vừa: ẩn nhãn để đủ chỗ cho tên việc, khỏi cuộn ngang ---- */
+@media (max-width: 90rem) {
+  .tbl {
+    min-width: 52rem;
+  }
+
+  .col-labels {
+    width: 0;
+    padding: 0;
+  }
+
+  .col-labels > * {
+    display: none;
+  }
+
+  /* Cột tên việc hẹp hơn: cho xuống tối đa 2 dòng */
+  .row__title {
+    display: -webkit-box;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .row td {
+    padding-block: 0.375rem;
+  }
+}
+
 /* ---- Màn hẹp: mỗi việc thành một khối gọn ---- */
 @media (max-width: 47.99rem) {
   .list {
@@ -770,7 +811,8 @@ tbody:first-of-type .grp td {
   }
 
   .row .col-due {
-    justify-self: center;
+    justify-self: start;
+    margin-left: 2.25rem;
   }
 
   .row .col-status {
@@ -782,7 +824,7 @@ tbody:first-of-type .grp td {
   }
 
   .row__title {
-    white-space: normal;
+    display: block;
   }
 }
 </style>

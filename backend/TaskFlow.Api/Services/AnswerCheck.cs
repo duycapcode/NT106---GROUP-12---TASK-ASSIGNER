@@ -19,6 +19,9 @@ public static class AnswerCheck
     private static readonly Regex TaskLine = new(@"^\s*-\s*TF-(\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|.*\(hạn (\d{1,2}/\d{1,2})\)\s*\|\s*([^|]+?)\s*$", RegexOptions.Multiline);
     private static readonly Regex Code = new(@"\bTF-?\s?(\d+)\b", RegexOptions.IgnoreCase);
     private static readonly Regex Date = new(@"\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\b");
+    /// <summary>Đầu dòng kế hoạch "- thứ Bảy 26/12: …": là ngày làm, không phải hạn của việc.</summary>
+    private static readonly Regex PlanDay = new(
+        @"^[\s\-•*]*(?:(?:hôm nay|ngày mai|ngày|thứ\s+\p{L}+|chủ nhật|t[2-7]|cn)[\s,(]*)*(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\)?\**\s*(?:\([^)\d]*\)\s*)?[:–-]", RegexOptions.IgnoreCase);
     private static readonly Regex ClauseSplit = new(@"\n|(?<=[.;!?])\s+");
     private const string CodeItem = @"TF-?\s?\d+(?:\s*\([^)]*\))?";
     // Cụm mã việc (có thể kèm tên trong ngoặc) rồi "do/của/giao cho" + tên người
@@ -74,7 +77,15 @@ public static class AnswerCheck
         {
             var codes = Mentioned(clause);
             if (codes.Count != 1 || !byCode.TryGetValue(codes[0], out var t)) continue;
-            foreach (Match d in Date.Matches(clause))
+            var plan = PlanDay.Match(clause);
+            if (plan.Success && t.Due.Length > 0)
+            {
+                var day = Dd($"{plan.Groups[1].Value}/{plan.Groups[2].Value}");
+                // Người dùng tự nêu ngày xa hơn ("thi ngày 02/01") thì được xếp tới ngày đó
+                var askedLater = Date.Matches(question).Any(m => DaysLeft(day, Dd($"{m.Groups[1].Value}/{m.Groups[2].Value}")) >= 0);
+                if (!askedLater && DaysLeft(todayDd, t.Due) >= 0 && DaysLeft(t.Due, day) > 0) issues.Add($"TF-{t.Code} hạn {t.Due}, không xếp sang {day}");
+            }
+            foreach (Match d in Date.Matches(plan.Success ? clause[plan.Length..] : clause))
             {
                 var dd = Dd($"{d.Groups[1].Value}/{d.Groups[2].Value}");
                 if (t.Due.Length == 0) { if (dd != todayDd) issues.Add($"TF-{t.Code} chưa đặt hạn, không phải {dd}"); }
@@ -82,7 +93,7 @@ public static class AnswerCheck
             }
             if (t.Status is not null && StatusClaim(clause, t.Status) is { } claim)
                 issues.Add($"TF-{t.Code} đang ở trạng thái {t.Status}, không phải {claim}");
-            if (t.Due.Length > 0 && TimeClaim(clause, t.Due, todayDd) is { } time)
+            if (t.Due.Length > 0 && TimeClaim(clause, t.Due, todayDd, (7 - (int)today.DayOfWeek) % 7) is { } time)
                 issues.Add($"TF-{t.Code} {time}");
             if (asked.Count != 1)
                 foreach (var p in PeopleIn(clause, names))
@@ -170,7 +181,8 @@ public static class AnswerCheck
     }
 
     /// <summary>Câu nói về thời hạn trái với dữ liệu: "đã hết hạn" khi chưa trễ, "hạn hôm nay/ngày mai" khi không phải.</summary>
-    public static string? TimeClaim(string clause, string due, string today)
+    /// <param name="toSunday">Số ngày từ hôm nay tới Chủ nhật tuần này, để bắt câu xếp việc hạn tuần này sang tuần sau.</param>
+    public static string? TimeClaim(string clause, string due, string today, int? toSunday = null)
     {
         var t = " " + Regex.Replace(Norm(clause), @"[^\p{L}\p{N}]+", " ") + " ";
         var left = DaysLeft(today, due);
@@ -179,6 +191,10 @@ public static class AnswerCheck
             return $"chưa trễ hạn (hạn {due})";
         if (Regex.IsMatch(t, $" {dueWord} hom nay ") && left != 0) return $"hạn là {due}, không phải hôm nay";
         if (Regex.IsMatch(t, $" {dueWord} ngay mai ") && left != 1) return $"hạn là {due}, không phải ngày mai";
+        // "làm TF-30 vào tuần tới" khi hạn ngay tuần này; bỏ qua lời dặn "đừng để sang tuần sau"
+        if (toSunday is int s && left >= 0 && left <= s && Regex.IsMatch(t, " tuan (toi|sau) ")
+            && !Regex.IsMatch(t, " (dung|khong|tranh|truoc) "))
+            return $"có hạn {due} ngay trong tuần này, không để sang tuần sau";
         return null;
     }
 
@@ -194,10 +210,9 @@ public static class AnswerCheck
         "LƯU Ý: câu trả lời trước của bạn có chỗ không khớp dữ liệu: " + string.Join("; ", issues) +
         ". Hãy trả lời lại, chỉ dùng đúng mã việc, tên người và ngày có trong CÔNG VIỆC CỦA NHÓM.";
 
-    public static string UnsureText(IReadOnlyList<string> issues) =>
-        "Mình chưa trả lời chắc chắn được câu này (AI nhắc tới thông tin không khớp dữ liệu: " +
-        string.Join("; ", issues.Take(2)) + "). Bạn thử hỏi cụ thể hơn, ví dụ \"@AI TaskFlow hạn của TF-… là ngày nào?\" " +
-        "hoặc \"@AI TaskFlow Huy đang làm những việc gì?\", mình sẽ trả lời từ dữ liệu thật.";
+    public static string UnsureText() =>
+        "Mình chưa trả lời chắc chắn được câu này vì có chỗ không khớp dữ liệu công việc. Bạn thử hỏi cụ thể hơn, ví dụ \"@Trợ lý nhóm việc nào sắp đến hạn?\" " +
+        "hoặc \"@Trợ lý nhóm Huy đang làm những việc gì?\", mình sẽ trả lời từ dữ liệu thật.";
 
     /// <summary>Đầu tên việc: 4 chữ đầu nếu tên từ 5 chữ, không thì 3 chữ ("lập kế hoạch" quá chung).</summary>
     private static string TitleKey(string title)
